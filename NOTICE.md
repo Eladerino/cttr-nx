@@ -1,0 +1,47 @@
+# NOTICE - third-party components in cttr-nx
+
+This file records the components cttr-nx is built from and their licences.
+It follows the pattern of the maintainer's other port repositories: the
+port's own code carries the repository's `LICENSE`; everything bundled or
+built upon keeps its own licence and copyright.
+
+## Upstream projects (code in this tree)
+
+- **ps2-native-recomp** by exoteric33 -
+  https://github.com/exoteric33/ps2-native-recomp
+  MIT License, Copyright (c) 2026 Samir Nuri and Copyright (c) 2026
+  exoteric33. Full text: `LICENSES/ps2-native-recomp-MIT.txt` (this is the
+  tree's original root `LICENSE`, preserved verbatim).
+  This tree is NyxBorn's fork of the engine at commit 5d1ebbc.
+- **ps2-web-recomp** by Samir Nuri -
+  https://github.com/snuri00/ps2-web-recomp
+  MIT License. The engine above is built on it; its licence is the same
+  MIT text as above.
+- **Crash Tag Team Racing PC port** by NyxBorn (Miguel0827) -
+  https://github.com/Miguel0827/Crash-Tag-Team-Racing-PC
+  MIT License. Present in this tree as the v1.4.1 game fixes:
+  `cttr-fixes.patch` and the host changes it describes.
+- **IPU code** in `runtime/src/ipu/` - from Play!, Copyright (c) 2006-2026
+  Jean-Philip Desjardins. Its own notice ships in the tree at
+  `runtime/src/ipu/NOTICE` and stays there.
+- **PCSX2 patch file (pnach)** bundled in
+  `extractor/src/install_files.hpp` - from the PCSX2 project's patch
+  collection, https://github.com/PCSX2/pcsx2_patches. Authors: Arapapa,
+  nemesis2000 and PeterDelta (widescreen), asasega (60 FPS), and CRASHARKI
+  (PSP unlock). The authors are also credited in `install_files.hpp`
+  itself, where the patch is bundled so setup needs no network.
+
+## Build-time dependencies (not vendored in this tree)
+
+- **deko3d** and **uam** by devkitPro and contributors, zlib licence -
+  the GPU API and shader compiler for the Switch renderer.
+- **libnx** by the Switch homebrew community, ISC licence.
+- **SDL2**, zlib licence - the host/windowing layer the engine builds on
+  (downloaded at build time by the engine's fetch scripts, never
+  committed; see `.gitignore`).
+
+## Not covered by any licence here
+
+Crash Tag Team Racing, its code, data, artwork and music are (c)
+Activision / Radical Entertainment. No licence in this repository grants
+any right in them. The repository contains none of them.

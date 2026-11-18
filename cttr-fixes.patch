@@ -1,0 +1,1079 @@
+diff --git a/host/keymap.cpp b/host/keymap.cpp
+index 2241140..805076b 100644
+--- a/host/keymap.cpp
++++ b/host/keymap.cpp
+@@ -168,6 +168,21 @@ const char *sharp_2d_word(int sharp) {
+ 
+ std::string with_sharp_2d(const std::string &file_text, int sharp) { return with_line(file_text, "sharp2d", std::string("sharp_2d = ") + sharp_2d_word(sharp)); }
+ 
++std::string with_vsync(const std::string &file_text, int vsync) { return with_line(file_text, "vsync", std::string("vsync = ") + (vsync == 1 ? "on" : "off")); }
++
++std::string with_stick_deadzone(const std::string &file_text, int percent) {
++    return with_line(file_text, "stickdeadzone", "stick_deadzone = " + std::to_string(percent));
++}
++
++const char *invert_word(int invert) {
++    static const char *const kWords[] = {"off", "x", "y", "both"};
++    return kWords[invert >= 0 && invert <= 3 ? invert : 0];
++}
++
++std::string with_right_invert(const std::string &file_text, int invert) {
++    return with_line(file_text, "rightinvert", std::string("right_invert = ") + invert_word(invert));
++}
++
+ bool is_reserved(int input) {
+     return input == SDL_SCANCODE_F1 || input == SDL_SCANCODE_F2 || input == SDL_SCANCODE_F5 || input == SDL_SCANCODE_F8 || input == SDL_SCANCODE_F9 || input == SDL_SCANCODE_F11;
+ }
+@@ -283,6 +298,30 @@ void parse(const std::string &text, Config &config, std::vector<std::string> &pr
+             else bad("scale is 1, 2, 3 or 4, ignored");
+             continue;
+         }
++        if (name == "vsync") {
++            const std::string v = squash(value);
++            if (v == "on" || v == "1" || v == "yes") config.vsync = 1;
++            else if (v == "off" || v == "0" || v == "no") config.vsync = 0;
++            else bad("vsync is on or off, ignored");
++            continue;
++        }
++        if (name == "stickdeadzone") {
++            char *tail = nullptr;
++            const long v = std::strtol(value.c_str(), &tail, 10);
++            if (value.empty() || *tail || v < 0 || v > 40) bad("stick_deadzone is a number from 0 to 40 (percent), ignored");
++            else config.stick_deadzone = static_cast<int>(v);
++            continue;
++        }
++        if (name == "rightinvert") {
++            const std::string v = squash(value);
++            int found = -1;
++            for (int i = 0; i < 4; ++i)
++                if (v == invert_word(i) || v == std::to_string(i)) found = i;
++            if (v == "xy") found = 3;
++            if (found < 0) bad("right_invert is off, x, y or both, ignored");
++            else config.right_invert = found;
++            continue;
++        }
+         if (name == "sharp2d") {
+             const std::string v = squash(value);
+             int found = -1;
+diff --git a/host/keymap.hpp b/host/keymap.hpp
+index 103299e..5a92039 100644
+--- a/host/keymap.hpp
++++ b/host/keymap.hpp
+@@ -37,6 +37,9 @@ struct Config {
+     int scale = 0;             // the inner resolution (1 to 4 times the console's) used at the next start, 0 when the file has no 'scale' line
+     int sharp_2d = -1;         // how upscaled 2D art is filtered (0 soft, 1 sharp, 2 sharpest) at the next start, -1 when the file has no line
+     std::string pace;          // the picture pace ('30', '60', 'off', ...; ps2/pace.hpp) used at the next start, "" when the file has no 'pace' line
++    int vsync = -1;            // 1 on (the picture waits for the screen's refresh: no tearing), 0 off, -1 when the file has no line (off)
++    int stick_deadzone = 0;    // 0 to 40 percent: a controller's stick closer to the middle than that counts as the middle (both sticks)
++    int right_invert = 0;      // the controller's right stick turned round: 0 no, 1 left-right, 2 up-down, 3 both (the camera in most games)
+ };
+ 
+ // The picture looks the F2 key goes through. The number is also the video option bits (ps2/video.hpp): bit 0 smooth edges, bit 1 soft, bit 2 sharp (look 4: cubic enlargement + light sharpening; look 5 = sharp + smooth edges).
+@@ -51,6 +54,11 @@ std::string with_scale(const std::string &file_text, int scale);
+ // the same for the 'sharp_2d' line (the quick menu's 2D art filter, used when the game starts the next time)
+ std::string with_sharp_2d(const std::string &file_text, int sharp);
+ const char *sharp_2d_word(int sharp);  // "soft", "sharp", "sharpest"
++// the same for 'vsync', 'stick_deadzone' and 'right_invert' (the quick menu's controller and screen lines)
++std::string with_vsync(const std::string &file_text, int vsync);
++std::string with_stick_deadzone(const std::string &file_text, int percent);
++std::string with_right_invert(const std::string &file_text, int invert);
++const char *invert_word(int invert);  // "off", "x", "y", "both"
+ 
+ const char *action_name(int action);  // the word used in keys.ini
+ 
+diff --git a/host/quickmenu.cpp b/host/quickmenu.cpp
+index 2857114..6b742e2 100644
+--- a/host/quickmenu.cpp
++++ b/host/quickmenu.cpp
+@@ -107,20 +107,81 @@ constexpr const char *kFont[95] = {
+     "..... ..... .#... #.#.# ...#. ..... ..... .....",  // ~
+ };
+ 
+-constexpr int kEntries = 10;
+-constexpr Command kCommands[kEntries] = {Command::resume,   Command::save,       Command::load, Command::look,        Command::scale,
+-                                         Command::sharp_2d, Command::fullscreen, Command::keys, Command::change_keys, Command::quit};
++// The letters of Spanish beyond ASCII, in the same 5 x 8 style (the accent in rows 0 and 1 above a small letter), for the Spanish menu.
++struct Extra {
++    unsigned code;  // Unicode
++    const char *glyph;
++};
++constexpr Extra kExtra[] = {
++    {0xE1, "...#. ..#.. .###. ....# .#### #...# .#### ....."},  // á
++    {0xE9, "...#. ..#.. .###. #...# ##### #.... .###. ....."},  // é
++    {0xED, "...#. ..#.. .##.. ..#.. ..#.. ..#.. .###. ....."},  // í
++    {0xF3, "...#. ..#.. .###. #...# #...# #...# .###. ....."},  // ó
++    {0xFA, "...#. ..#.. #...# #...# #...# #..## .##.# ....."},  // ú
++    {0xFC, ".#.#. ..... #...# #...# #...# #..## .##.# ....."},  // ü
++    {0xF1, ".##.# #..#. #.##. ##..# #...# #...# #...# ....."},  // ñ
++    {0xD1, ".##.# #..#. #...# ##..# #.#.# #..## #...# ....."},  // Ñ
++    {0xC1, "...#. ..#.. .###. #...# ##### #...# #...# ....."},  // Á
++    {0xC9, "...#. ..#.. ##### #.... ####. #.... ##### ....."},  // É
++    {0xBF, "..#.. ..... ..#.. .#... #.... #...# .###. ....."},  // ¿
++    {0xA1, "..#.. ..... ..#.. ..#.. ..#.. ..#.. ..#.. ....."},  // ¡
++};
++
++bool g_spanish = false;
++
++const char *glyph_of(unsigned code) {
++    if (code >= 32 && code <= 126) return kFont[code - 32];
++    for (const Extra &e : kExtra)
++        if (e.code == code) return e.glyph;
++    return kFont['?' - 32];
++}
++
++// UTF-8 to Unicode, one letter at a time (the menu's strings only use one- and two-byte letters)
++std::vector<unsigned> letters(const std::string &s) {
++    std::vector<unsigned> out;
++    for (std::size_t i = 0; i < s.size(); ++i) {
++        const unsigned char c = static_cast<unsigned char>(s[i]);
++        if (c >= 0xC0 && c < 0xE0 && i + 1 < s.size()) {
++            out.push_back(((c & 0x1Fu) << 6) | (static_cast<unsigned char>(s[i + 1]) & 0x3Fu));
++            ++i;
++        } else {
++            out.push_back(c);
++        }
++    }
++    return out;
++}
++
++// the width of a line in letters (not bytes)
++int width_of(const std::string &s) { return static_cast<int>(letters(s).size()); }
++
++constexpr int kEntries = 12;
++constexpr Command kCommands[kEntries] = {Command::resume,   Command::save,  Command::load,       Command::look,   Command::scale,
++                                         Command::sharp_2d, Command::vsync, Command::fullscreen, Command::invert, Command::keys,
++                                         Command::change_keys, Command::quit};
+ // the program's key for the same thing, shown dim at the right end of the entry
+-constexpr const char *kKeys[kEntries] = {"F1", "F5", "F8", "F2", "", "", "F11", "", "", ""};
++constexpr const char *kKeys[kEntries] = {"F1", "F5", "F8", "F2", "", "", "", "F11", "", "", "", ""};
+ constexpr int kVisibleRows = 11;  // lines of the keys page shown at once; the page scrolls
+ constexpr int kKeysPageChars = 58;
+ 
+ constexpr std::uint32_t rgba(int r, int g, int b, int a) {
+     return static_cast<std::uint32_t>(r) | static_cast<std::uint32_t>(g) << 8 | static_cast<std::uint32_t>(b) << 16 | static_cast<std::uint32_t>(a) << 24;
+ }
+-constexpr std::uint32_t kPanel = rgba(12, 14, 20, 215), kFrame = rgba(96, 104, 124, 255), kTitle = rgba(240, 200, 110, 255),
+-                        kText = rgba(226, 229, 236, 255), kBar = rgba(236, 190, 88, 248), kBarText = rgba(16, 16, 20, 255),
+-                        kDim = rgba(140, 146, 162, 255), kBarDim = rgba(84, 62, 24, 255);
++// the colours of NyxBorn's launcher (and GitHub profile): GitHub's dark background, purple frame and bar, lilac text
++constexpr std::uint32_t kPanel = rgba(13, 17, 23, 238), kFrame = rgba(168, 85, 247, 255), kTitle = rgba(192, 132, 252, 255),
++                        kText = rgba(233, 213, 255, 255), kBar = rgba(168, 85, 247, 250), kBarText = rgba(255, 255, 255, 255),
++                        kDim = rgba(139, 148, 158, 255), kBarDim = rgba(46, 16, 101, 255);
++// the pixel-art touches: the title band (dark to mid purple), the stars on it, the shadow under the letters, the dashed lines
++constexpr std::uint32_t kDeep = rgba(46, 16, 101, 255), kBandLow = rgba(88, 28, 135, 255), kStar = rgba(233, 213, 255, 255),
++                        kLine = rgba(48, 54, 61, 255), kClear = rgba(0, 0, 0, 0);
++
++std::uint32_t mix(std::uint32_t a, std::uint32_t b, int t, int n) {  // a to b, step t of n
++    std::uint32_t out = 0;
++    for (int sh = 0; sh < 32; sh += 8) {
++        const int ca = static_cast<int>((a >> sh) & 0xFFu), cb = static_cast<int>((b >> sh) & 0xFFu);
++        out |= static_cast<std::uint32_t>(ca + (cb - ca) * t / std::max(1, n)) << sh;
++    }
++    return out;
++}
+ 
+ struct Canvas {
+     Picture &p;
+@@ -128,10 +189,55 @@ struct Canvas {
+         const int x0 = std::max(0, x), y0 = std::max(0, y), x1 = std::min(p.width, x + w), y1 = std::min(p.height, y + h);
+         for (int j = y0; j < y1; ++j) std::fill(p.rgba.begin() + j * p.width + x0, p.rgba.begin() + j * p.width + x1, color);
+     }
++    // the panel's frame: thick pixels in purple, with the corners cut off like an old console menu
++    void frame_box(int s) {
++        const int f = std::max(3, s + s / 2);
++        fill(0, 0, p.width, f, kFrame);
++        fill(0, p.height - f, p.width, f, kFrame);
++        fill(0, 0, f, p.height, kFrame);
++        fill(p.width - f, 0, f, p.height, kFrame);
++        for (const int cx : {0, p.width - f})
++            for (const int cy : {0, p.height - f}) fill(cx, cy, f, f, kClear);
++    }
++    // the title band: the purple of the launcher's sky in a few flat steps, with a handful of one-pixel stars
++    void band(int y0, int h, int s) {
++        const int f = std::max(3, s + s / 2), steps = 4;
++        for (int i = 0; i < steps; ++i) fill(f, y0 + h * i / steps, p.width - 2 * f, h * (i + 1) / steps - h * i / steps, mix(kDeep, kBandLow, i, steps - 1));
++        static const int kStars[][2] = {{7, 2}, {19, 5}, {31, 1}, {44, 4}, {58, 2}, {71, 6}, {83, 3}, {96, 1}, {109, 5}, {121, 2}, {134, 4}, {147, 1}};
++        const int across = p.width / s;
++        for (const auto &st : kStars) {
++            const int sx = across - 4 - st[0] * across / 150;  // from the right, so the title on the left keeps clear
++            if (sx * s <= p.width / 2 || st[1] * s >= h - 2 * s) continue;
++            const int px = sx * s, py = y0 + st[1] * s, d = std::max(2, s);
++            fill(px, py, d, d, kStar);
++            if ((st[0] + st[1]) % 3 == 0) {  // every third one twinkles: a little cross
++                fill(px - d, py, d, d, kTitle); fill(px + d, py, d, d, kTitle);
++                fill(px, py - d, d, d, kTitle); fill(px, py + d, d, d, kTitle);
++            }
++        }
++    }
++    // the highlighted line: purple getting lighter to the right, in flat steps, and a pixel arrow in front of the text
++    void bar(int x, int y, int w, int h, int s) {
++        const int steps = 8;
++        for (int i = 0; i < steps; ++i) fill(x + w * i / steps, y, w * (i + 1) / steps - w * i / steps, h, mix(kDeep, kBar, i + 2, steps + 1));
++        const int ax = x + s, cy = y + h / 2;
++        for (int k = 0; k < 3; ++k) fill(ax + k * s, cy - (5 - 2 * k) * s / 2, s, (5 - 2 * k) * s, kBarText);
++    }
++    // a dashed line, like the track line at the bottom of the launcher's header
++    void dashes(int x, int y, int w, int s) {
++        const int t = std::max(1, s / 2), d = 3 * s;
++        for (int i = 0; x + i * d < x + w; ++i) fill(x + i * d, y, std::min(d, x + w - (x + i * d)), t, (i % 2) ? kLine : kFrame);
++    }
++    // letters with a shadow one font pixel down and right, so they read over any game picture
++    void text_shadow(int x, int y, int s, const std::string &line, std::uint32_t color) {
++        const int o = std::max(1, s / 2);
++        text(x + o, y + o, s, line, kDeep);
++        text(x, y, s, line, color);
++    }
+     // one letter is 5 x 8 pixels of the font, each `s` x `s` screen pixels; a letter is 6 font pixels wide with its gap
+     void text(int x, int y, int s, const std::string &line, std::uint32_t color) {
+-        for (unsigned char c : line) {
+-            const char *glyph = kFont[(c >= 32 && c <= 126 ? c : '?') - 32];
++        for (unsigned c : letters(line)) {
++            const char *glyph = glyph_of(c);
+             for (int row = 0; row < 8; ++row)
+                 for (int col = 0; col < 5; ++col)
+                     if (glyph[row * 6 + col] == '#') fill(x + col * s, y + row * s, s, s, color);
+@@ -141,32 +247,47 @@ struct Canvas {
+ };
+ 
+ std::string entry_text(int i, const Values &v, bool quit_armed) {
++    const std::string next_start = tr("  at the next start", "  al reiniciar");
++    const std::string on = tr("on", "sí"), off = tr("off", "no");
+     switch (kCommands[i]) {
+-    case Command::resume: return "Resume";
+-    case Command::save: return "Quick save";
+-    case Command::load: return "Quick load";
+-    case Command::look: return "Picture look:  < " + v.look + " >";
++    case Command::resume: return tr("Resume", "Continuar");
++    case Command::save: return tr("Quick save", "Guardado rápido");
++    case Command::load: return tr("Quick load", "Carga rápida");
++    case Command::look: return tr("Picture look:  < ", "Estilo de imagen:  < ") + v.look + " >";
+     case Command::scale: {
+         const std::string now = std::to_string(v.scale_now) + "x";
+-        if (v.scale_locked) return "Resolution: " + now + " (set by PS2_SCALE)";
+-        return "Resolution:  < " + std::to_string(v.scale_next) + "x >" + (v.scale_next != v.scale_now ? "  at the next start" : "");
++        if (v.scale_locked) return tr("Resolution: ", "Resolución: ") + now + tr(" (set by PS2_SCALE)", " (fijada por PS2_SCALE)");
++        return tr("Resolution:  < ", "Resolución:  < ") + std::to_string(v.scale_next) + "x >" + (v.scale_next != v.scale_now ? next_start : "");
+     }
+     case Command::sharp_2d: {
+         static const char *const kNames[] = {"soft", "sharp", "sharpest"};
+-        const auto name = [](int n) { return kNames[n >= 0 && n <= 2 ? n : 1]; };
+-        if (v.sharp_locked) return std::string("Text and menus: ") + name(v.sharp_now) + " (set by PS2_SHARP_2D)";
+-        return std::string("Text and menus:  < ") + name(v.sharp_next) + " >" + (v.sharp_next != v.sharp_now ? "  at the next start" : "");
++        static const char *const kNamesEs[] = {"suave", "nítido", "muy nítido"};
++        const auto name = [](int n) { return (spanish() ? kNamesEs : kNames)[n >= 0 && n <= 2 ? n : 1]; };
++        if (v.sharp_locked) return tr("Text and menus: ", "Textos y menús: ") + std::string(name(v.sharp_now)) + tr(" (set by PS2_SHARP_2D)", " (fijado por PS2_SHARP_2D)");
++        return tr("Text and menus:  < ", "Textos y menús:  < ") + std::string(name(v.sharp_next)) + " >" + (v.sharp_next != v.sharp_now ? next_start : "");
+     }
+-    case Command::fullscreen: return std::string("Full screen: ") + (v.fullscreen ? "on" : "off");
+-    case Command::keys: return "Show keys";
+-    case Command::change_keys: return "Change keys";
+-    case Command::quit: return quit_armed ? "Really quit?  Enter / Cross again" : "Quit the game";
++    case Command::vsync:
++        return tr("Vertical sync:  < ", "Sincronización vertical:  < ") + (v.vsync_next ? on : off) + " >" + (v.vsync_next != v.vsync_now ? next_start : "");
++    case Command::fullscreen: return tr("Full screen: ", "Pantalla completa: ") + (v.fullscreen ? on : off);
++    case Command::deadzone: return tr("Stick dead zone:  < ", "Zona muerta de sticks:  < ") + std::to_string(v.deadzone) + "% >";
++    case Command::invert: {
++        static const char *const kEn[] = {"off", "left-right", "up-down", "both"};
++        static const char *const kEs[] = {"no", "horizontal", "vertical", "ambos"};
++        const int n = v.invert >= 0 && v.invert <= 3 ? v.invert : 0;
++        return tr("Invert right stick:  < ", "Invertir stick derecho:  < ") + std::string(spanish() ? kEs[n] : kEn[n]) + " >";
++    }
++    case Command::keys: return tr("Show keys", "Ver teclas");
++    case Command::change_keys: return tr("Change keys", "Cambiar teclas");
++    case Command::quit: return quit_armed ? tr("Really quit?  Enter / Cross again", "¿Salir de verdad?  Enter / X otra vez") : tr("Quit the game", "Salir del juego");
+     default: return "";
+     }
+ }
+ 
+ }  // namespace
+ 
++void set_language(const std::string &code) { g_spanish = code.size() >= 2 && (code[0] == 'e' || code[0] == 'E') && (code[1] == 's' || code[1] == 'S'); }
++bool spanish() { return g_spanish; }
++
+ int Menu::count() const { return page_ == Page::keys ? key_rows_ + 2 : kEntries; }
+ 
+ void Menu::fit() {
+@@ -241,7 +362,10 @@ Command Menu::choose() {
+ Command Menu::side() const {
+     if (page_ == Page::keys) return Command::none;
+     const Command c = kCommands[selected_];
+-    return c == Command::look || c == Command::scale || c == Command::sharp_2d || c == Command::fullscreen ? c : Command::none;
++    return c == Command::look || c == Command::scale || c == Command::sharp_2d || c == Command::fullscreen || c == Command::vsync || c == Command::deadzone ||
++                   c == Command::invert
++               ? c
++               : Command::none;
+ }
+ 
+ bool Menu::select_at(int x, int y) {
+@@ -263,8 +387,10 @@ bool Menu::select_at(int x, int y) {
+ }
+ 
+ void Menu::draw_keys(int window_width, int window_height, const Values &values, Picture &out) {
+-    static const std::string kTitleText = "Change keys - the game waits", kHint = "Enter / click: change a key     Esc / Circle: back",
+-                             kFixed = "Not usable: F1 F2 F5 F8 F9 F11 (the program's)", kCapture = "Press a key or mouse button... (Esc: cancel)";
++    const std::string kTitleText = tr("Change keys - the game waits", "Cambiar teclas - el juego espera"),
++                      kHint = tr("Enter / click: change a key     Esc / Circle: back", "Enter / clic: cambiar una tecla     Esc / Círculo: volver"),
++                      kFixed = tr("Not usable: F1 F2 F5 F8 F9 F11 (the program's)", "No se pueden usar: F1 F2 F5 F8 F9 F11 (del programa)"),
++                      kCapture = tr("Press a key or mouse button... (Esc: cancel)", "Pulsa una tecla o botón del ratón... (Esc: cancelar)");
+     key_rows_ = static_cast<int>(values.key_rows.size());
+     fit();
+     const int n = key_rows_, shown = std::min(n, kVisibleRows);
+@@ -279,21 +405,18 @@ void Menu::draw_keys(int window_width, int window_height, const Values &values,
+     out.y = std::max(0, (window_height - out.height) / 2);
+     out.rgba.assign(static_cast<std::size_t>(out.width) * out.height, kPanel);
+     Canvas c{out};
+-    const int frame = std::max(1, s / 2);
+-    c.fill(0, 0, out.width, frame, kFrame);
+-    c.fill(0, out.height - frame, out.width, frame, kFrame);
+-    c.fill(0, 0, frame, out.height, kFrame);
+-    c.fill(out.width - frame, 0, frame, out.height, kFrame);
++    c.band(0, (pad + 8 + 5) * s, s);
++    c.frame_box(s);
+     const auto fit_text = [](const std::string &t, std::size_t max) { return t.size() <= max ? t : t.substr(0, max - 3) + "..."; };
+     const int text_x = (pad + bar_pad) * s, inner_w = out.width - 2 * pad * s;
+     int y = pad * s;
+-    c.text(text_x, y, s, kTitleText, kTitle);
++    c.text_shadow(text_x, y, s, kTitleText, kBarText);
+     if (n > shown) {
+-        const std::string where = std::to_string(top_ + 1) + "-" + std::to_string(top_ + shown) + " of " + std::to_string(n);
+-        c.text(out.width - text_x - static_cast<int>(where.size()) * 6 * s + s, y, s, where, kDim);
++        const std::string where = std::to_string(top_ + 1) + "-" + std::to_string(top_ + shown) + tr(" of ", " de ") + std::to_string(n);
++        c.text(out.width - text_x - width_of(where) * 6 * s + s, y, s, where, kStar);
+     }
+     y += 8 * s + 6 * s;
+-    c.fill(pad * s, y, inner_w, std::max(1, s / 2), kFrame);
++    c.dashes(pad * s, y, inner_w, s);
+     y += 6 * s;
+     entry_x_ = out.x + pad * s;
+     entry_w_ = inner_w;
+@@ -301,10 +424,14 @@ void Menu::draw_keys(int window_width, int window_height, const Values &values,
+     rows_y_ = out.y + y;
+     const auto line = [&](int index, const std::string &left, const std::string &right) {
+         const bool lit = index == selected_;
+-        if (lit) c.fill(pad * s, y, inner_w, bar_h * s, kBar);
+-        const std::uint32_t color = lit ? kBarText : kText;
+-        c.text(text_x, y + 2 * s, s, left, color);
+-        if (!right.empty()) c.text(text_x + (label_chars + 1) * 6 * s, y + 2 * s, s, fit_text(right, keys_chars), color);
++        if (lit) c.bar(pad * s, y, inner_w, bar_h * s, s);
++        if (lit) {
++            c.text_shadow(text_x, y + 2 * s, s, left, kBarText);
++            if (!right.empty()) c.text_shadow(text_x + (label_chars + 1) * 6 * s, y + 2 * s, s, fit_text(right, keys_chars), kBarText);
++        } else {
++            c.text(text_x, y + 2 * s, s, left, kText);
++            if (!right.empty()) c.text(text_x + (label_chars + 1) * 6 * s, y + 2 * s, s, fit_text(right, keys_chars), kText);
++        }
+         y += bar_h * s;
+     };
+     for (int r = 0; r < shown; ++r) {
+@@ -315,10 +442,12 @@ void Menu::draw_keys(int window_width, int window_height, const Values &values,
+     }
+     y += 3 * s;
+     footer_y_ = out.y + y;
+-    line(n, defaults_armed_ ? "Really put back the default keys?  Enter / Cross again" : "Put back the default keys", "");
+-    line(n + 1, "Back", "");
++    line(n, defaults_armed_ ? tr("Really put back the default keys?  Enter / Cross again", "¿Volver a las teclas de fábrica?  Enter / X otra vez")
++                            : tr("Put back the default keys", "Volver a las teclas de fábrica"),
++         "");
++    line(n + 1, tr("Back", "Volver"), "");
+     y += 5 * s;
+-    c.fill(pad * s, y, inner_w, std::max(1, s / 2), kFrame);
++    c.dashes(pad * s, y, inner_w, s);
+     y += 6 * s;
+     c.text(text_x, y, s, fit_text(values.key_note, kKeysPageChars), kTitle);
+     y += 12 * s;
+@@ -332,12 +461,13 @@ void Menu::draw(int window_width, int window_height, const Values &values, Pictu
+         draw_keys(window_width, window_height, values, out);
+         return;
+     }
+-    static const std::string kTitleText = "Quick menu - the game waits", kHint = "Enter / Cross: OK     F1 / Esc / Circle: back";
++    const std::string kTitleText = tr("Quick menu - the game waits", "Menú rápido - el juego espera"),
++                      kHint = tr("Enter / Cross: OK     F1 / Esc / Circle: back", "Enter / X: aceptar     F1 / Esc / Círculo: volver   < >: cambiar");
+     std::string lines[kEntries];
+-    std::size_t chars = std::max(kTitleText.size(), kHint.size());
++    std::size_t chars = static_cast<std::size_t>(std::max(width_of(kTitleText), width_of(kHint)));
+     for (int i = 0; i < kEntries; ++i) {
+         lines[i] = entry_text(i, values, quit_armed_);
+-        chars = std::max(chars, lines[i].size() + 5);  // room for the dim key at the right end
++        chars = std::max(chars, static_cast<std::size_t>(width_of(lines[i])) + 5);  // room for the dim key at the right end
+     }
+     // everything in font pixels first; one font pixel is `s` window pixels, as big as fits in about 80 % of the window
+     const int pad = 8, bar_h = 14, bar_pad = 5;
+@@ -350,15 +480,12 @@ void Menu::draw(int window_width, int window_height, const Values &values, Pictu
+     out.y = std::max(0, (window_height - out.height) / 2);
+     out.rgba.assign(static_cast<std::size_t>(out.width) * out.height, kPanel);
+     Canvas c{out};
+-    const int frame = std::max(1, s / 2);
+-    c.fill(0, 0, out.width, frame, kFrame);
+-    c.fill(0, out.height - frame, out.width, frame, kFrame);
+-    c.fill(0, 0, frame, out.height, kFrame);
+-    c.fill(out.width - frame, 0, frame, out.height, kFrame);
++    c.band(0, (pad + 8 + 5) * s, s);
++    c.frame_box(s);
+     int y = pad * s;
+-    c.text((pad + bar_pad) * s, y, s, kTitleText, kTitle);
++    c.text_shadow((pad + bar_pad) * s, y, s, kTitleText, kBarText);
+     y += 8 * s + 6 * s;
+-    c.fill(pad * s, y, out.width - 2 * pad * s, std::max(1, s / 2), kFrame);
++    c.dashes(pad * s, y, out.width - 2 * pad * s, s);
+     y += 6 * s;
+     entry_x_ = out.x + pad * s;
+     entry_y_ = out.y + y;
+@@ -366,21 +493,22 @@ void Menu::draw(int window_width, int window_height, const Values &values, Pictu
+     entry_h_ = bar_h * s;
+     for (int i = 0; i < kEntries; ++i) {
+         const bool lit = i == selected_;
+-        if (lit) c.fill(pad * s, y, out.width - 2 * pad * s, bar_h * s, kBar);
+-        c.text((pad + bar_pad) * s, y + 3 * s, s, lines[i], lit ? kBarText : kText);
++        if (lit) c.bar(pad * s, y, out.width - 2 * pad * s, bar_h * s, s);
++        if (lit) c.text_shadow((pad + bar_pad) * s, y + 3 * s, s, lines[i], kBarText);
++        else c.text((pad + bar_pad) * s, y + 3 * s, s, lines[i], kText);
+         const std::string key = kKeys[i];
+-        c.text(out.width - (pad + bar_pad) * s - static_cast<int>(key.size()) * 6 * s + s, y + 3 * s, s, key, lit ? kBarDim : kDim);
++        c.text(out.width - (pad + bar_pad) * s - static_cast<int>(key.size()) * 6 * s + s, y + 3 * s, s, key, lit ? kStar : kDim);
+         y += bar_h * s;
+     }
+     y += 5 * s;
+-    c.fill(pad * s, y, out.width - 2 * pad * s, std::max(1, s / 2), kFrame);
++    c.dashes(pad * s, y, out.width - 2 * pad * s, s);
+     y += 6 * s;
+-    c.text((pad + bar_pad) * s, y, s, kHint, kDim);
++    c.text((pad + bar_pad) * s, y, s, kHint, kTitle);
+ }
+ 
+ void Menu::draw_note(int window_width, int window_height, const std::string &text, Picture &out) {
+     const int pad = 5;
+-    const int units_w = 2 * pad + static_cast<int>(text.size()) * 6, units_h = 2 * pad + 8;
++    const int units_w = 2 * pad + width_of(text) * 6, units_h = 2 * pad + 8;
+     const int s = std::clamp(std::min(window_height / 240, window_width * 9 / 10 / units_w), 1, 6);
+     out.width = units_w * s;
+     out.height = units_h * s;
+@@ -388,12 +516,8 @@ void Menu::draw_note(int window_width, int window_height, const std::string &tex
+     out.y = std::max(0, window_height / 20);
+     out.rgba.assign(static_cast<std::size_t>(out.width) * out.height, kPanel);
+     Canvas c{out};
+-    const int frame = std::max(1, s / 2);
+-    c.fill(0, 0, out.width, frame, kFrame);
+-    c.fill(0, out.height - frame, out.width, frame, kFrame);
+-    c.fill(0, 0, frame, out.height, kFrame);
+-    c.fill(out.width - frame, 0, frame, out.height, kFrame);
+-    c.text(pad * s, pad * s, s, text, kTitle);
++    c.frame_box(s);
++    c.text_shadow(pad * s, pad * s, s, text, kStar);
+ }
+ 
+ }  // namespace quickmenu
+diff --git a/host/quickmenu.hpp b/host/quickmenu.hpp
+index 0d7f486..9d20480 100644
+--- a/host/quickmenu.hpp
++++ b/host/quickmenu.hpp
+@@ -12,8 +12,15 @@
+ 
+ namespace quickmenu {
+ 
++// The menu's language: "es" Spanish, anything else English (PS2_MENU_LANG; the window sets it once at the start).
++void set_language(const std::string &code);
++bool spanish();
++// English or Spanish, as set_language chose (the strings are UTF-8; the font has the accented letters of Spanish)
++inline const char *tr(const char *english, const char *spanish_text) { return spanish() ? spanish_text : english; }
++
+ enum class Command {
+     none, resume, save, load, look, scale, sharp_2d, fullscreen, keys, quit,
++    vsync, deadzone, invert,  // screen: wait for the refresh; controller: the sticks' dead zone, the right stick turned round
+     change_keys,   // the main menu's entry that opens the keys page (the menu switches page by itself)
+     key_edit,      // keys page: the highlighted line waits for a key (capturing() is true from now on)
+     key_defaults   // keys page: put back the default keys (asked once, like Quit)
+@@ -28,6 +35,9 @@ struct Values {
+     int sharp_now = 1, sharp_next = 1;  // the 2D art filter (0 soft, 1 sharp, 2 sharpest): this run's, and keys.ini's for the next start
+     bool sharp_locked = false;  // PS2_SHARP_2D is set
+     bool fullscreen = false;
++    bool vsync_now = false, vsync_next = false;  // this run's, and keys.ini's for the next start
++    int deadzone = 0;        // percent
++    int invert = 0;          // 0 no, 1 x, 2 y, 3 both
+     // the keys page: one row per button (label and its keys, in the order of keys.ini) and a message line (what the last change did)
+     struct KeyRow {
+         std::string label, keys;
+diff --git a/host/window.cpp b/host/window.cpp
+index 430d27b..d90787a 100644
+--- a/host/window.cpp
++++ b/host/window.cpp
+@@ -153,6 +153,7 @@ bool g_block_input[2] = {};
+ int g_stick_step[2] = {};  // the left stick moving the highlight: -1 up, 1 down, 0 near the middle
+ // The inner resolution (PS2_SCALE): the one of this run, and the one keys.ini holds for the next start (the menu changes that one).
+ int g_scale_now = 1, g_scale_next = 1;
++bool g_vsync_now = false, g_vsync_next = false;  // vertical sync of this run (PS2_PRESENT_MODE fifo) and of the next start (keys.ini)
+ bool g_scale_locked = false;  // PS2_SCALE was set before the start: keys.ini does not count
+ // The filter of upscaled 2D art (PS2_SHARP_2D: 0 soft, 1 sharp, 2 sharpest), the same way: this run's and keys.ini's for the next start.
+ int g_sharp_now = 1, g_sharp_next = 1;
+@@ -796,10 +797,27 @@ void poll_port(int port) {
+         };
+         trigger(SDL_CONTROLLER_AXIS_TRIGGERLEFT, kL2, l2);
+         trigger(SDL_CONTROLLER_AXIS_TRIGGERRIGHT, kR2, r2);
+-        if (lx == 0x80) lx = axis(pad, SDL_CONTROLLER_AXIS_LEFTX);
+-        if (ly == 0x80) ly = axis(pad, SDL_CONTROLLER_AXIS_LEFTY);
+-        if (rx == 0x80) rx = axis(pad, SDL_CONTROLLER_AXIS_RIGHTX);
+-        if (ry == 0x80) ry = axis(pad, SDL_CONTROLLER_AXIS_RIGHTY);
++        // the sticks: the dead zone (keys.ini stick_deadzone, round: the stick's distance from the middle) and the right stick turned
++        // round (right_invert); the rest of the travel is spread over the whole range, so the edge is still the edge
++        const auto stick = [&](SDL_GameControllerAxis ax, SDL_GameControllerAxis ay, bool right, std::uint8_t &ox, std::uint8_t &oy) {
++            double x = SDL_GameControllerGetAxis(pad, ax) / 32767.0, y = SDL_GameControllerGetAxis(pad, ay) / 32767.0;
++            const double dz = g_keys.stick_deadzone / 100.0, len = std::sqrt(x * x + y * y);
++            if (dz > 0.0) {
++                if (len <= dz) x = y = 0.0;
++                else {
++                    const double k = std::min(1.0, (len - dz) / (1.0 - dz)) / len;
++                    x *= k;
++                    y *= k;
++                }
++            }
++            if (right && (g_keys.right_invert & 1)) x = -x;
++            if (right && (g_keys.right_invert & 2)) y = -y;
++            const auto byte = [](double v) { return static_cast<std::uint8_t>(std::clamp(static_cast<int>(std::lround(v * 127.5 + 127.5)), 0, 255)); };
++            if (ox == 0x80) ox = byte(x);
++            if (oy == 0x80) oy = byte(y);
++        };
++        stick(SDL_CONTROLLER_AXIS_LEFTX, SDL_CONTROLLER_AXIS_LEFTY, false, lx, ly);
++        stick(SDL_CONTROLLER_AXIS_RIGHTX, SDL_CONTROLLER_AXIS_RIGHTY, true, rx, ry);
+     }
+     if (g_menu.is_open()) g_block_input[port] = true;
+     if (g_block_input[port]) {
+@@ -905,8 +923,17 @@ void menu_paint(bool show_again = true) {
+         v.sharp_next = g_sharp_next;
+         v.sharp_locked = g_sharp_locked;
+         v.fullscreen = SDL_GetWindowFlags(g_window) & SDL_WINDOW_FULLSCREEN;
++        v.vsync_now = g_vsync_now;
++        v.vsync_next = g_vsync_next;
++        v.deadzone = g_keys.stick_deadzone;
++        v.invert = g_keys.right_invert;
+         if (g_menu.on_keys_page()) {
+-            for (int a = 0; a < keymap::kChangeableCount; ++a) v.key_rows.push_back({keymap::action_label(a), keymap::keys_text(g_keys, a)});
++            static const char *const kLabelsEs[keymap::kChangeableCount] = {
++                "Cruceta arriba", "Cruceta abajo", "Cruceta izquierda", "Cruceta derecha", "Stick izq. arriba", "Stick izq. abajo", "Stick izq. izquierda",
++                "Stick izq. derecha", "Stick der. arriba", "Stick der. abajo", "Stick der. izquierda", "Stick der. derecha", "X (Cruz)", "Círculo",
++                "Cuadrado", "Triángulo", "L1", "R1", "L2", "R2", "L3", "R3", "Start", "Select", "Rodar", "Furia (L3 + R3)"};
++            for (int a = 0; a < keymap::kChangeableCount; ++a)
++                v.key_rows.push_back({quickmenu::spanish() ? kLabelsEs[a] : keymap::action_label(a), keymap::keys_text(g_keys, a)});
+             v.key_note = g_key_note;
+         }
+         g_menu.draw(w, h, v, g_menu_picture);
+@@ -1103,6 +1130,21 @@ void menu_command(quickmenu::Command c, int step) {
+         std::fprintf(stderr, "[menu] 2D art %s for the next start (this run: %s)\n", keymap::sharp_2d_word(g_sharp_next), keymap::sharp_2d_word(g_sharp_now));
+         break;
+     case Command::fullscreen: toggle_fullscreen(); break;
++    case Command::vsync:
++        g_vsync_next = !g_vsync_next;
++        g_keys.vsync = g_vsync_next ? 1 : 0;
++        rewrite_keys_file([](const std::string &t) { return keymap::with_vsync(t, g_keys.vsync); }, "vertical sync");
++        set_notice(std::string(quickmenu::tr("Vertical sync: ", "Sincronización vertical: ")) + (g_vsync_next ? quickmenu::tr("on", "sí") : quickmenu::tr("off", "no")) +
++                   (g_vsync_next == g_vsync_now ? "" : quickmenu::tr(", used when the game starts the next time", ", al reiniciar el juego")));
++        break;
++    case Command::deadzone:
++        g_keys.stick_deadzone = std::clamp(g_keys.stick_deadzone + 5 * step, 0, 40);
++        rewrite_keys_file([](const std::string &t) { return keymap::with_stick_deadzone(t, g_keys.stick_deadzone); }, "stick dead zone");
++        break;
++    case Command::invert:
++        g_keys.right_invert = (g_keys.right_invert + step + 4) % 4;
++        rewrite_keys_file([](const std::string &t) { return keymap::with_right_invert(t, g_keys.right_invert); }, "right stick");
++        break;
+     case Command::change_keys: g_key_note.clear(); break;  // (the menu has switched to its keys page)
+     case Command::key_edit: g_key_note.clear(); break;     // (the highlighted line waits for a key now)
+     case Command::key_defaults: {
+@@ -1851,6 +1893,15 @@ bool open_window(bool fullscreen) {
+         ps2::os::set_env("PS2_PACE", g_keys.pace);
+         ps2::os::set_env("PS2_PACE_FROM", g_keys_path);
+     }
++    quickmenu::set_language(ps2::os::env("PS2_MENU_LANG"));
++    // vertical sync: PS2_PRESENT_MODE wins; else the 'vsync' line of keys.ini (on: the picture waits for the screen's refresh, fifo)
++    if (ps2::os::env("PS2_PRESENT_MODE").empty() && g_keys.vsync == 1) ps2::os::set_env("PS2_PRESENT_MODE", "fifo");
++    {
++        std::string mode = ps2::os::env("PS2_PRESENT_MODE");
++        for (char &ch : mode) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
++        g_vsync_now = mode == "fifo" || mode == "relaxed";
++        g_vsync_next = g_keys.vsync == 1 || (g_keys.vsync < 0 && g_vsync_now);
++    }
+     g_scale_now = std::clamp(std::atoi(ps2::os::env("PS2_SCALE").c_str()), 1, 4);
+     g_scale_next = g_scale_locked ? g_scale_now : (g_keys.scale >= 1 ? g_keys.scale : g_scale_now);
+     // the 2D art filter the same way: PS2_SHARP_2D, else the 'sharp_2d' line of keys.ini, else sharp (gpu.cpp reads it at its start)
+@@ -1869,6 +1920,15 @@ bool open_window(bool fullscreen) {
+         std::fprintf(stderr, "SDL: %s\n", SDL_GetError());
+         return false;
+     }
++    // the window's icon (title bar, taskbar): a 32-bit BMP the launcher names in PS2_WINDOW_ICON
++    if (const std::string icon_path = ps2::os::env("PS2_WINDOW_ICON"); !icon_path.empty()) {
++        if (SDL_Surface *icon = SDL_LoadBMP(icon_path.c_str())) {
++            SDL_SetWindowIcon(g_window, icon);
++            SDL_FreeSurface(icon);
++        } else {
++            std::fprintf(stderr, "[window] icon %s: %s\n", icon_path.c_str(), SDL_GetError());
++        }
++    }
+     SDL_ShowWindow(g_window);
+     SDL_RaiseWindow(g_window);
+ #ifdef _WIN32
+diff --git a/recomp/vurecomp_gen.cpp b/recomp/vurecomp_gen.cpp
+index 7702eed..891bd34 100644
+--- a/recomp/vurecomp_gen.cpp
++++ b/recomp/vurecomp_gen.cpp
+@@ -977,7 +977,7 @@ std::string generate(const Program &p0, std::string &name, const std::vector<Pro
+                 else if (reg == def[(pc - 8u) & kMask]) replace_all(lcode, std::format("r.vi[{}]", reg), "bk");
+             }
+         }
+-        if (hi & 0x80000000u) body += std::format("r.i = {}u; ", lo);
++        if (hi & 0x80000000u) body += std::format("std::memcpy(&r.i, r.code + {}u, 4); ", pc);  // LOI: the game may rewrite it, read it now
+         else if (!l.supported) body += std::format("vu::interpret(1, {}u); return; ", pc);
+         else {
+             if (lazy && any_arith && !daz_in[pc]) replace_all(lcode, "vu::kick(1, ", "vkick_last(daz, 1, ");
+diff --git a/runtime/include/ps2/cpu.hpp b/runtime/include/ps2/cpu.hpp
+index 2823415..a37c9fb 100644
+--- a/runtime/include/ps2/cpu.hpp
++++ b/runtime/include/ps2/cpu.hpp
+@@ -48,6 +48,9 @@ struct Vu0Regs {
+     std::uint32_t clip{};
+     std::uint32_t cmsar0{};
+     std::uint32_t tpc{};
++    // The unit's micro memory, set by the runtime before a compiled program runs: a LOI immediate (the lower word of an instruction
++    // with the I bit) is read from here as the program runs, since games write new constants into their programs every frame.
++    const std::uint8_t *code = nullptr;
+ };
+ 
+ struct Cpu {
+diff --git a/runtime/include/ps2/system.hpp b/runtime/include/ps2/system.hpp
+index 42df9a0..492598b 100644
+--- a/runtime/include/ps2/system.hpp
++++ b/runtime/include/ps2/system.hpp
+@@ -107,6 +107,7 @@ std::uint64_t hblank_cycles();
+ void set_budget(Cpu &c, std::int64_t cycles);
+ void schedule(int event, std::uint64_t at, std::function<void()> action);
+ std::uint64_t scheduled_at(int event);
++void unschedule(int event);
+ bool preempt(Cpu &c);
+ 
+ bool has_code(std::uint32_t pc);
+diff --git a/runtime/include/ps2/vu_ops.hpp b/runtime/include/ps2/vu_ops.hpp
+index c21c291..4a571f3 100644
+--- a/runtime/include/ps2/vu_ops.hpp
++++ b/runtime/include/ps2/vu_ops.hpp
+@@ -575,7 +575,7 @@ inline std::uint64_t program_key(const std::uint8_t *code, const std::vector<std
+         std::memcpy(&lo, code + pc, 4);
+         std::memcpy(&hi, code + pc + 4, 4);
+         mix(pc);
+-        mix(lo);
++        mix(hi & 0x80000000u ? 0u : lo);  // a LOI immediate is data the game rewrites; compiled code reads it at run time
+         mix(hi);
+     }
+     return h;
+diff --git a/runtime/src/dmac.cpp b/runtime/src/dmac.cpp
+index d1ef745..d5a2ed7 100644
+--- a/runtime/src/dmac.cpp
++++ b/runtime/src/dmac.cpp
+@@ -14,6 +14,7 @@
+ #include "ps2/state.hpp"
+ 
+ #include <algorithm>
++#include <array>
+ #include <cstdio>
+ #include <cstdlib>
+ #include <cstring>
+@@ -83,8 +84,48 @@ std::uint8_t *target(std::uint32_t address) {
+     return g_ram + (address & (kRamSize - 16));
+ }
+ 
++// PS2_DMA_TIME=<EE cycles per VIF1 quadword>,<EE cycles per GIF quadword>: the GIF (PATH3) transfer stays busy (STR set, no end
++// interrupt) for the time the console would take for it: PATH3 only moves while VIF1's geometry ahead of it is done (VU1 and the
++// GS), so the VIF1 quadwords sent since the last GIF transfer ended count too, then its own quadwords. Here the data of both is
++// handed over at once, and a game that draws, waits for its textures' transfer to end and draws again (Crash Tag Team Racing's
++// title: 18 times the same scene in one frame, 2 million GIF quadwords a frame, more than the console's GIF can move) made the
++// PC draw them all. VIF1 itself still ends at once. Off by default (no variable or 0,0).
++std::uint32_t g_moved[10];
++std::uint64_t g_vif_ahead = 0;  // VIF1 quadwords since the last GIF transfer ended
++std::uint64_t g_gs_busy_until = 0;  // EE time when the queued GIF work is done
++bool g_pending[10];  // the data went through; STR and the end interrupt wait for the kEventDma0 + ch event
++struct DmaCosts { std::uint32_t vif1 = 0, gif = 0; };
++const DmaCosts &dma_costs() {
++    static const DmaCosts costs = [] {
++        DmaCosts c;
++        if (const char *v = std::getenv("PS2_DMA_TIME"); v && *v) {
++            c.vif1 = static_cast<std::uint32_t>(std::strtoul(v, nullptr, 10));
++            const char *comma = std::strchr(v, ',');
++            c.gif = comma ? static_cast<std::uint32_t>(std::strtoul(comma + 1, nullptr, 10)) : 0u;
++        }
++        return c;
++    }();
++    return costs;
++}
++bool dma_timed(int ch) { return ch == 2 && (dma_costs().vif1 || dma_costs().gif); }
++
++std::uint64_t g_total[10];
++
+ void deliver(int ch, std::uint32_t address, std::uint32_t qwc) {
+     if (!qwc) return;
++    g_moved[ch] += qwc;
++    g_total[ch] += qwc;
++    if (ch == 1) g_vif_ahead += qwc;
++    static const bool log = std::getenv("PS2_DMA_TIME_LOG") != nullptr;
++    if (log) {
++        static std::uint64_t last_frame = 0, last1 = 0, last2 = 0;
++        const std::uint64_t f = frame_count();
++        if (f >= last_frame + 60) {
++            std::fprintf(stderr, "[dma-time] frames %llu-%llu: VIF1 %llu qw/frame, GIF %llu qw/frame\n", (unsigned long long)last_frame, (unsigned long long)f,
++                         (unsigned long long)((g_total[1] - last1) / (f - last_frame)), (unsigned long long)((g_total[2] - last2) / (f - last_frame)));
++            last_frame = f; last1 = g_total[1]; last2 = g_total[2];
++        }
++    }
+     static std::vector<std::uint8_t> buffer;
+     const std::size_t bytes = static_cast<std::size_t>(qwc) * 16;
+     const std::size_t room = (address & 0x80000000u) ? kScratchpadSize - (address & (kScratchpadSize - 1)) : kRamSize - (address & (kRamSize - 16));
+@@ -128,8 +169,44 @@ void pause(int ch, bool end) {
+ 
+ void run_chain(int ch);
+ 
++void complete(int ch);
++
++}  // namespace
++
++// A transfer the game stopped meanwhile (STR cleared) ends quietly.
++void deferred_end(int ch) {
++    // A chain runs to its end at once unless it pauses (a stall), so STR set on a channel that is not paused is a held transfer,
++    // also right after a state load restored the event but not the flag.
++    if (ch >= 0 && ch < 10 && (g_pending[ch] || ((g_ch[ch].chcr & 0x100u) && !g_ch[ch].paused))) complete(ch);
++}
++
++namespace {
++
+ void finish(int ch) {
++    if (dma_timed(ch) && g_moved[ch]) {
++        // The work queues up: a transfer started again before the last one's time was over (its data went through, so it ended
++        // early) still has that time ahead of it. At most one 60 Hz frame of EE time ahead of now.
++        const std::uint64_t t = now();
++        const std::uint64_t work = g_vif_ahead * dma_costs().vif1 + static_cast<std::uint64_t>(g_moved[ch]) * dma_costs().gif;
++        g_gs_busy_until = std::min<std::uint64_t>(std::max(g_gs_busy_until, t) + work, t + 294912000u / 60u);
++        // and never past the coming vertical blank: a frame that draws once (a race) must not lose its flip to this wait
++        if (const std::uint64_t blank = scheduled_at(hw::kEventVblank); blank != UINT64_MAX && blank > t) g_gs_busy_until = std::min(g_gs_busy_until, blank);
++        g_moved[ch] = 0;
++        g_vif_ahead = 0;
++        g_pending[ch] = true;
++        schedule(hw::kEventDma0 + ch, g_gs_busy_until, [ch] { deferred_end(ch); });
++        return;
++    }
++    g_moved[ch] = 0;
++    complete(ch);
++}
++
++void complete(int ch) {
+     Channel &c = g_ch[ch];
++    if (g_pending[ch]) {
++        g_pending[ch] = false;
++        unschedule(hw::kEventDma0 + ch);  // ended early (started again): its event must not end the next transfer
++    }
+     static const bool trace = std::getenv("PS2_TRACE_DMA") != nullptr;
+     if (trace && ch <= 4) std::fprintf(stderr, "[dma] ch%d done chcr 0x%08X tadr 0x%08X madr 0x%08X\n", ch, c.chcr, c.tadr, c.madr);
+     c.chcr &= ~0x100u;
+@@ -355,6 +432,7 @@ void run_chain(int ch) {
+ void start(int ch) {
+     Channel &c = g_ch[ch];
+     c.paused = false;
++    g_moved[ch] = 0;
+     c.tag_end = c.qwc && chain_ends_after_current(c);
+     ++g_starts[ch];
+     static const bool trace = std::getenv("PS2_TRACE_DMA") != nullptr;
+@@ -541,6 +619,9 @@ void write(std::uint32_t a, std::uint32_t v) {
+         Channel &c = g_ch[ch];
+         switch (a - kBase[ch]) {
+         case 0x00: {
++            // A transfer held busy by PS2_DMA_TIME that the game starts again: its data went through long ago, so it ends now (with
++            // its interrupt) and the new one begins. Crash Tag Team Racing sends the next texture without looking at STR.
++            if (g_pending[ch] && (c.chcr & 0x100u) && (v & 0x100u)) complete(ch);
+             const bool was = c.chcr & 0x100u;
+             c.chcr = v;
+             if (!(v & 0x100u)) {
+@@ -582,6 +663,8 @@ void state(ps2::state::Stream &s) {
+     s.pod(g_stadr);
+     s.pod(g_enable);
+     if (s.loading()) {
++        // a transfer held busy when the state was saved: its event comes back with the state's events
++        for (int ch = 0; ch < 10; ++ch) g_pending[ch] = (g_ch[ch].chcr & 0x100u) && scheduled_at(hw::kEventDma0 + ch) != UINT64_MAX;
+         const Channel &v = g_ch[1];
+         g_mfifo_waiting = mfifo_vif1() && (v.chcr & 0x100u) && !v.paused && !v.qwc && ring(v.tadr) == ring(g_ch[8].madr);
+     }
+diff --git a/runtime/src/dmac.hpp b/runtime/src/dmac.hpp
+index 417554b..0503efc 100644
+--- a/runtime/src/dmac.hpp
++++ b/runtime/src/dmac.hpp
+@@ -19,6 +19,8 @@ void enable_write(std::uint32_t v);
+ std::uint32_t read(std::uint32_t a);
+ void write(std::uint32_t a, std::uint32_t v);
+ void resume(int ch);
++// The end of a transfer held busy by PS2_DMA_TIME (the hw::kEventDma0 + ch event; also the action of that event in a loaded state).
++void deferred_end(int ch);
+ bool ipu_pull(std::uint8_t *qword);
+ bool ipu_push(const std::uint8_t *qword);
+ std::size_t ipu_push_many(const std::uint8_t *qwords, std::size_t count);
+diff --git a/runtime/src/gs/gif.cpp b/runtime/src/gs/gif.cpp
+index 818e0ff..34b226f 100644
+--- a/runtime/src/gs/gif.cpp
++++ b/runtime/src/gs/gif.cpp
+@@ -260,7 +260,16 @@ void out(int path, const std::uint8_t *data, std::uint32_t qwc) {
+         return;
+     }
+     if (gs::queue::role() != gs::queue::Role::Vu) scan(g_scan[path], data, qwc);
+-    gs::queue::post(gs::queue::kGif, static_cast<std::uint32_t>(path), qwc, data, qwc * 16);
++    // One message must fit the ring (32 MiB, and a message that wraps needs room for its padding too). PATH3 data held while the
++    // mask is up can grow far past that (Crash Tag Team Racing's intro film), and a message that can never fit waited forever: the
++    // vector thread stood in post, the emulation behind it. The GIF walks a path as a stream, so cutting it anywhere is fine.
++    constexpr std::uint32_t kMaxQwc = 1u << 16;  // 1 MiB per message
++    while (qwc) {
++        const std::uint32_t n = std::min(qwc, kMaxQwc);
++        gs::queue::post(gs::queue::kGif, static_cast<std::uint32_t>(path), n, data, n * 16);
++        data += static_cast<std::size_t>(n) * 16;
++        qwc -= n;
++    }
+ }
+ 
+ // How many of these qwords belong to the packet under way; mid_packet is left set when
+diff --git a/runtime/src/gs/gpu/gpu.cpp b/runtime/src/gs/gpu/gpu.cpp
+index 5c4b1cc..74955f0 100644
+--- a/runtime/src/gs/gpu/gpu.cpp
++++ b/runtime/src/gs/gpu/gpu.cpp
+@@ -3189,7 +3189,9 @@ static bool open_backend([[maybe_unused]] std::uint32_t backends, const char *na
+     };
+     bool adapter_done = false;
+     WGPURequestAdapterOptions options = WGPU_REQUEST_ADAPTER_OPTIONS_INIT;
+-    options.powerPreference = std::getenv("PS2_GPU_LOW_POWER") ? WGPUPowerPreference_LowPower : WGPUPowerPreference_HighPerformance;
++    // PS2_GPU_LOW_POWER set (and not "0"): the power-saving graphics chip (port.sh's test runs; PS2_GPU_LOW_POWER=0 asks for the fast one there)
++    const char *low_power = std::getenv("PS2_GPU_LOW_POWER");
++    options.powerPreference = low_power && *low_power && std::strcmp(low_power, "0") != 0 ? WGPUPowerPreference_LowPower : WGPUPowerPreference_HighPerformance;
+     options.forceFallbackAdapter = std::getenv("PS2_GPU_FALLBACK") != nullptr;
+     WGPURequestAdapterCallbackInfo acb = WGPU_REQUEST_ADAPTER_CALLBACK_INFO_INIT;
+     acb.mode = WGPUCallbackMode_AllowSpontaneous;
+diff --git a/runtime/src/hw.cpp b/runtime/src/hw.cpp
+index f91c5f7..503cd0b 100644
+--- a/runtime/src/hw.cpp
++++ b/runtime/src/hw.cpp
+@@ -393,6 +393,7 @@ namespace ps2::hw {
+ std::function<void()> event_action(int id, std::uint64_t at) {
+     if (id == kEventVblankEnd) return [] { intc_raise(3); };
+     if (id == kEventGsFinish) return gs::raise_finish;
++    if (id >= kEventDma0 && id < kEventDma0 + 10) return [ch = id - kEventDma0] { dmac::deferred_end(ch); };
+     if (id >= kEventTimer0 && id <= kEventTimer3) return [n = id - kEventTimer0, at] { timer_event(n, at); };
+     return [] {};
+ }
+diff --git a/runtime/src/iop/cdvd.cpp b/runtime/src/iop/cdvd.cpp
+index f9a3e3e..50ae1fa 100644
+--- a/runtime/src/iop/cdvd.cpp
++++ b/runtime/src/iop/cdvd.cpp
+@@ -75,15 +75,18 @@ bool trace_cd() {
+ 
+ std::uint8_t bcd(int v) { return static_cast<std::uint8_t>(((v / 10) << 4) | (v % 10)); }
+ 
+-void finish_read() {
++// The end of a drive command: sceCdSync waiters go on and the callback of sceCdCallback runs with the command's number (1 read,
++// 7 seek: ps2sdk SCECdFuncRead / SCECdFuncSeek).
++void finish_command(std::uint32_t function) {
+     g_cd.busy = false;
+     g_cd.read_sectors = 0;
+     for (int id : g_cd.sync_waiters)
+         if (Thread *t = thread(id)) wake(*t, 0);
+     if (!g_cd.sync_waiters.empty()) reschedule();
+     g_cd.sync_waiters.clear();
+-    if (g_cd.callback) call_guest(g_cd.callback, 1);
++    if (g_cd.callback) call_guest(g_cd.callback, function);
+ }
++void finish_read() { finish_command(1); }
+ 
+ std::uint64_t read_cycles(std::uint32_t sectors) {
+     return usec_to_cycles(400) + static_cast<std::uint64_t>(sectors) * usec_to_cycles(250);
+@@ -162,7 +165,20 @@ void install_cdvd() {
+         if (g_trace_hle) std::fprintf(stderr, "[cdvd] read lsn %u count %u to 0x%08X\n", arg(c, 0), arg(c, 1), arg(c, 2));
+         c.r[2] = start_read(arg(c, 0), arg(c, 1), arg(c, 2), arg(c, 3), false) ? 1u : 0u;
+     });
+-    def("cdvdman", 7, "sceCdSeek", [](Cpu &c) { c.r[2] = 1; });
++    // sceCdSeek is a drive command like a read: it ends a little later, and then sceCdSync returns and the CD callback runs. Crash
++    // Bandicoot: The Wrath of Cortex's sound streamer (NUSOUND.IRX) seeks and waits for that callback before it reads; with no
++    // callback it waited for ever on its loading screen.
++    register_job(kJobCdSeek, [](const Job &) { finish_command(7); });
++    def("cdvdman", 7, "sceCdSeek", [](Cpu &c) {
++        if (g_cd.busy) { c.r[2] = 0; return; }
++        g_cd.busy = true;
++        g_cd.error = 0;
++        g_cd.read_start = now();
++        g_cd.read_sectors = 0;
++        disc::ready(arg(c, 0), 16);
++        schedule(now() + usec_to_cycles(400), Job{kJobCdSeek, arg(c, 0), 0, 0});
++        c.r[2] = 1;
++    });
+     def("cdvdman", 8, "sceCdGetError", [](Cpu &c) { c.r[2] = g_cd.error; });
+     def("cdvdman", 10, "sceCdSearchFile", [](Cpu &c) {
+         const std::string name = ram_string(arg(c, 1), 256);
+diff --git a/runtime/src/iop/kernel.hpp b/runtime/src/iop/kernel.hpp
+index 6a74034..f1ae3fe 100644
+--- a/runtime/src/iop/kernel.hpp
++++ b/runtime/src/iop/kernel.hpp
+@@ -69,6 +69,7 @@ enum JobKind : std::uint32_t {
+     kJobFsvIopRead,
+     kJobSifDmaCallback,
+     kJobSifReply,
++    kJobCdSeek,
+     kJobCount
+ };
+ struct Job {
+diff --git a/runtime/src/kernel.cpp b/runtime/src/kernel.cpp
+index 2551111..990cd85 100644
+--- a/runtime/src/kernel.cpp
++++ b/runtime/src/kernel.cpp
+@@ -27,7 +27,8 @@ namespace {
+ enum Status { kRun = 1, kReady = 2, kWait = 4, kSuspend = 8, kWaitSuspend = 12, kDormant = 16 };
+ // kWaitPace: held by the picture pace (ps2/pace.hpp) until the vertical blank in wait_id. On a PS2 the thread would still be
+ // working, so the game sees it as ready, never as waiting.
+-enum WaitType { kWaitNone, kWaitSleep, kWaitSema, kWaitPace };
++// kWaitVblank: WaitVSync-style waits released at the next vertical blank (this project).
++enum WaitType { kWaitNone, kWaitSleep, kWaitSema, kWaitPace, kWaitVblank };
+ 
+ constexpr std::uint32_t kKernelStackTop = 0x00080000u;
+ constexpr std::uint32_t kSyscallTable = 0x00001800u;
+@@ -551,6 +552,8 @@ void service(Cpu &c) {
+ void on_vblank_start() {
+     ++g_pace_count.refreshes;
+     if (g_pace_held) [[unlikely]] pace_release();
++    for (auto &[id, t] : g_threads)
++        if ((t.status == kWait || t.status == kWaitSuspend) && t.wait == kWaitVblank) release(t, t.wait_id);
+     if (!g_vsync_flag) return;
+     st32(g_vsync_flag, 1);
+     if (g_vsync_data) st64(g_vsync_data, hw::gs_csr());
+@@ -715,6 +718,19 @@ void handle_syscall(Cpu &c, std::uint32_t pc) {
+                 if (x.status == kReady && x.priority == prio && (!first || x.order < first->order)) first = &x;
+             if (first) first->order = ++g_order;
+         }
++        // PS2_ROTATE_VSYNC=1: a thread that yields with no other thread of its priority ready waits for the next vertical blank.
++        // On the console such a loop (draw, yield, draw again: Crash Tag Team Racing's title and menus) is held to about one
++        // picture per frame by the time the graphics chip takes; here drawing costs no game time, so the loop drew the same
++        // scene 18 times per frame and the PC drew all of them.
++        static const bool rotate_vsync = [] { const char *v = std::getenv("PS2_ROTATE_VSYNC"); return v && *v && *v != '0'; }();
++        bool alone = rotate_vsync && n == 0x2B && !g_in_handler && t && t->priority == prio;
++        if (alone)
++            for (auto &[id, x] : g_threads)
++                if (&x != t && x.status == kReady && x.priority == prio) { alone = false; break; }
++        if (alone) {
++            block_current(c, kWaitVblank, prio);  // returns the priority, as the call does, when the blank releases it
++            break;
++        }
+         if (n == 0x2B) reschedule(c);
+         else g_reschedule = true;
+         break;
+diff --git a/runtime/src/system.cpp b/runtime/src/system.cpp
+index 30b3a1a..d573d41 100644
+--- a/runtime/src/system.cpp
++++ b/runtime/src/system.cpp
+@@ -464,6 +464,10 @@ void schedule(int event, std::uint64_t at, std::function<void()> action) {
+     g_events.push_back({event, at, std::move(action)});
+ }
+ 
++void unschedule(int event) {
++    g_events.erase(std::remove_if(g_events.begin(), g_events.end(), [&](const Event &e) { return e.id == event; }), g_events.end());
++}
++
+ std::uint64_t scheduled_at(int event) {
+     for (const Event &e : g_events)
+         if (e.id == event) return e.at;
+diff --git a/runtime/src/vu_micro.cpp b/runtime/src/vu_micro.cpp
+index 094c4f7..0bde031 100644
+--- a/runtime/src/vu_micro.cpp
++++ b/runtime/src/vu_micro.cpp
+@@ -809,10 +809,24 @@ struct Candidate {
+     ProgramFn jit = nullptr;
+ };
+ 
++// On VU1 the LOI immediates (the lower word of a pair whose upper word has the I bit) are left out of the comparison: games rewrite
++// them every frame, and the compiled program reads them from the code at run time (this project's fix), so the same program is kept.
+ bool candidate_matches(const Candidate &c, const std::uint8_t *unit_code) {
+     const std::uint8_t *code = c.code.data();
++    const bool skip_loi = unit_code == g_vu1_code;
+     for (std::size_t i = 0; i < c.runs.size(); i += 2) {
+-        if (std::memcmp(unit_code + c.runs[i], code, c.runs[i + 1]) != 0) return false;
++        const std::uint8_t *live = unit_code + c.runs[i];
++        if (!skip_loi) {
++            if (std::memcmp(live, code, c.runs[i + 1]) != 0) return false;
++        } else {
++            for (std::uint32_t at = 0; at < c.runs[i + 1]; at += 8) {
++                std::uint32_t hi, want_hi;
++                std::memcpy(&hi, live + at + 4, 4);
++                std::memcpy(&want_hi, code + at + 4, 4);
++                if (hi != want_hi) return false;
++                if (!(hi & 0x80000000u) && std::memcmp(live + at, code + at, 4) != 0) return false;
++            }
++        }
+         code += c.runs[i + 1];
+     }
+     return true;
+@@ -922,7 +936,8 @@ bool run_compiled_vu0(std::uint32_t address) {
+     static const bool interpret_only = std::getenv("PS2_VU0_INTERPRET") != nullptr;
+     if (!fn || interpret_only) return false;
+     static const bool verify = std::getenv("PS2_VU0_VERIFY") != nullptr;
+-    if (!verify) { fn(g_cpu.vu0, g_vu0_mem); return true; }
++    if (!verify) { g_cpu.vu0.code = g_vu0_code; fn(g_cpu.vu0, g_vu0_mem); return true; }
++    g_cpu.vu0.code = g_vu0_code;
+     // Both executions start from identical state. Retain the exact result on a
+     // mismatch and blacklist the program, so verification never installs bad state.
+     const Vu0Regs before = g_cpu.vu0;
+@@ -1074,7 +1089,7 @@ void check_jit(ProgramFn compiled, ProgramFn jit) {
+     jit::g_dry = true;
+     jit::g_escape = -1;
+     jit::g_kicks = &jit_kicks;
+-    jit(g_vu1, g_vu1_mem);
++    jit((g_vu1.code = g_vu1_code, g_vu1), g_vu1_mem);
+     jit::g_dry = false;
+     const std::int64_t jit_escape = jit::g_escape;
+     const Vu0Regs after = g_vu1;
+@@ -1084,7 +1099,7 @@ void check_jit(ProgramFn compiled, ProgramFn jit) {
+     std::int64_t escape = -1;
+     g_kick_log = &kicks;
+     g_capture = &escape;
+-    compiled(g_vu1, g_vu1_mem);
++    compiled((g_vu1.code = g_vu1_code, g_vu1), g_vu1_mem);
+     g_capture = nullptr;
+     g_kick_log = nullptr;
+     ++calls;
+@@ -1137,7 +1152,7 @@ void interpret(int unit, std::uint32_t pc) {
+             const EntryCache &e = g_entries[(pc & 16383u) >> 3];
+             if (e.generation == g_generation[1] && e.function) {
+                 g_trace_vu1_pc = pc;
+-                e.function(g_vu1, g_vu1_mem);
++                e.function((g_vu1.code = g_vu1_code, g_vu1), g_vu1_mem);
+             } else {
+                 run_entry(1, pc);
+             }
+@@ -1239,7 +1254,7 @@ void run_entry(int unit, std::uint32_t pc) {
+                 std::int64_t escape = -1;
+                 const std::uint64_t key = program_key(g_vu1_code, reachable(g_vu1_code, 16383u, pc & 16383u), pc & 16383u);
+                 g_capture = &escape;
+-                fn(g_vu1, g_vu1_mem);
++                fn((g_vu1.code = g_vu1_code, g_vu1), g_vu1_mem);
+                 g_capture = nullptr;
+                 const Vu0Regs after = g_vu1;
+                 std::memcpy(run_mem, g_vu1_mem, sizeof run_mem);
+@@ -1279,12 +1294,12 @@ void run_entry(int unit, std::uint32_t pc) {
+             static const bool timed = std::getenv("PS2_VU_TIME") != nullptr;
+             if (timed) {
+                 const std::uint64_t t0 = time_stamp();
+-                fn(g_vu1, g_vu1_mem);
++                fn((g_vu1.code = g_vu1_code, g_vu1), g_vu1_mem);
+                 time_note(g_entries[(pc & 16383u) >> 3].key, time_stamp() - t0);
+                 return;
+             }
+             if (jit && jit != fn && ++sampled % 32 == 0) check_jit(fn, jit);
+-            else fn(g_vu1, g_vu1_mem);
++            else fn((g_vu1.code = g_vu1_code, g_vu1), g_vu1_mem);
+             return;
+         }
+     }
+diff --git a/scripts/port.sh b/scripts/port.sh
+index 45ebc7d..7b865e0 100755
+--- a/scripts/port.sh
++++ b/scripts/port.sh
+@@ -215,7 +215,7 @@ if [ "$explore" = 1 ]; then
+     build_native
+     rm -f "$game/misses.txt" "$game/explore.ps2" "$game/explore_ram.bin"
+     code=0
+-    PS2_DUMP="$game/explore_ram.bin" PS2_GPU_LOW_POWER=1 PS2_VU0_RECORD="$game/vu0" PS2_VU_RECORD="$game/vu1" "$native/ps2run" "$elf" --disc "$iso" --misses "$game/misses.txt" --memcard "$game/explore.ps2" \
++    PS2_DUMP="$game/explore_ram.bin" PS2_GPU_LOW_POWER="${PS2_GPU_LOW_POWER:-1}" PS2_VU0_RECORD="$game/vu0" PS2_VU_RECORD="$game/vu1" "$native/ps2run" "$elf" --disc "$iso" --misses "$game/misses.txt" --memcard "$game/explore.ps2" \
+       "${wide[@]}" "${patches[@]}" --frames "$frames" "${presses[@]}" --frames-dir "$game/shots" --frame-every 300 > "$game/explore.log" 2>&1 || code=$?
+     [ "$code" = 0 ] || echo "[port] ps2run exited with code $code" | tee -a "$game/explore.log"
+     captured=0

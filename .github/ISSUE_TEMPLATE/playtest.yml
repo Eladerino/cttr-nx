@@ -1,0 +1,86 @@
+name: Playtest report
+description: Tell us how cttr-nx ran on your Switch, good or bad.
+title: "[Playtest] "
+labels: ["playtest"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for testing! Every report helps, "it just worked" too.
+        Please do not attach disc images, save files, memory card files or any other files from the game: text is enough, and we ask if we need more.
+  - type: dropdown
+    id: switch_model
+    attributes:
+      label: Switch model
+      options:
+        - Switch (original / V2)
+        - Switch Lite
+        - Switch OLED
+    validations:
+      required: true
+  - type: input
+    id: atmosphere
+    attributes:
+      label: Atmosphere version
+      description: The Atmosphere version (and firmware version, if you know it) your Switch is running.
+      placeholder: Atmosphere 1.12.1, firmware 23.0.1
+    validations:
+      required: true
+  - type: dropdown
+    id: launch_method
+    attributes:
+      label: Launch method
+      description: cttr-nx must run as a full application; applet mode does not have enough memory.
+      options:
+        - Forwarder
+        - Title takeover
+        - Other full-application method
+    validations:
+      required: true
+  - type: input
+    id: game_version
+    attributes:
+      label: Game version
+      description: Only the US version is wired up in current builds.
+      placeholder: US (SLUS-21191)
+    validations:
+      required: true
+  - type: input
+    id: cttr_version
+    attributes:
+      label: cttr-nx version
+      description: The release version or build name you ran, as shown in the release notes or the NRO name.
+      placeholder: v0.1.0
+    validations:
+      required: true
+  - type: textarea
+    id: area
+    attributes:
+      label: Area reached
+      description: How far you got, for example "the legal screen", "the menus", "the park hub", "a full race".
+    validations:
+      required: true
+  - type: dropdown
+    id: clocks
+    attributes:
+      label: Clocks
+      description: Performance reports only count at stock clocks (1020/384/1331 MHz in handheld). Say so if sys-clk or another overclock was active.
+      options:
+        - Stock clocks
+        - Overclocked (sys-clk or similar)
+        - Not sure
+    validations:
+      required: true
+  - type: textarea
+    id: problems
+    attributes:
+      label: What happened
+      description: What you saw or heard, and where. Roughly how many frames per second, if you know; "smooth" or "slow in the park" is fine too. Say so if nothing went wrong.
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Log
+      description: Paste the end of `stderr.log` from `switch/cttr-ps2/` on your SD card, if there is one.
+      render: text

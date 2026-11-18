@@ -1,0 +1,64 @@
+# cttr-nx
+
+A Nintendo Switch port of Crash Tag Team Racing (PlayStation 2), built on NyxBorn's PC port and the ps2-native-recomp engine.
+
+**Unofficial fan project.** Not affiliated with or endorsed by Activision, Radical Entertainment, or Nintendo. Crash Tag Team Racing belongs to its owners. This project is code only: it contains no game data, and it cannot run without files from a disc you own.
+
+## What it is
+
+The PC port of Crash Tag Team Racing recompiles the game's own code into a native program. cttr-nx takes that same recompiled game and runs it on a modded Switch: the game's code is compiled for the Switch ahead of time, and the rest of the PS2 (graphics chip, sound, controllers, memory card) is handled by the engine's runtime, drawing with a deko3d GPU renderer.
+
+Current state, stated plainly: the game boots and plays on real hardware, through the legal screen, the intro and the menus, and into the park hub. It is slow. The park hub, the heaviest area measured so far, runs at about 10 frames per second at stock clocks, where the PS2 original runs at 30. A full race from start to finish has not been verified end to end yet. Treat this release as an early, playable proof of the port, not a finished way to play the game.
+
+## What you need
+
+- A modded Switch with Atmosphere and a way to launch homebrew as a full application (a title takeover or a forwarder). Applet mode does not have enough memory.
+- Your own copy of Crash Tag Team Racing for PS2, **US version (SLUS-21191)**. Only the US version is wired up in this build.
+- The PC port installed on a computer first (see Credits): cttr-nx uses the game files the PC port's installer creates from your disc. Nothing of the game is included in this download, and there is nowhere to download it from. If you do not have the disc, this port cannot help you, by design.
+
+## Install
+
+1. Install the PC port on your computer and import your ISO, so you have its `engine/games/cttr_us/` folder.
+2. On your SD card, create `switch/cttr-ps2/` and copy `cttr-nx.nro`, `config.txt` and the shader files from this release into it.
+3. Copy these files from the PC install's `engine/games/cttr_us/` into `switch/cttr-ps2/games/cttr_us/`, keeping the folder layout:
+   - `disc.iso` (the image of your own disc)
+   - `patched/SLUS_211.91`
+   - `patches.txt` and `patches_run.txt`
+   - `region.json`
+   - `keys.ini`
+   - `entries.txt` (it can be empty)
+   - `memcard.ps2` (your memory card file; your saves live in this file)
+4. Launch `cttr-nx` as a full application. The run's log is written to `switch/cttr-ps2/stderr.log` if you need it for a bug report.
+
+## Updating
+
+Replace `cttr-nx.nro` with the new one, and copy over any shader files the release notes name. That is the whole update unless a release's notes say other files changed, in which case the notes name them. Copy over the existing folder, merging; never delete and replace it. Your saves are in `games/cttr_us/memcard.ps2`; an update never touches that folder, and you should never need to replace it.
+
+## Settings
+
+`config.txt` next to the NRO holds the port's options, one `KEY=VALUE` per line. The shipped file sets:
+
+- `PS2_SCALE=1` - internal resolution scale. Higher is slower. Leave it at 1.
+- `PS2_NO_LOG_COPY=1` - keeps the engine from trying to copy its log through a pipe, which the Switch build does not use.
+
+This build draws with the deko3d GPU renderer. Adding `PS2_GS=off` to `config.txt` falls back to the engine's software renderer, which is much slower; it is there as a diagnostic, not a way to play.
+
+Controls follow the PC port's `keys.ini` in the game folder.
+
+## Known state
+
+- Slow: about 10 fps in the park hub at stock clocks, less in heavier moments, more in lighter areas. This is the main known limitation, and closing the gap is the port's active work.
+- A full race has not been verified end to end yet; the menus and the park hub are the proven ground so far.
+- US version only for now.
+- Sound plays and is slowed with the game when it runs below full speed, the same behaviour as the PC port.
+
+## Credits
+
+- Switch port: Nyxborn and Elad.
+- PC port: **NyxBorn** (Miguel0827) - https://github.com/Miguel0827/Crash-Tag-Team-Racing-PC - launcher, installer and game fixes, MIT licence.
+- Engine: **ps2-native-recomp** by exoteric33, built on **ps2-web-recomp** by Samir Nuri. ps2-native-recomp (c) Samir Nuri and exoteric33, MIT licence. This port builds NyxBorn's fork of the engine with the PC port's fixes applied.
+- Game: Crash Tag Team Racing (c) Activision / Radical Entertainment.
+
+## Licence
+
+The port's own code stands on MIT-licensed upstream code (see above) and is shared on the same terms. The game itself, its data and anything converted from your disc belong to the game's owners: keep them on your own machines and do not share them.
