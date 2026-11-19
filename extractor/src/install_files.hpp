@@ -1,7 +1,7 @@
 // The small authored files of a games/cttr_us/ install, and the
 // per-game constants the setup tool verifies against. Everything here
-// is data the PC flow itself produces from the user's ISO;
-// no game data is included anywhere — the
+// is data the PC flow itself produces from the user's ISO (see
+// QOL-EXTRACTOR-DESIGN.md); no game data is included anywhere — the
 // patched ELF and the lists are computed on-device from the ISO.
 #pragma once
 
@@ -47,7 +47,7 @@ inline const char kSectionPsp[] = "Unlock PSP Exclusive Content";
 // What the shipping cttr-nx build expects for the US game. The patched
 // ELF hash is the load-bearing one: the NRO's recompiled code was
 // translated from exactly this patched ELF, so setup refuses to
-// install anything else. Values measured from the maintainer's PC install
+// install anything else. Values measured from Brandon's PC install
 // (games/cttr_us/) on Nov 17, 2026.
 struct SupportedGame {
     const char *boot_name;      // as named in SYSTEM.CNF
@@ -84,7 +84,7 @@ inline std::string region_json_us() {
 
 // games/cttr_us/keys.ini as the Switch staging ships it: the install's
 // file (vsync = on / scale = 2 / look = sharp_edges / right_invert = x)
-// with the scale fix applied (scale = 1). The install
+// with the stage-build.sh scale fix applied (scale = 1). The install
 // file is 57 B with LF endings; this is 57 B too.
 inline std::string keys_ini_switch() {
     return "vsync = on\n"

@@ -1,5 +1,6 @@
 // Self-contained SHA-256 (FIPS 180-4) for payload verification, so the
 // updater's hash check never depends on the TLS library's internals.
+// QOL-UPDATE-DESIGN.md section 3.
 #pragma once
 
 #include <cstdint>

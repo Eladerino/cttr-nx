@@ -1,9 +1,9 @@
 // Production transport: libcurl + mbedTLS from the devkitPro portlibs.
 // Compiles to nothing until the switch-curl portlib is installed and
-// the build defines CTTR_HAVE_CURL —
+// the build defines CTTR_HAVE_CURL (QOL-UPDATE-DESIGN.md section 7) —
 // so the tree builds identically before and after integration.
 //
-// Security posture: HTTPS only, certificate
+// Security posture (design section 9): HTTPS only, certificate
 // verification ALWAYS on against the cacert.pem shipped beside the
 // NRO, redirects followed (GitHub asset URLs 302 to storage), any
 // HTTP >= 400 is a failure, downloads land in a .part file and are
@@ -30,7 +30,7 @@ bool net_init(const std::string &ca_path) {
 #ifdef __SWITCH__
     // Lazy, once, guarded: a second socketInitializeDefault (the engine
     // or another module may own sockets already) is borrowed ownership,
-    // not an error. We never socketExit.
+    // not an error — the SPM dkserver lesson. We never socketExit.
     socketInitializeDefault();
 #endif
     if (curl_global_init(CURL_GLOBAL_DEFAULT) != CURLE_OK) return false;

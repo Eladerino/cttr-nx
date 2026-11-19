@@ -1,6 +1,6 @@
 #!/bin/bash
 # Build the cttr-nx setup (extractor) NRO + run its host test.
-# Small standalone build (four small TUs).
+# Small standalone build (five small TUs).
 set -u
 # Work from this script's own folder (extractor/), wherever the repo is cloned.
 cd "$(dirname "$0")" || { echo EXTRACTOR_DIR_MISSING; exit 1; }
@@ -40,16 +40,22 @@ g++ -O2 -std=gnu++20 -Wall -Wextra -I. host_test.cpp src/iso9660.cpp src/sha256.
 ./build/host_test "$ISO" "$GOLDEN"
 echo "HOST_TEST_EXIT=$?"
 
+echo "=== install test (write step vs the golden tree) ==="
+g++ -O2 -std=gnu++20 -Wall -Wextra -I. install_test.cpp src/iso9660.cpp src/sha256.cpp src/pnach.cpp src/setup_core.cpp -o build/install_test || { echo INSTALL_TEST_BUILD_FAILED; exit 1; }
+rm -rf build/install-test-work
+./build/install_test "$ISO" "$GOLDEN" build/install-test-work
+echo "INSTALL_TEST_EXIT=$?"
+
 echo "=== switch build ==="
 fail=0
-for f in main iso9660 sha256 pnach; do
+for f in main iso9660 sha256 pnach setup_core; do
   $GPP $MARCH -fPIE -O2 -std=gnu++20 -Wall -Wextra -I src -I$DEVKITPRO/libnx/include -c src/$f.cpp -o build/$f.o || fail=1
 done
 [ $fail = 0 ] || { echo SWITCH_COMPILE_FAILED; exit 1; }
-$GPP -specs=$SPECS $MARCH -fPIE build/main.o build/iso9660.o build/sha256.o build/pnach.o -L$DEVKITPRO/libnx/lib -lnx -lsysbase -o out/cttr-nx-setup.elf 2> build/link.txt
+$GPP -specs=$SPECS $MARCH -fPIE build/main.o build/iso9660.o build/sha256.o build/pnach.o build/setup_core.o -L$DEVKITPRO/libnx/lib -lnx -lsysbase -o out/cttr-nx-setup.elf 2> build/link.txt
 echo "LINK_EXIT=$?"
 cat build/link.txt
-$DEVKITPRO/tools/bin/nacptool --create "cttr-nx setup" "Nyxborn and Elad" "1.0.0" out/cttr-nx-setup.nacp || { echo NACP_FAILED; exit 1; }
+$DEVKITPRO/tools/bin/nacptool --create "cttr-nx setup" "Nyxborn and Elad" "1.1.0" out/cttr-nx-setup.nacp || { echo NACP_FAILED; exit 1; }
 $DEVKITPRO/tools/bin/elf2nro out/cttr-nx-setup.elf out/cttr-nx-setup.nro --nacp=out/cttr-nx-setup.nacp 2>&1 | tail -2
 ls -la out/
 sha256sum out/cttr-nx-setup.nro

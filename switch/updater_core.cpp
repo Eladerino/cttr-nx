@@ -1,4 +1,4 @@
-// cttr-nx updater — core logic (platform-free).
+// cttr-nx updater — core logic (platform-free). QOL-UPDATE-DESIGN.md.
 #include "updater.hpp"
 
 #include <cctype>

@@ -101,9 +101,9 @@ struct Overlay {
 std::uint32_t g_field = 0, g_last_width = 0, g_last_height = 0;
 bool g_have_previous = false;
 std::uint32_t g_scale = 1, g_copy_words = 1u << 20, g_field_words = 1u << 19;
-// The gather/scatter pair arena
+// Round 14 (D2-ROUND13-DIAGNOSIS.md §4.2): the gather/scatter pair arena
 // appended to scratch -- 65,536 (final word, shift, mask, value) pairs.
-// GS_PAIR_BASE is the previous scratch total in words at SCALE=1
+// GS_PAIR_BASE is the pre-round-14 scratch total in words at SCALE=1
 // (g_copy_words + 2 * g_field_words); the deko backend bakes SCALE=1.
 constexpr std::uint64_t GS_PAIR_WORDS = 65536ull * 4;
 constexpr std::uint32_t GS_PAIR_BASE = 2097152u;
@@ -134,37 +134,38 @@ DkDevice g_device = nullptr;
 DkQueue g_queue = nullptr;
 DkCmdBuf g_cmdbuf = nullptr;
 DkBuf *g_vram = nullptr, *g_tables = nullptr, *g_params = nullptr, *g_data = nullptr, *g_clut = nullptr, *g_scratch = nullptr, *g_readback = nullptr, *g_decoded = nullptr;
-// g_params and g_data are the
+// Round 36 (D2-ROUND35-DESK.md section 4): g_params and g_data are the
 // CURRENT command slot's blocks, re-pointed by submit() after it waits
 // the slot's fence; the per-slot blocks live in deko::g_params_ring /
 // deko::g_data_ring and are grown uniformly by ensure_capacity().
 DkShader g_pipelines[kPipelines];
 DkShader g_raster_mip_shader;
 bool g_raster_mip_ok = false;
-DkShader g_echo_shader, g_echo1_shader;  // params-echo instrument programs (not pipeline entries; see deko_bind_probes)
+DkShader g_echo_shader, g_echo1_shader;  // round 10: params-echo instrument programs (not pipeline entries; see deko_bind_probes)
 bool g_echo_ok = false, g_echo1_ok = false;
-DkShader g_echov_shader, g_echoas_shader, g_echoav_shader, g_echop_shader;  // one-variable ladder arms (not pipeline entries; see deko_bind_probes)
+DkShader g_echov_shader, g_echoas_shader, g_echoav_shader, g_echop_shader;  // round 11: one-variable ladder arms (not pipeline entries; see deko_bind_probes)
 bool g_echov_ok = false, g_echoas_ok = false, g_echoav_ok = false, g_echop_ok = false;
-DkShader g_upload_gather_shader, g_upload_scatter_shader, g_copywrite_gather_shader;  // two-dispatch gather/scatter split (not pipeline entries; see deko_bind_probes)
+DkShader g_upload_gather_shader, g_upload_scatter_shader, g_copywrite_gather_shader;  // round 14: two-dispatch gather/scatter split (not pipeline entries; see deko_bind_probes)
 bool g_split_shaders_ok = false;
-DkShader g_echoedge_shader;  // edge echo at the pair-arena base (not a pipeline entry; see deko_bind_probes)
+DkShader g_echoedge_shader;  // round 15: edge echo at the pair-arena base (not a pipeline entry; see deko_bind_probes)
 bool g_echoedge_ok = false;
-DkShader g_upload_expand_shader, g_copywrite_expand_shader, g_texel_locate_shader, g_texel_fetch_shader, g_texel_store_shader;  // L3 kernel-split stages (not pipeline entries; see deko_bind_probes)
+DkShader g_upload_expand_shader, g_copywrite_expand_shader, g_texel_locate_shader, g_texel_fetch_shader, g_texel_store_shader;  // round 16: L3 kernel-split stages (not pipeline entries; see deko_bind_probes)
 bool g_split3_shaders_ok = false;
 DkShader g_mp_vram_shader, g_mp_scratch_shader;  // micro-probe: per-lane constant store pair (not pipeline entries; see deko_bind_probes)
 bool g_mp_ok = false;
-DkShader g_mp2_v1_shader, g_mp2_v2_shader, g_mp2_v3w_shader, g_mp2_v3_shader;  // feed-path bisection ladder off the micro-probe (not pipeline entries; see deko_bind_probes)
+DkShader g_mp2_v1_shader, g_mp2_v2_shader, g_mp2_v3w_shader, g_mp2_v3_shader;  // round 19: feed-path bisection ladder off the micro-probe (not pipeline entries; see deko_bind_probes)
 bool g_mp2_ok = false;
-DkShader g_mp7_touch_shader, g_mp7_copy_shader;  // arena-truth provenance pair (not pipeline entries; see deko_bind_probes)
+DkShader g_mp7_touch_shader, g_mp7_copy_shader;  // round 24: arena-truth provenance pair (not pipeline entries; see deko_bind_probes)
 bool g_mp7_ok = false;
 bool g_split3_enabled = false;  // PS2_DEKO_SPLIT3, read once in deko_load_shaders
 bool g_split3_armed = false;    // set once the init self-test has run: production submits only
 bool g_split_enabled = false;  // PS2_DEKO_SPLIT, read once in deko_load_shaders
 bool g_split_armed = false;    // set once the init self-test has run: production submits only
-bool g_ts_enabled = false;  // PS2_DEKO_TIMESTAMPS, read once in deko_load_shaders
-bool g_enclog_enabled = false;  // PS2_DEKO_ENCLOG, read once in deko_load_shaders
-bool g_flushlog_enabled = false;  // PS2_DEKO_FLUSHLOG, read once in deko_load_shaders
-bool g_presentlog_enabled = false;  // PS2_DEKO_PRESENTLOG, read once in deko_load_shaders
+bool g_ts_enabled = false;  // PS2_DEKO_TIMESTAMPS, read once in deko_load_shaders (D4-PERF-PLAN.md section 6.2)
+bool g_enclog_enabled = false;  // PS2_DEKO_ENCLOG, read once in deko_load_shaders (round 32 instrument, D2-ROUND31-DESK.md section 5)
+bool g_flushlog_enabled = false;  // PS2_DEKO_FLUSHLOG, read once in deko_load_shaders (round 40 instrument, D2-ROUND39-DESK.md section 5)
+bool g_presentlog_enabled = false;  // PS2_DEKO_PRESENTLOG, read once in deko_load_shaders (D4 present-path instrument, D4-PRESENT-BUILD.md)
+bool g_forcedec_enabled = false;  // PS2_DEKO_FORCEDEC, read once in deko_load_shaders (D4 T-B probe)
 void ensure_capacity();  // defined with the capacity section below; deko_submit_commands re-runs it after pushing split records
 DkBuf *deko_new_buffer(std::uint64_t size);  // defined with the deko section below
 #else
@@ -1460,7 +1461,7 @@ void plan_decodes(std::uint32_t prims) {
                     continue;
                 }
                 if (!big) continue;
-                if (!worth()) {
+                if (!g_forcedec_enabled && !worth()) {
                     ++g_dec_count.in_place;
                     continue;
                 }
@@ -1490,7 +1491,7 @@ void plan_decodes(std::uint32_t prims) {
         }
         if (!big) continue;
         // a picture (or no room): decoded for this submit only, after the kept part
-        if (!worth()) {
+        if (!g_forcedec_enabled && !worth()) {
             ++g_dec_count.in_place;
             continue;
         }
@@ -1608,7 +1609,7 @@ void reset_batch() {
     b.maxx = b.maxy = -1;
 }
 
-// S0: the per-batch shape census. The join priced the park frame's raster at
+// D4 S0 (D4-RASTER-ANATOMY.md section 4, item S0): the per-batch shape census. The round-46 join priced the park frame's raster at
 // ~94 ms of a ~99 ms GPU frame with one ~47.6 ms giant dispatch (raster ordinal 1 of every park submit), but neither log recorded what
 // a batch holds, so tiles stayed confounded with shape density. At flush time the host holds everything: the tile table gives, per
 // raster command, the tile count (already the grid), the total shape refs (Lists::total, the sum of the per-tile list lengths) and the
@@ -1625,7 +1626,7 @@ bool shapecensus_on() {
     return on;
 }
 
-// S7 T-0: the per-setup texture facts of a batch, appended to its census line as a suffix: " su" and
+// D4 S7 T-0 (D4-S7-DESIGN.md section 5.3): the per-setup texture facts of a batch, appended to its census line as a suffix: " su" and
 // then one token per setup, in setup order, "tpsm,dec,bil,mipsrv" -- the texture format (record word 14), 1 when plan_decodes gave
 // the setup a decoded copy (word 24 is not ~0), 1 when it filters bilinearly (flags word 0, F_BILINEAR), 1 when a pixel of it can read
 // a mip level above 0 (the batch carries the mipmap table -- `mips` is null when it does not -- and mip_top_of its words is not 0: the
@@ -1680,7 +1681,7 @@ void place_tiles(tiles::Job *job) {
     Command &c = g_commands[job->command];
     c.x = std::min(lists.tiles, 1024u);
     c.y = (lists.tiles + 1023) / 1024;
-    if (shapecensus_on())  // S0: a helper-built batch's census line lands here, where its numbers are (flush_batch stashed the batch's fields in the job)
+    if (shapecensus_on())  // D4 S0: a helper-built batch's census line lands here, where its numbers are (flush_batch stashed the batch's fields in the job)
         shapecensus_print(job->command, job->lists.data(), lists, job->census_prims, job->census_setups, job->census_minx, job->census_miny,
                           job->census_maxx, job->census_maxy, job->census_fpsm, job->census_zpsm, job->census_mip, job->census_su);
     tiles::release(job);
@@ -1761,7 +1762,7 @@ void flush_batch() {
     if (g_bench.capturing && hw::enabled()) hw::capture_batch(static_cast<std::uint32_t>(g_bench.subs.size()), static_cast<std::uint32_t>(g_commands.size()), b.prims.data(), prims, b.setups.data(), static_cast<std::uint32_t>(b.setups.size() / kSetupWords));
     g_commands.push_back({kRaster, std::min(lists.tiles, 1024u), (lists.tiles + 1023) / 1024, param, mip_offset != 0xFFFFFFFFu});
     g_shape_params.push_back(param);
-    // S7 T-0: the per-setup suffix of this batch's census line, built here where the records are final (plan_decodes has run, so
+    // D4 S7 T-0: the per-setup suffix of this batch's census line, built here where the records are final (plan_decodes has run, so
     // the dec words are assigned; the mipmap words are the draw's) and stashed or printed with the line below. Empty with the census
     // off, when it is never built and nothing is recorded.
     const std::string census_su = shapecensus_on() ? shapecensus_setups(b.setups.data(), static_cast<std::uint32_t>(b.setups.size() / kSetupWords),
@@ -1770,7 +1771,7 @@ void flush_batch() {
     if (job) {  // the helper has the records; the slots wait for its numbers
         job->param = param;
         job->command = static_cast<std::uint32_t>(g_commands.size() - 1);
-        // S0: stash the batch's fields for the census line place_tiles prints when the lists land (unconditional: the writes are
+        // D4 S0: stash the batch's fields for the census line place_tiles prints when the lists land (unconditional: the writes are
         // cheap, and place_tiles then never reads stale fields; the print itself is gated there)
         job->census_prims = prims;
         job->census_setups = static_cast<std::uint32_t>(b.setups.size() / kSetupWords);
@@ -1782,7 +1783,7 @@ void flush_batch() {
         job->census_zpsm = b.zpsm;
         job->census_mip = mip_offset != 0xFFFFFFFFu;
         job->census_su = census_su;
-    } else if (shapecensus_on()) {  // S0: built here, so the table sits in the arena at tile_offset and the census line prints now
+    } else if (shapecensus_on()) {  // D4 S0: built here, so the table sits in the arena at tile_offset and the census line prints now
         shapecensus_print(static_cast<std::uint32_t>(g_commands.size() - 1), g_arena.data() + tile_offset, lists, prims,
                           static_cast<std::uint32_t>(b.setups.size() / kSetupWords), b.minx, b.miny, b.maxx, b.maxy, b.fpsm, b.zpsm,
                           mip_offset != 0xFFFFFFFFu, census_su);
@@ -2123,9 +2124,9 @@ void go() {
 //   wgpu buffer            -> DkBuf (a DkMemBlock plus its CPU/GPU addresses)
 //   wgpu bind group        -> the same eight storage buffers bound per submit
 //   params dynamic offset  -> the params block bound whole, plus the record
-//                             index pushed as a uniform per dispatch
+//                             index pushed as a uniform per dispatch (D0 J1)
 //   wgpu's implicit        -> an explicit full barrier between every pair of
-//   inter-dispatch barrier    commands
+//   inter-dispatch barrier    commands (DEKO-PLAN Decision 4)
 //   wgpu queue submit      -> one command list on a ring of fence-guarded
 //                             command-memory slots
 //   wgpu buffer mapping    -> the blocks are CPU-uncached, so reads and
@@ -2140,7 +2141,7 @@ namespace deko {
 
 constexpr std::uint32_t kSlots = 8;
 constexpr std::uint32_t kSlotBytes = 512 * 1024;
-// Submit chunking.
+// Round 42 (D2-ROUND41-DESK.md section 4): submit chunking.
 // An oversized submit is encoded in chunks of at most
 // kChunkMaxCmds dispatches, one chunk per kChunkBytes
 // sub-segment of the slot's command carve (kChunksPerSlot
@@ -2156,9 +2157,9 @@ constexpr std::uint32_t kCodeBytes = 256 * 1024;
 DkMemBlock g_cmd_mem = nullptr;
 DkMemBlock g_fence_mem = nullptr;
 DkFence *g_fences = nullptr;
-DkFence *g_chunk_fences = nullptr;  // the 4-fence chunk ring, at g_fences + kSlots in the same block
+DkFence *g_chunk_fences = nullptr;  // round 42: the 4-fence chunk ring, at g_fences + kSlots in the same block
 std::uint32_t g_next_slot = 0;
-// The data and params
+// Round 36 (D2-ROUND35-DESK.md section 4): the data and params
 // blocks are ring-owned -- one block per command slot, so a
 // submit rewrites only its own slot's pair, and only after
 // submit() has waited that slot's fence. The blocks are grown
@@ -2171,15 +2172,15 @@ DkMemBlock g_code_mem = nullptr;
 DkMemBlock g_ubo_mem = nullptr;
 DkGpuAddr g_ubo_addr = 0;
 std::uint32_t g_ubo_records = 0;  // record-index slots the dispatch UBO block holds
-// Timestamp instrument: a query
+// D4 timestamp instrument (D4-PERF-PLAN.md section 6.2): a query
 // block of counter pairs bracketing every dispatch, one region per
 // command slot, read back when the slot is next taken (its fence
 // has passed by then). CpuUncached|GpuUncached per the ecosystem
 // query row. Only allocated when PS2_DEKO_TIMESTAMPS is on; with
 // the key off nothing records anything and the submit stream is
 // unchanged.
-constexpr std::uint32_t kTsMax = 256;                   // dispatches stamped per submit (cap; overflow is logged, never wrapped) -- raised 64 -> 256: a park submit carries 154-157 dispatches, so the 64 cap stamped only its first 4 rasters
-constexpr std::uint32_t kTsSlotBytes = kTsMax * 2 * 16;  // counter pairs per slot: one 16 B report structure per counter (see deko_ts_readback)
+constexpr std::uint32_t kTsMax = 256;                   // dispatches stamped per submit (cap; overflow is logged, never wrapped) -- raised 64 -> 256 by the D4 tail settler (D4-TAILSETTLE-BUILD.md): a park submit carries 154-157 dispatches, so the 64 cap stamped only its first 4 rasters
+constexpr std::uint32_t kTsSlotBytes = kTsMax * 2 * 16;  // counter pairs per slot: one 16 B report structure per counter (round 44 fix -- see deko_ts_readback)
 DkMemBlock g_query_mem = nullptr;
 DkGpuAddr g_query_addr = 0;
 const std::uint64_t *g_query_cpu = nullptr;
@@ -2238,7 +2239,7 @@ void deko_replace_buffer(DkBuf *&slot, std::uint64_t size) {
     slot = fresh;
 }
 
-// Growth of a ring-owned
+// Round 36 (D2-ROUND35-DESK.md section 4): growth of a ring-owned
 // block set replaces the whole ring at the new uniform size.
 // deko_replace_buffer waits the queue idle before destroying each
 // old block (the first call drains it; the rest find it idle), so
@@ -2250,20 +2251,20 @@ void deko_replace_ring(DkBuf **ring, DkBuf *&current, std::uint64_t size) {
     current = ring[deko::g_submit_slot];
 }
 
-// The Dispatch uniform carries one value: the params record index
+// The Dispatch uniform (D0 J1) carries one value: the params record index
 // of the dispatch about to run. dkCmdBufPushConstants cannot deliver it to
 // a compute dispatch: it records 3D-engine constbuf methods
 // (ConstbufSelector + LoadConstbufData on the 3D subchannel), while the
 // compute engine's uniform buffers are bound by address through the queue's
-// control commands and read from memory (queue_compute.cpp). The first
+// control commands and read from memory (queue_compute.cpp). The first D2
 // gate boot proved the consequence: every dispatch ran with the zero-filled
 // block's index 0, so in any multi-command submit every dispatch after the
 // first read another command's params record and the painter faulted on a
 // garbage offset. The index therefore lives in memory, one 256 B slot per
 // record index, slot k prefilled with k (the contents never change), and
 // deko_submit_commands binds each command's own slot before dispatching it
-// -- per-dispatch dkCmdBufBindUniformBuffer;
-// PushConstants are used nowhere. Grows with the params records, from
+// -- the SPM deko backend's pattern (per-dispatch dkCmdBufBindUniformBuffer;
+// it uses PushConstants nowhere). Grows with the params records, from
 // ensure_capacity, which every submit runs before encoding.
 void deko_ensure_ubo() {
     const std::uint32_t want = static_cast<std::uint32_t>(g_param_records.size());
@@ -2293,7 +2294,7 @@ void deko_wait_idle() {
     dkCmdBufAddMemory(g_cmdbuf, deko::g_cmd_mem, slot * deko::kSlotBytes, deko::kSlotBytes - 256);
     dkCmdBufBarrier(g_cmdbuf, DkBarrier_Full, DkInvalidateFlags_L2Cache);
     dkCmdBufSignalFence(g_cmdbuf, &deko::g_fences[slot], true);
-    // The flush-log
+    // Round 40 (D2-ROUND39-DESK.md section 5): the flush-log
     // pair around wait_idle's own submit+flush, tagged
     // wait_idle and carrying the last submit's serial, so
     // the read_back drains are covered by the same serial
@@ -2311,27 +2312,27 @@ void deko_wait_idle() {
     dkFenceWait(&deko::g_fences[slot], -1);
 }
 
-// Timestamp readback: the slot's
+// D4 timestamp readback (D4-PERF-PLAN.md section 6.2): the slot's
 // fence has passed (submit() waited on it), so the
 // counters its last submit wrote are final. Prints per-dispatch
 // durations and the inter-dispatch gaps between them -- the gap
-// is the barrier price, the primary metric -- plus the submit's
+// is the barrier price, D4's primary metric -- plus the submit's
 // GPU span and CPU encode time, and feeds busy_ms()'s accumulators
 // with the sum of durations. Timestamp ticks x 1.6276 = ns
-// A list that errored
+// (DEKO-STRAND-ECOSYSTEM.md section 4). A list that errored
 // mid-submit leaves stale counter pairs behind; a non-monotonic
 // read is discarded loudly instead of poisoning the record.
 void deko_ts_readback(std::uint32_t slot) {
     const deko::TsSlot &ts = deko::g_ts_slots[slot];
     const std::uint64_t *t = deko::g_query_cpu + slot * (deko::kTsSlotBytes / 8);
-    // A dkCmdBufReportCounter report is a 16 B
+    // Round 44 fix: a dkCmdBufReportCounter report is a 16 B
     // structure -- counter value at +0, timestamp at +8 -- and
     // its address must be 16 B aligned (dk_variable.cpp:
     // DK_DEBUG_DATA_ALIGN(addr, 16)). The instrument's first
     // layout packed bare uint64s at an 8 B stride, so every
     // post-dispatch report sat at ts_base + 8 (mod 16) and the
     // first timestamped submit FATALed in the alignment check
-    // Reports now sit one per 16 B cell (pair
+    // (stderr-r43.log). Reports now sit one per 16 B cell (pair
     // stride 32 B; kTsSlotBytes counts 16 B per counter), and a
     // report's timestamp is the second uint64 of its cell --
     // the ecosystem query row's layout (SwitchWakerHD
@@ -2367,13 +2368,13 @@ void deko_ts_readback(std::uint32_t slot) {
 }
 
 void deko_submit_commands(unsigned skip, std::uint32_t slot) {
-    // The slot was
+    // Round 36 (D2-ROUND35-DESK.md section 4): the slot was
     // taken and its fence waited by submit(), before the
-    // rewrites of the slot's data/params blocks; the
+    // rewrites of the slot's data/params blocks; the round-32
     // [wait] slot-reuse marker prints there now, ahead of the
     // wait it names. This list binds the slot's blocks through
     // g_data / g_params, which submit() re-pointed.
-    // Timestamps: this slot's
+    // D4 timestamps (D4-PERF-PLAN.md section 6.2): this slot's
     // previous list has finished, so read back the counters it was
     // stamped with before the slot is reused -- one submit later,
     // never waited on in the frame path. With the key off nothing
@@ -2409,7 +2410,7 @@ void deko_submit_commands(unsigned skip, std::uint32_t slot) {
     };
     dkCmdBufClear(g_cmdbuf);
     dkCmdBufAddMemory(g_cmdbuf, deko::g_cmd_mem, slot * deko::kSlotBytes, deko::kChunkBytes - 256);
-    // The two-dispatch
+    // Round 14 (D2-ROUND13-DIAGNOSIS.md §4.3): the two-dispatch
     // gather/scatter split's submit setup. For every upload /
     // copy_write command the wiring will split, build the chunk
     // plan and push its extra params records now: one gather
@@ -2456,7 +2457,7 @@ void deko_submit_commands(unsigned skip, std::uint32_t slot) {
             std::memcpy(g_params->cpu, g_param_records.data(), g_param_records.size() * kParamStride);
         }
     }
-    // The L3 kernel split's
+    // Round 16 (D2-ROUND16-PLAN.md §3.3): the L3 kernel split's
     // submit setup. For every upload / copy_write command the
     // staged wiring will split, build the chunk plan and push its
     // extra params records now: one EXPAND record per chunk (the
@@ -2471,7 +2472,7 @@ void deko_submit_commands(unsigned skip, std::uint32_t slot) {
     // count in their record, so their head guards keep the grid's
     // padded lanes -- and EXPAND's zero descriptors for
     // past-total lanes, which sit only at slots past the item
-    // count -- inert. As with the two-dispatch split, the records are pushed
+    // count -- inert. As with round 14, the records are pushed
     // after submit()'s params upload, so the block is re-grown
     // and re-uploaded before anything is encoded.
     struct Split3Chunk {
@@ -2523,12 +2524,12 @@ void deko_submit_commands(unsigned skip, std::uint32_t slot) {
                                   {g_scratch->addr, static_cast<std::uint32_t>(g_scratch->size)},
                                   {g_cache->addr, static_cast<std::uint32_t>(g_cache->size)},
                                   {g_decoded->addr, static_cast<std::uint32_t>(g_decoded->size)}};
-    // The buffer
+    // Round 32 (D2-ROUND31-DESK.md section 5): the buffer
     // base map, printed once at the first submit (all eight
     // buffers are live by then), so a fault VA decomposes
     // to (buffer, word index) by subtraction alone. Six of
     // the buffers are fixed for the process's life; data
-    // and params are ring-owned (one block
+    // and params are ring-owned since round 36 (one block
     // per command slot, grown uniformly), so the eight
     // lines print slot 0's pair -- the first submit takes
     // slot 0, so those are the blocks it binds -- the two
@@ -2557,8 +2558,8 @@ void deko_submit_commands(unsigned skip, std::uint32_t slot) {
     dkCmdBufBindStorageBuffers(g_cmdbuf, DkStage_Compute, 0, ssbo, 8);
     const DkShader *bound = nullptr;
     bool first = true;
-    // Submit
-    // chunking. The flushlog window convicted a
+    // Round 42 (D2-ROUND41-DESK.md section 4): submit
+    // chunking. Round 40's flushlog window convicted a
     // kickoff-level refusal driven by total submission
     // volume: the attract -> title transition submit
     // presented 953 commands (~2,860 GPFIFO entries,
@@ -2575,7 +2576,7 @@ void deko_submit_commands(unsigned skip, std::uint32_t slot) {
     // cmdbuf on the next sub-segment of the same carve --
     // never a segment an in-flight chunk is still reading,
     // so no host encode can land in a live list (the
-    // shape, held per chunk) -- and re-records
+    // round-35 shape, held per chunk) -- and re-records
     // the head barrier and the binds, control state not
     // carrying across lists, with the shader and
     // first-dispatch tracking reset to match. A non-final
@@ -2592,19 +2593,19 @@ void deko_submit_commands(unsigned skip, std::uint32_t slot) {
     // ever pay it. A submit of at most kChunkMaxCmds
     // dispatches never leaves chunk 0: no chunk close
     // runs mid-encode, the tail's close_chunk(true) emits
-    // exactly the previous tail sequence, and the
+    // exactly the pre-round-42 tail sequence, and the
     // encoded stream is byte-identical to the
     // pre-chunking stream -- zero added flushes, fences
     // or waits. A boundary never falls inside a dispatch
     // or inside a split group: the plain path breaks in
     // whole commands, the split path in whole
     // gather/scatter pairs, the split3 path in whole
-    // 4-stage groups, and the timestamp counter pairs
+    // 4-stage groups, and the D4 timestamp counter pairs
     // ride inside their chunk (the breaks sit between
     // dispatches), so the timestamp accounting is
     // unchanged. The FLUSHLOG pre-marker prints once per
     // submit, inside chunk 0's close, ahead of its submit
-    // (the position); the post-marker prints
+    // (the round-40 position); the post-marker prints
     // after the final chunk's flush; a gated per-chunk
     // line ahead of each chunk's submit names the chunk a
     // future death dies in.
@@ -2621,7 +2622,7 @@ void deko_submit_commands(unsigned skip, std::uint32_t slot) {
         // was last written by chunk k-kChunksPerSlot; wait
         // its fence before the segment is rewritten.
         // Already complete under the window (see above);
-        // kept as a belt-and-braces measure, returns at
+        // kept as the desk's belt-and-braces, returns at
         // once.
         if (k >= deko::kChunksPerSlot) dkFenceWait(&deko::g_chunk_fences[k % 4], -1);
         dkCmdBufClear(g_cmdbuf);
@@ -2639,7 +2640,7 @@ void deko_submit_commands(unsigned skip, std::uint32_t slot) {
             dkCmdBufSignalFence(g_cmdbuf, &deko::g_fences[slot], true);
         else
             dkCmdBufSignalFence(g_cmdbuf, &deko::g_chunk_fences[chunk_index % 4], true);
-    // The flush-log
+    // Round 40 (D2-ROUND39-DESK.md section 5): the flush-log
     // pre-marker, printed immediately before the submit+flush
     // tail. It names this submit's serial and slot, the
     // command census of the list about to be handed to the
@@ -2709,7 +2710,7 @@ void deko_submit_commands(unsigned skip, std::uint32_t slot) {
         const Command &c = g_commands[ci];
         if (skip & (1u << c.pipeline)) continue;
         ++g_dispatches[c.pipeline];
-        // The encode
+        // Round 32 (D2-ROUND31-DESK.md section 5): the encode
         // log, one line per command as it is encoded -- ahead
         // of the submit that runs it, so a faulting submit's
         // full command list is already in the log when a
@@ -2731,7 +2732,7 @@ void deko_submit_commands(unsigned skip, std::uint32_t slot) {
             const std::uint32_t pw0 = have_rec ? g_param_records[c.param][0] : 0u;
             const std::uint32_t pw1 = have_rec ? g_param_records[c.param][1] : 0u;
             const std::uint32_t pw2 = have_rec ? g_param_records[c.param][2] : 0u;
-            // The UBO
+            // Round 34 (D2-ROUND33-DESK.md section 5): the UBO
             // slot address the encode loop binds for this
             // command's param_index (the Dispatch-uniform slot
             // block; the plain-path bind further down uses the
@@ -2753,7 +2754,7 @@ void deko_submit_commands(unsigned skip, std::uint32_t slot) {
                     for (std::uint32_t k = 0; k < shown; ++k) {
                         const std::uint64_t at = static_cast<std::uint64_t>(pw0) + k * 12u + 1u;
                         if (at < arena_words) slots[k] = arena[at];
-                        //
+                        // Round 34 (D2-ROUND33-DESK.md section 5):
                         // rec[0] of the same records -- the word
                         // load_clut's before-read multiplies by
                         // CLUT_ENTRIES (data[first]).
@@ -2764,7 +2765,7 @@ void deko_submit_commands(unsigned skip, std::uint32_t slot) {
                                         ", clut arena offset %u count %u, slot words (rec[1] of the first %u) {%u, %u, %u, %u}, first words (rec[0] of the first %u) {%u, %u, %u, %u}",
                                         pw0, pw1, shown, slots[0], slots[1], slots[2], slots[3], shown, firsts[0], firsts[1], firsts[2], firsts[3]);
                 } else if (c.pipeline == kRaster && arena) {
-                    //
+                    // Round 34 (D2-ROUND33-DESK.md section 5):
                     // setup word 22 of the first setup -- the
                     // s.clut word raster's convert() multiplies
                     // by CLUT_ENTRIES. Params word 2 is the
@@ -2793,19 +2794,19 @@ void deko_submit_commands(unsigned skip, std::uint32_t slot) {
             }
         }
         if (split3_live && !split3_plan[ci].empty()) {
-            // This command runs as EXPAND -> LOCATE ->
+            // Round 16: this command runs as EXPAND -> LOCATE ->
             // FETCH -> STORE per chunk (plan built above). Each
             // stage is its own dispatch; the barrier before every
             // stage after the submit's first is the loop's own
             // inter-command barrier, the ordering the backend
             // gives any pair of commands (Decision 4), now between
             // stages instead of halves. STORE's is the only vram
-            // store. SPLIT3 takes precedence over the
+            // store. SPLIT3 takes precedence over the round-14
             // split when both are on.
             DkShader *expand = c.pipeline == kUpload ? &g_upload_expand_shader : &g_copywrite_expand_shader;
             DkShader *stage_shaders[4] = {expand, &g_texel_locate_shader, &g_texel_fetch_shader, &g_texel_store_shader};
             for (const Split3Chunk &ch : split3_plan[ci]) {
-                chunk_break(4);  // a 4-stage group never straddles a submit-chunk boundary
+                chunk_break(4);  // round 42: a 4-stage group never straddles a submit-chunk boundary
                 const std::uint32_t stage_params[4] = {ch.expand_param, ch.stage_param, ch.stage_param, ch.stage_param};
                 for (int s = 0; s < 4; ++s) {
                     if (!first) dkCmdBufBarrier(g_cmdbuf, DkBarrier_Full, DkInvalidateFlags_L2Cache | DkInvalidateFlags_Shader);
@@ -2825,14 +2826,14 @@ void deko_submit_commands(unsigned skip, std::uint32_t slot) {
             continue;
         }
         if (split_live && !split_plan[ci].empty()) {
-            // This command runs as gather -> barrier ->
+            // Round 14: this command runs as gather -> barrier ->
             // scatter per chunk (plan built above). The barrier
             // between the halves is the loop's own inter-command
             // barrier, which is exactly the ordering the split
             // needs; the scatter's store is the only vram store.
             DkShader *gather = c.pipeline == kUpload ? &g_upload_gather_shader : &g_copywrite_gather_shader;
             for (const SplitChunk &ch : split_plan[ci]) {
-                chunk_break(2);  // a gather/scatter pair never straddles a submit-chunk boundary
+                chunk_break(2);  // round 42: a gather/scatter pair never straddles a submit-chunk boundary
                 if (!first) dkCmdBufBarrier(g_cmdbuf, DkBarrier_Full, DkInvalidateFlags_L2Cache | DkInvalidateFlags_Shader);
                 first = false;
                 if (gather != bound) {
@@ -2859,7 +2860,7 @@ void deko_submit_commands(unsigned skip, std::uint32_t slot) {
             }
             continue;
         }
-        chunk_break(1);  // close the chunk at kChunkMaxCmds dispatches (a no-op inside it)
+        chunk_break(1);  // round 42: close the chunk at kChunkMaxCmds dispatches (a no-op inside it)
         if (!first) dkCmdBufBarrier(g_cmdbuf, DkBarrier_Full, DkInvalidateFlags_L2Cache | DkInvalidateFlags_Shader);
         first = false;
         DkShader *shader = pipeline_of(c);
@@ -2869,11 +2870,11 @@ void deko_submit_commands(unsigned skip, std::uint32_t slot) {
             bound = shader;
         }
         // Bind the command's dispatch-UBO slot before every dispatch,
-        // unconditionally (the index-changed shortcut assumed
+        // unconditionally (D2 round 2: the index-changed shortcut assumed
         // QMD constbuf state persists across dispatches; the library's
         // job struct says it does, but the first-light boot faulted
         // identically to the unfixed build, so the state tracking is
-        // removed as a variable -- and the uniform is rebound per
+        // removed as a variable -- and SPM's encoder rebinds per
         // dispatch as a matter of course). One control command.
         dkCmdBufBindUniformBuffer(g_cmdbuf, DkStage_Compute, 0, deko::g_ubo_addr + static_cast<DkGpuAddr>(c.param) * 256, 256);
         ts_pre(c.pipeline);
@@ -2881,8 +2882,8 @@ void deko_submit_commands(unsigned skip, std::uint32_t slot) {
         ts_post();
         ++chunk_cmds;
     }
-    close_chunk(true);  // the final chunk's close -- the slot-fence signal, the markers, the submit and the flush live in close_chunk (the only close for submits inside kChunkMaxCmds)
-    // Timestamps: hand this submit's stamp record to the slot;
+    close_chunk(true);  // round 42: the final chunk's close -- the slot-fence signal, the markers, the submit and the flush live in close_chunk (the only close for submits inside kChunkMaxCmds)
+    // D4 timestamps: hand this submit's stamp record to the slot;
     // it is read back when the slot is next taken. The CPU encode
     // time covers the encode above, from just after the fence wait
     // to this flush.
@@ -2932,7 +2933,7 @@ bool deko_device_init() {
         return false;
     }
     deko::g_fences = static_cast<DkFence *>(dkMemBlockGetCpuAddr(deko::g_fence_mem));
-    // The chunk fence ring shares the slot fences'
+    // Round 42: the chunk fence ring shares the slot fences'
     // block (DK_MEMBLOCK_ALIGNMENT / sizeof(DkFence) = 64
     // fences; kSlots + 4 are used), zero-filled at creation
     // like the slot fences.
@@ -2987,7 +2988,7 @@ bool deko_load_shaders() {
         if (!load(kEntryPoints[i], &g_pipelines[i])) return false;
     if (!load("raster_mip", &g_raster_mip_shader)) return false;
     g_raster_mip_ok = true;
-    // (Instrument only): the two echo programs the bind
+    // Round 10 (instrument only): the two echo programs the bind
     // probes read record delivery back through. Loaded fail-soft:
     // a missing echo file must not cost the painter its backend;
     // the probes fail loudly in that case instead.
@@ -2995,18 +2996,18 @@ bool deko_load_shaders() {
     g_echo1_ok = load("echo1", &g_echo1_shader);
     if (!g_echo_ok || !g_echo1_ok)
         std::fprintf(stderr, "[gpu-deko] echo shaders unavailable; round-10 probes will fail loudly\n");
-    // (Instrument only): the one-variable ladder arms --
-    // the echo with its target buffer (echov), its store
+    // Round 11 (instrument only): the one-variable ladder arms --
+    // the round-10 echo with its target buffer (echov), its store
     // opcode (echoas), both (echoav), or its register pressure
-    // (echop) changed. Same fail-soft rule as the echo programs above.
+    // (echop) changed. Same fail-soft rule as round 10.
     g_echov_ok = load("echov", &g_echov_shader);
     g_echoas_ok = load("echoas", &g_echoas_shader);
     g_echoav_ok = load("echoav", &g_echoav_shader);
     g_echop_ok = load("echop", &g_echop_shader);
     if (!g_echov_ok || !g_echoas_ok || !g_echoav_ok || !g_echop_ok)
         std::fprintf(stderr, "[gpu-deko] ladder shaders unavailable; round-11 probes will fail loudly\n");
-    // The two-dispatch gather/scatter split programs
-    // Same fail-soft rule as the
+    // Round 14: the two-dispatch gather/scatter split programs
+    // (D2-ROUND13-DIAGNOSIS.md §4.3). Same fail-soft rule as the
     // instruments above: missing files log here and fail the r13
     // probe phases as r13/split-load, never the backend.
     g_split_shaders_ok = load("upload_gather", &g_upload_gather_shader) &&
@@ -3014,16 +3015,16 @@ bool deko_load_shaders() {
                          load("copywrite_gather", &g_copywrite_gather_shader);
     if (!g_split_shaders_ok)
         std::fprintf(stderr, "[gpu-deko] split shaders unavailable; round-13 probes will fail loudly\n");
-    // (Instrument only): the edge echo -- the
+    // Round 15 (instrument only): the edge echo -- the round-10
     // echo with its output slot at the pair arena's first word
-    // Same fail-soft rule as the
+    // (D2-ROUND15-DIAGNOSIS.md §9). Same fail-soft rule as the
     // instruments above: a missing file logs here and fails the
     // r15/edge phase as r15/edge-load, never the backend.
     g_echoedge_ok = load("echo_edge", &g_echoedge_shader);
     if (!g_echoedge_ok)
         std::fprintf(stderr, "[gpu-deko] edge echo shader unavailable; round-15 probe will fail loudly\n");
-    // The L3 kernel-split stage programs
-    // Same fail-soft rule as the
+    // Round 16: the L3 kernel-split stage programs
+    // (D2-ROUND16-PLAN.md §3.3). Same fail-soft rule as the
     // instruments above: missing files log here and fail the
     // r16 probe phases as r16/split3-load, never the backend.
     g_split3_shaders_ok = load("upload_expand", &g_upload_expand_shader) &&
@@ -3034,19 +3035,19 @@ bool deko_load_shaders() {
     if (!g_split3_shaders_ok)
         std::fprintf(stderr, "[gpu-deko] split3 shaders unavailable; round-16 probes will fail loudly\n");
     // Micro-probe (instrument only): the per-lane constant store
-    // pair. Same fail-soft
+    // pair (D2-UPLOAD-SASS-TRACE.md section 4 S1). Same fail-soft
     // rule as the instruments above: missing files log here and
     // fail the mp probe phases as mp/load, never the backend.
     g_mp_ok = load("mp_vram", &g_mp_vram_shader) &&
               load("mp_scratch", &g_mp_scratch_shader);
     if (!g_mp_ok)
         std::fprintf(stderr, "[gpu-deko] micro-probe shaders unavailable; mp probe phases will fail loudly\n");
-    // The feed-path bisection ladder programs
-    // Same fail-soft rule as the
+    // Round 19: the feed-path bisection ladder programs
+    // (D2-ROUND19-PLAN.md). Same fail-soft rule as the
     // instruments above: missing files log here and fail
     // the mp2 probe phases as mp2/load, never the backend.
     // V4 needs no file of its own: it dispatches the
-    // STORE stage (g_texel_store_shader, gated by
+    // round-16 STORE stage (g_texel_store_shader, gated by
     // g_split3_shaders_ok in the probe phase).
     g_mp2_ok = load("mp2_v1", &g_mp2_v1_shader) &&
                load("mp2_v2", &g_mp2_v2_shader) &&
@@ -3054,13 +3055,13 @@ bool deko_load_shaders() {
                load("mp2_v3", &g_mp2_v3_shader);
     if (!g_mp2_ok)
         std::fprintf(stderr, "[gpu-deko] mp2 ladder shaders unavailable; mp2 probe phases will fail loudly\n");
-    // The arena-truth provenance pair
-    // Same fail-soft rule as the
+    // Round 24: the arena-truth provenance pair
+    // (D2-ROUND24-PLAN.md). Same fail-soft rule as the
     // instruments above: missing files log here and
     // fail the mp7 provenance phases as mp7/sa-load /
     // mp7/sb-load, never the backend. The DUMP phase
     // needs no file of its own: it dispatches the
-    // stage programs (gated by
+    // round-16 stage programs (gated by
     // g_split3_shaders_ok in the probe phase).
     g_mp7_ok = load("mp7_touch", &g_mp7_touch_shader) &&
                load("mp7_copy", &g_mp7_copy_shader);
@@ -3082,8 +3083,8 @@ bool deko_load_shaders() {
     g_split3_enabled = !split3_env.empty() && split3_env != "0";
     if (g_split3_enabled)
         std::fprintf(stderr, "[gpu-deko] PS2_DEKO_SPLIT3 on: upload/copy_write commands run as EXPAND->LOCATE->FETCH->STORE once the self-test has passed\n");
-    // PS2_DEKO_TIMESTAMPS: the per-dispatch GPU timestamp
-    // instrument, read once, through
+    // PS2_DEKO_TIMESTAMPS: the D4 per-dispatch GPU timestamp
+    // instrument (D4-PERF-PLAN.md section 6.2), read once, through
     // the config layer. Default off; when off, nothing is
     // allocated, nothing is stamped and the submit stream is
     // unchanged.
@@ -3100,8 +3101,8 @@ bool deko_load_shaders() {
             std::fprintf(stderr, "[gpu-deko] PS2_DEKO_TIMESTAMPS: query block allocation failed; timestamps off\n");
         }
     }
-    // PS2_DEKO_ENCLOG: the encode-log instrument
-    // read once, through the
+    // PS2_DEKO_ENCLOG: the round-32 encode-log instrument
+    // (D2-ROUND31-DESK.md section 5), read once, through the
     // config layer. Default off; when off, nothing is logged
     // at encode or wait sites and the submit stream is
     // unchanged.
@@ -3109,8 +3110,8 @@ bool deko_load_shaders() {
     g_enclog_enabled = !enclog_env.empty() && enclog_env != "0";
     if (g_enclog_enabled)
         std::fprintf(stderr, "[gpu-deko] PS2_DEKO_ENCLOG on: per-command encode log and wait-site markers\n");
-    // PS2_DEKO_FLUSHLOG: the flush-log instrument
-    // read once, through the
+    // PS2_DEKO_FLUSHLOG: the round-40 flush-log instrument
+    // (D2-ROUND39-DESK.md section 5), read once, through the
     // config layer. Default off; when off, nothing is logged
     // at the submit/flush sites and the submit stream is
     // unchanged.
@@ -3118,8 +3119,8 @@ bool deko_load_shaders() {
     g_flushlog_enabled = !flushlog_env.empty() && flushlog_env != "0";
     if (g_flushlog_enabled)
         std::fprintf(stderr, "[gpu-deko] PS2_DEKO_FLUSHLOG on: pre/post markers around submit+flush and the wait_idle flush\n");
-    // PS2_DEKO_PRESENTLOG: the present-path instrument
-    // read once, through the config
+    // PS2_DEKO_PRESENTLOG: the D4 present-path instrument
+    // (D4-PRESENT-BUILD.md), read once, through the config
     // layer. Default off; when off, nothing is armed, timed or
     // logged at the present sites and the present path is
     // unchanged.
@@ -3127,11 +3128,22 @@ bool deko_load_shaders() {
     g_presentlog_enabled = !presentlog_env.empty() && presentlog_env != "0";
     if (g_presentlog_enabled)
         std::fprintf(stderr, "[gpu-deko] PS2_DEKO_PRESENTLOG on: per-frame present timing (wait / copy / total) at the display readback, summary every 300 frames\n");
+    // PS2_DEKO_FORCEDEC: the D4 T-B probe (D4-TB-PROBE-PREP.md),
+    // read once, through the config layer. Default off; when on,
+    // plan_decodes bypasses its worth() profitability gate at both
+    // call sites, so every setup that passes the containment gate
+    // is given a decoded copy -- the registered forced form of the
+    // decoded-coverage extension. When off, the worth() gates stand
+    // exactly as production and nothing is logged.
+    const std::string forcedec_env = os::env("PS2_DEKO_FORCEDEC");
+    g_forcedec_enabled = !forcedec_env.empty() && forcedec_env != "0";
+    if (g_forcedec_enabled)
+        std::fprintf(stderr, "[gpu-deko] PS2_DEKO_FORCEDEC on: plan_decodes worth() gate bypassed; in-place setups forced to decoded copies where containment allows\n");
     return true;
 }
 
 
-// Phase 3 of the self-test: every storage bind through a
+// Phase 3 of the self-test (D2 round 3): every storage bind through a
 // production kernel. The snapshot phases above exercise three of the
 // eight storage buffers (params, vram, scratch); the first drawn frame
 // faulted deterministically in traffic that also reads tables, data,
@@ -3148,10 +3160,10 @@ bool deko_bind_probes() {
     auto *clut = reinterpret_cast<std::uint32_t *>(g_clut->cpu);
     auto *cache = reinterpret_cast<std::uint32_t *>(g_cache->cpu);
     auto *decoded = reinterpret_cast<std::uint32_t *>(g_decoded->cpu);
-    // A failed phase no longer ends the suite. Every phase
+    // Round 4: a failed phase no longer ends the suite. Every phase
     // runs and every phase's first wrong word is reported, so one
     // boot prices all the binds (the upload-from-arena verdict was
-    // still owed when the cache phase stopped the suite).
+    // still owed when the cache phase stopped the round-3 suite).
     // If a phase's own submit faults the queue, later phases read
     // back garbage and report too; the queue's error lines in the
     // log separate that case from a phase that merely read wrong
@@ -3279,8 +3291,8 @@ bool deko_bind_probes() {
         if (vram[w] != want) fail("upload/data", i, vram[w], want);
     }
 
-    // Permutation-map instrument for the two failing upload
-    // shapes. The audit exonerates the
+    // Round 5: permutation-map instrument for the two failing upload
+    // shapes. The desk audit (D2-ROUND5-DIAGNOSIS.md) exonerates the
     // GLSL, its TGSI translation, and the arithmetic of every
     // candidate lowering at the probed values; what remains is in
     // the production dispatch's execution, and only the full map
@@ -3409,14 +3421,14 @@ bool deko_bind_probes() {
 
     // The failing cache dispatch twice back to back, word 0 read
     // after each submit: submit-carried state shows as a difference
-    // between the two reads. Re-expression: the second
+    // between the two reads. Round 37 re-expression: the second
     // dispatch is staged fresh (the same record body appended
     // again -- the arena was cleared by the first submit, so it
     // lands at the same offset -- and the same record pushed
     // again, a new index). The original form dispatched ONE
     // params index from two submits, which measured the single
     // shared params block's persistence across submits, a
-    // backend behaviour the ring removes by design;
+    // backend behaviour the round-36 ring removes by design;
     // what the phase measures (two identical dispatches, word 0
     // read after each) is unchanged.
     {
@@ -3447,8 +3459,8 @@ bool deko_bind_probes() {
         if (second != 0xE5000000u) fail("r5/twice-second", 0, second, 0xE5000000u);
     }
 
-    // Full-vram store census + position triangulation. The
-    // maps read only the destination block, so a store that
+    // Round 6: full-vram store census + position triangulation. The
+    // round-5 maps read only the destination block, so a store that
     // lands elsewhere in vram is indistinguishable from one that
     // never happened; the census below snapshots the whole vram
     // block through its CPU pointer before a submit and diffs it
@@ -3496,7 +3508,7 @@ bool deko_bind_probes() {
     dump_block("diff64", "r6/diff64", 0, 0, 0xE5000000u, 'P', 0u, ' ', 0xE5000000u);
 
     // The rrw=1 strip shape, censused the same way: lane 0's correct
-    // store was the only in-strip change; the census sees
+    // store was the only in-strip change in round 5; the census sees
     // where the other 63 lanes' stores went, if anywhere.
     for (std::uint32_t k = 0; k < 64; ++k) vram[word32(48u, k) + (k >> 5u) * 2048u] = 0xDEAD0000u + k;
     {
@@ -3521,7 +3533,7 @@ bool deko_bind_probes() {
 
     // The failing dispatch as the SECOND command of a submit, behind
     // a sacrificial 64-lane snapshot dispatch (vram[0..64) copied to
-    // scratch; a kernel proven clean in every position since the first version).
+    // scratch; a kernel proven clean in every position since D1).
     seed_block(0, 0);
     {
         const std::uint32_t mrec_at = r6_cache_rec(0, 128);
@@ -3587,7 +3599,7 @@ bool deko_bind_probes() {
     }
     dump_block("offset12", "r6/offset12", 0, 0, 0xE5000000u, 'P', 0u, ' ', 0xE5000000u);
 
-    // Execution-level discriminator. The census proved
+    // Round 7: execution-level discriminator. The census proved
     // suppression in the first record of each upload dispatch, and
     // the strip's one stray store landed at texel (32,16) -- an
     // address no lane of the strip record can compute (rrw=1 forces
@@ -3598,7 +3610,8 @@ bool deko_bind_probes() {
     // workgroup count (rec128), and record A's strays (dual32c).
     // Host-side only; the production shaders are untouched. A
     // search-free upload variant (upload_flat.dksh) is staged
-    // beside upload.dksh for a same-NRO A/B boot.
+    // beside upload.dksh for a same-NRO A/B boot -- see
+    // D2-ROUND7-DIAGNOSIS.md for the reading key.
     {
         // copy_write: same locate() + atomicExchange vram store as
         // upload, values planted in scratch, no records, no
@@ -3663,13 +3676,13 @@ bool deko_bind_probes() {
     dump_block("rec128b", "r7/rec128b", 0, 8, 0xE5000000u, 'P', 0u, ' ', 0xE5000000u + 64u);
 
     // The dual32 shape with the census on: record A's stores,
-    // wherever they land (mapped only the two blocks).
+    // wherever they land (round 5 mapped only the two blocks).
     for (std::uint32_t i = 0; i < 128; ++i) cache[128 + i] = 0xE5000000u + i;
     for (std::uint32_t i = 0; i < 128; ++i) cache[512 + i] = 0xE6000000u + i;
     seed_block(0, 16);
     seed_block(32, 16);
     {
-        // Both records in
+        // Round 28 (D2-ROUND27-DESK.md section 6): both records in
         // ONE 24-word append, as r5/dual32 does -- arena_append pads
         // each call by a word, so the old two-call form put record B
         // at arec_at + 13 while the shader reads record 1 at +12 and
@@ -3699,9 +3712,9 @@ bool deko_bind_probes() {
     dump_block("dual32cA", "r7/dual32cA", 0, 16, 0xE5000000u, 'P', 0xE6000000u, 'Q', 0xE5000000u, 32u);
     dump_block("dual32cB", "r7/dual32cB", 32, 16, 0xE6000000u, 'Q', 0xE5000000u, 'P', 0xE6000000u, 32u);
 
-    // Copy_write population gradient. cachemap's 27
-    // single-lane upload stores all landed; copy_write
-    // at 64 lanes stored nothing anywhere. These
+    // Round 8: copy_write population gradient. cachemap's 27
+    // single-lane upload stores all landed (round 4 on); copy_write
+    // at 64 lanes stored nothing anywhere (round 7 boot A). These
     // two phases are the missing rungs: copy_write with one active
     // lane and with 32. Same kernel, same locate() + atomicExchange
     // store, same params shape as r7/copywrite except w/h.
@@ -3740,7 +3753,7 @@ bool deko_bind_probes() {
 
 
 
-    // Map the cache read path's index transformation
+    // Round 4: map the cache read path's index transformation
     // exactly. The upload/cache phase above read the payload's word
     // 7 for its word 0 (got 0xe5000007, expected 0xe5000000): the
     // read path delivers a different word than the one addressed, or
@@ -3788,7 +3801,7 @@ bool deko_bind_probes() {
     }
 
 
-    // Params echo. Every earlier round inferred what the
+    // Round 10: params echo. Every earlier round inferred what the
     // failing kernels receive; this one reads it back. The echo
     // programs (loaded beside the production ten, bound here through
     // the snapshot pipeline's slot and restored before the verdict)
@@ -3834,12 +3847,12 @@ bool deko_bind_probes() {
                     abuf[r * 12 + j] = 0xAD000000u | (r << 8) | j;
                     bbuf[r * 12 + j] = 0xBD000000u | (r << 8) | j;
                 }
-            // The arena bodies are staged per submit
+            // Round 37: the arena bodies are staged per submit
             // window. submit() clears the arena staging after
-            // every submit and the ring gives each
+            // every submit and the round-36 ring gives each
             // submit its own data block, so bodies appended once
-            // exist only in the first run's image -- with the
-            // layout, pechoR and pecho2 read a previous slot image's
+            // exist only in the first run's image -- in round 36
+            // pechoR and pecho2 read a previous slot image's
             // stale words instead (and pecho1 passed only
             // because the slot rotation returned to the first
             // run's slot). stage_bodies() appends both bodies;
@@ -3918,7 +3931,7 @@ bool deko_bind_probes() {
             stage_bodies();
             run_one("cecho", pv_cw, nullptr, true, "r10/cecho-params", "r10/cecho-arena", "r10/cecho-cons", nullptr);
             {
-                stage_bodies();  // this window stages the bodies its two records read
+                stage_bodies();  // round 37: this window stages the bodies its two records read
                 // Two records in ONE submit: slot per param_index.
                 std::uint32_t want_a[64], want_b[64];
                 for (std::uint32_t j = 0; j < 16; ++j) { want_a[j] = pv_a2[j]; want_b[j] = pv_b2[j]; }
@@ -3953,7 +3966,7 @@ bool deko_bind_probes() {
     }
 
 
-    // One-variable ladder off the echo. The echo
+    // Round 11: one-variable ladder off the round-10 echo. The echo
     // read back clean at every shape (params delivery exact) and
     // Boot C proved per-lane values are computed correctly, so the
     // crossing lives in the failing programs' compiled execution.
@@ -3964,7 +3977,7 @@ bool deko_bind_probes() {
     // atomicExchange into vram (the production combination), A4
     // echop adds 22 dummy scalars live across plain stores into
     // scratch (register pressure: 338 TGSI temps vs upload's 342).
-    // Every arm echoes the plants (the upload-shaped
+    // Every arm echoes the round-10 plants (the upload-shaped
     // record, then the copy_write-shaped record) at the echo slot
     // -- 1044480 + param_index * 256, in the arm's target buffer --
     // and is scored by the same 16 params / 24 arena / 24 cons
@@ -3986,12 +3999,12 @@ bool deko_bind_probes() {
             for (std::uint32_t r = 0; r < 2; ++r)
                 for (std::uint32_t j = 0; j < 12; ++j)
                     abuf[r * 12 + j] = 0xAD000000u | (r << 8) | j;
-            // Staged per submit window, exactly as in
-            // the echo phases (see the stage_bodies note there): the
+            // Round 37: staged per submit window, exactly as in
+            // round 10 (see the stage_bodies note there): the
             // first call stages a1pecho's window and fixes a_at;
             // every later arm re-stages before its submit. (In
-            // the earlier layout the arms passed only because the slots
-            // they landed on still held echo images with
+            // round 36 the arms passed only because the slots
+            // they landed on still held round-10/11 images with
             // byte-identical plants at the same offsets.)
             std::uint32_t a_at = 0;
             bool abuf_staged = false;
@@ -4058,25 +4071,26 @@ bool deko_bind_probes() {
     }
 
 
-    // The edge echo. The
+    // Round 15: the edge echo (D2-ROUND15-DIAGNOSIS.md §9). The
     // split's gather faulted on its first pair store at scratch
-    // byte 0x800000 -- the first byte past the previous scratch
-    // size, in the tail the growth appended. This phase
-    // runs the proven echo kernel with its output slot
+    // byte 0x800000 -- the first byte past the pre-round-14 scratch
+    // size, in the tail the round-14 growth appended. This phase
+    // runs the proven round-10 echo kernel with its output slot
     // moved to the pair arena's first word (GS_PAIR_BASE): the same
     // short program, the same plain scratch stores, at the arena's
     // address, through the snapshot pipeline slot in its own
-    // submit. The params record is the upload-shaped plant
+    // submit. The params record is the round-10 upload-shaped plant
     // with word 0 = GS_PAIR_BASE; the destination is seeded through
     // the CPU pointer exactly as the echo phases seed. Decisive
     // lines:
     //   - a GPU page fault at scratch base + 0x800000 in this
     //     phase's fence wait (the dkFenceWait block) convicts the
     //     grown tail's mapping extent; the readback then reports
-    //     the seed against r15/edge-*, and the seed is then relocated.
+    //     the seed against r15/edge-*, and §10's relocation follows.
     //   - no fault and no r15/edge FAILED line: the arena address
     //     is writable by a short kernel, and the gather kernel
-    //     itself stands convicted instead.
+    //     itself stands convicted instead (the L3/L4 line of
+    //     D2-ROUND14-PLAN.md).
     {
         auto *edge_scratch = reinterpret_cast<std::uint32_t *>(g_scratch->cpu);
         if (!g_echoedge_ok) {
@@ -4091,7 +4105,7 @@ bool deko_bind_probes() {
             for (std::uint32_t j = 0; j < 16; ++j) want[j] = pv[j];
             for (std::uint32_t j = 0; j < 24; ++j) want[40 + j] = pv[3];
             // want[16..40) (the arena section) is sampled after
-            // the submit, below: the sample was moved to
+            // the submit, below: round 37 moved the sample to
             // the block this phase's list actually binds.
             for (std::uint32_t k = 0; k < 64; ++k) edge_scratch[GS_PAIR_BASE + k] = 0xDEAD0000u + k;
             g_pipelines[kSnapshot] = g_echoedge_shader;
@@ -4100,10 +4114,10 @@ bool deko_bind_probes() {
             dispatch_linear(kSnapshot, 64, param);
             submit(nullptr);
             deko_wait_idle();
-            // The arena expectation is sampled HERE,
+            // Round 37: the arena expectation is sampled HERE,
             // after the submit, from g_data as submit() left it
             // -- the executing slot's block, the one this phase's
-            // list bound. (The previous code sampled before
+            // list bound. (The pre-round-37 code sampled before
             // the submit, when the globals still named the
             // previous submit's block; under the single shared
             // block that was the same memory.) The arena section
@@ -4139,8 +4153,9 @@ bool deko_bind_probes() {
     }
 
 
-    // The mp2-v4 phase verbatim, transplanted
-    // to the r16 block's doorstep. Construction is V4's exactly -- host
+    // Round 21 P2: the mp2-v4 phase verbatim, transplanted
+    // to the r16 block's doorstep (D2-ROUND21-PLAN.md
+    // section 3). Construction is V4's exactly -- host
     // descriptors at scratch 1574400 ([4] = 8192 + lane,
     // consecutive targets, [5] = 0, [6] = 0xFFFFFFFF,
     // [7] = 0xE5000000 + lane), the target block seeded
@@ -4201,7 +4216,8 @@ bool deko_bind_probes() {
         }
     }
 
-    // The L3 kernel-split phases. Each of the three standing shapes runs through the
+    // Round 16: the L3 kernel-split phases (D2-ROUND16-PLAN.md
+    // §3.4). Each of the three standing shapes runs through the
     // four stages with ONE SUBMIT PER STAGE, so a fault names its
     // stage in its own fence wait, and each stage's output is
     // read back before the next stage runs: EXPAND's descriptor
@@ -4255,7 +4271,7 @@ bool deko_bind_probes() {
                     const std::uint32_t want[3] = {word32(bx + (i & 7u), by + (i >> 3u)), 0u, 0xFFFFFFFFu};
                     check_words(locate_phase, i * 8u + 4u, want, 3);
                 }
-                restage();  // stage this window's arena inputs, if the shape has any (the data64 payload)
+                restage();  // round 37: stage this window's arena inputs, if the shape has any (the data64 payload)
                 run_stage(&g_texel_fetch_shader, push_params({GS_PAIR_BASE, 0, 64}));
                 for (std::uint32_t i = 0; i < 64; ++i) {
                     const std::uint32_t want = value_base + i;
@@ -4316,7 +4332,7 @@ bool deko_bind_probes() {
                 run_shape("r16/expand-data", "r16/locate-data", "r16/fetch-data", "r16/store-data",
                           &g_upload_expand_shader, push_params({mrec_at, 1, 64}), 32, 0, 0xDA000000u, exp,
                           [&] {
-                              // FETCH reads the payload
+                              // Round 37: FETCH reads the payload
                               // from the data block in its OWN
                               // submit window, three submits after
                               // the append above; re-stage the
@@ -4351,11 +4367,11 @@ bool deko_bind_probes() {
         }
     }
 
-    // Micro-probe: the
+    // Micro-probe (D2-UPLOAD-SASS-TRACE.md section 4 S1): the
     // smallest possible store-bearing programs, built to convict
     // or clear the (address, data) pairing inside the memory
     // pipeline -- the sole surviving address now that both SASS
-    // reads (the upload trace) prove the compiled
+    // reads (round 18, the upload trace) prove the compiled
     // programs faithful. Each of 64 lanes stores the per-lane
     // constant 0xE5000000 + lane, computed from the lane index
     // in-kernel (no descriptor, no texture fetch, no host-fed
@@ -4368,8 +4384,8 @@ bool deko_bind_probes() {
     // phase is its own submit read back after the wait, and
     // every word is printed with its classification (OK /
     // CROSSED from lane k / STALE / ZERO / OTHER), so the boot
-    // log carries the full map. Placed before the split
-    // phases on purpose: anything after
+    // log carries the full map. Placed before the round-14
+    // phases on purpose (the round-16b lesson: anything after
     // the gather phase may never run). If the shaders are
     // missing, the phases fail as mp/load.
     {
@@ -4413,8 +4429,8 @@ bool deko_bind_probes() {
         }
     }
 
-    // The feed-path bisection ladder
-    // The micro-probe above proved
+    // Round 19: the feed-path bisection ladder
+    // (D2-ROUND19-PLAN.md). The micro-probe above proved
     // per-lane constants computed in-kernel store perfectly to
     // vram through the production store form, in the same boot
     // where texel_store -- descriptor-fed value,
@@ -4446,9 +4462,9 @@ bool deko_bind_probes() {
     //       LOCATE/FETCH submits precede it in this phase.
     // A variant that crosses convicts its feed element as
     // necessary for the defect; a clean variant exonerates it
-    //
-    // Placed before the split phases on purpose.
-    // Missing ladder shaders fail as
+    // (the full decision table is D2-ROUND19-PLAN.md §3).
+    // Placed before the round-14 phases on purpose (the
+    // round-16b lesson). Missing ladder shaders fail as
     // mp2/load; a missing texel_store fails V4 as mp2/v4-load.
     {
         auto *mp2_scratch = reinterpret_cast<std::uint32_t *>(g_scratch->cpu);
@@ -4527,8 +4543,8 @@ bool deko_bind_probes() {
         }
     }
 
-    // The chain bisection.
-    // The ladder exonerated every single feed element:
+    // Round 20: the chain bisection (D2-ROUND20-PLAN.md).
+    // Round 19's ladder exonerated every single feed element:
     // value via load (V1), address via load (V2), GPU-written
     // value (V3), and the production STORE stage alone on
     // host-written descriptors (V4) all read back 64/64 clean,
@@ -4566,9 +4582,9 @@ bool deko_bind_probes() {
     //       itself.
     // A crossed phase convicts its added element as
     // sufficient for the defect; a clean phase exonerates
-    // it.
-    // Placed before the split phases on purpose.
-    // Missing stage shaders fail the
+    // it (the decision table is D2-ROUND20-PLAN.md §3).
+    // Placed before the round-14 phases on purpose (the
+    // round-16b lesson). Missing stage shaders fail the
     // block as mp3/load; a missing mp2 writer fails C2 as
     // mp3/c2-load.
     {
@@ -4708,8 +4724,9 @@ bool deko_bind_probes() {
         }
     }
 
-    // The r16 cache shape replicated stage
-    // for stage, transplanted late. Construction is the r16 phase's exactly
+    // Round 21 P1: the r16 cache shape replicated stage
+    // for stage, transplanted late (D2-ROUND21-PLAN.md
+    // section 3). Construction is the r16 phase's exactly
     // -- the descriptor arena at GS_PAIR_BASE poisoned
     // with 0x51515151, the cache plant (0xE5000000 + i at
     // cache words 128..255), seed_block(0, 0), the r16
@@ -4733,7 +4750,8 @@ bool deko_bind_probes() {
     // the swizzled targets (want 0xE5000000 + i at
     // word32(i & 7, i >> 3)). Missing stage shaders fail
     // the phase as mp4/p1-load, never the backend.
-    // Placed before the split phases on purpose.
+    // Placed before the round-14 phases on purpose (the
+    // round-16b lesson).
     {
         auto *mp4_scratch = reinterpret_cast<std::uint32_t *>(g_scratch->cpu);
         if (!g_split3_shaders_ok) {
@@ -4809,9 +4827,9 @@ bool deko_bind_probes() {
         }
     }
 
-    // mp4-p1's full lineage with the store
+    // Round 22 Q1: mp4-p1's full lineage with the store
     // targets remapped to consecutive vram words in lane
-    // order. The stage
+    // order (D2-ROUND22-PLAN.md section 2.1). The stage
     // sequence, the params forms, the per-lane descriptor
     // content, and the host verifications are P1's
     // exactly; what changes is what the lineage is fed.
@@ -4930,9 +4948,9 @@ bool deko_bind_probes() {
         }
     }
 
-    // mp2-v4's construction with the store
+    // Round 22 Q2: mp2-v4's construction with the store
     // targets set to the PS2 page-swizzled addresses
-    // mp4-p1 used. The
+    // mp4-p1 used (D2-ROUND22-PLAN.md section 2.2). The
     // phase is V4 verbatim -- host-written descriptors at
     // scratch 1574400, texel_store dispatched alone, no
     // EXPAND / LOCATE / FETCH submits precede it -- with
@@ -4995,8 +5013,8 @@ bool deko_bind_probes() {
         }
     }
 
-    // Q3 (control): mp4-p1 rebuilt through Q1's
-    // record form. The
+    // Round 22 Q3 (control): mp4-p1 rebuilt through Q1's
+    // record form (D2-ROUND22-PLAN.md section 2.3). The
     // construction is Q1's -- 64 one-texel records in a
     // single arena_append, EXPAND on push_params
     // ({mrec_at, 64, 64}), the same stage sequence and
@@ -5097,8 +5115,8 @@ bool deko_bind_probes() {
         }
     }
 
-    // P1's descriptor end-state, host-authored
-    // P1's phase
+    // Round 23 R-A: P1's descriptor end-state, host-authored
+    // (D2-ROUND23-PLAN.md section 2.1). P1's phase
     // environment verbatim -- the arena at GS_PAIR_BASE
     // poisoned with 0x51515151, the cache plant
     // (0xE5000000 + i at cache words 128..255),
@@ -5167,7 +5185,8 @@ bool deko_bind_probes() {
         }
     }
 
-    // The deviation control. R-A verbatim except the two
+    // Round 23 R-A2: the deviation control (D2-ROUND23-
+    // PLAN.md section 2.2). R-A verbatim except the two
     // words the r21/r22 logs read as 0 in P1's lineage:
     // desc[1][0] = 0 (read as 0 after EXPAND in both
     // boots; STORE never reads [0..3], carried for
@@ -5182,11 +5201,11 @@ bool deko_bind_probes() {
     // account is wrong somewhere and every authorship
     // reading stops until that is understood. Scored by
     // 64 classified [probe] mp6-ra2 lines over the
-    // swizzled targets.
+    // swizzled targets. Round 30 (D2-ROUND30-BUILD.md):
     // the gate scores the REGISTERED pattern above --
     // word 0 holding lane 0's or lane 1's value, word 1
     // STALE, every other word exact -- not the clean
-    // values: the clean-value fail()
+    // values: through round 29 the clean-value fail()
     // made this control poison the AND-of-phases gate on
     // every boot and force the software fallback even
     // with every real phase passing. An outcome outside
@@ -5221,7 +5240,7 @@ bool deko_bind_probes() {
             dispatch_linear(kSnapshot, 64, push_params({GS_PAIR_BASE, 0, 64}));
             submit(nullptr);
             deko_wait_idle();
-            bool ra2_registered = true;  // registered-pattern accounting (see the header comment)
+            bool ra2_registered = true;  // round 30: registered-pattern accounting (see the header comment)
             for (std::uint32_t i = 0; i < 64; ++i) {
                 const std::uint32_t w = word32(i & 7u, i >> 3u), want = 0xE5000000u + i;
                 const std::uint32_t got = vram[w];
@@ -5236,7 +5255,7 @@ bool deko_bind_probes() {
                 } else {
                     std::fprintf(stderr, "[gpu-deko] [probe] mp6-ra2 word %u: got %#x want %#x OTHER\n", i, got, want);
                 }
-                // Only an outcome OUTSIDE the registered
+                // Round 30: only an outcome OUTSIDE the registered
                 // pattern fail()s -- word 0 must hold lane 0's or
                 // lane 1's value, word 1 must stay STALE (its
                 // registered expectation, 0xDEAD0001, is the want
@@ -5255,9 +5274,9 @@ bool deko_bind_probes() {
         }
     }
 
-    // P1 under full lineage with the
+    // Round 23 R-B rung 4: P1 under full lineage with the
     // 64 texels split across 4 rectangle records
-    // Everything is
+    // (D2-ROUND23-PLAN.md section 2.3). Everything is
     // P1 verbatim -- poison, cache plant, seed_block(0,
     // 0), EXPAND -> LOCATE -> FETCH -> STORE, the
     // params forms, the host verifications with P1's
@@ -5358,9 +5377,9 @@ bool deko_bind_probes() {
         }
     }
 
-    // P1 under full lineage with
+    // Round 23 R-B rung 16: P1 under full lineage with
     // the 64 texels split across 16 rectangle records
-    // Everything is
+    // (D2-ROUND23-PLAN.md section 2.3). Everything is
     // P1 verbatim except the record array, sixteen 4x1
     // strips, two per row in raster order, appended in
     // ONE arena_append: record k has dsx 4 * (k & 1),
@@ -5459,8 +5478,8 @@ bool deko_bind_probes() {
         }
     }
 
-    // P1's lineage, then the arena truth
-    // Construction is
+    // Round 24 DUMP: P1's lineage, then the arena truth
+    // (D2-ROUND24-PLAN.md section 2). Construction is
     // mp4-p1 verbatim -- the descriptor arena at
     // GS_PAIR_BASE poisoned with 0x51515151, the cache
     // plant (0xE5000000 + i at cache words 128..255),
@@ -5481,16 +5500,16 @@ bool deko_bind_probes() {
     // STORE reads only desc[4..7] (texel_store.glsl);
     // the consumed range is exactly these 512 words --
     // the count travels in the params (prm(2)), so the
-    // arena holds no header or count words. The diff
-    // against R-A's host-written list is computed by a
-    // host-side diff script.
+    // arena holds no header or count words. The desk
+    // diff against R-A's host-written list is
+    // mp7-dump-diff.py (D2-ROUND24-PLAN.md section 2).
     // Stage mismatches fail() as mp7/dump-expand /
     // -locate / -fetch in the standing form
     // (provenance, not the verdict); the STORE verdict
     // also fail()s as mp7/dump-store. Missing stage
     // shaders fail the phase as mp7/dump-load, never
-    // the backend. Placed before the split phases
-    // on purpose.
+    // the backend. Placed before the round-14 phases
+    // on purpose (the round-16b lesson).
     {
         auto *mp7_scratch = reinterpret_cast<std::uint32_t *>(g_scratch->cpu);
         if (!g_split3_shaders_ok) {
@@ -5574,8 +5593,8 @@ bool deko_bind_probes() {
         }
     }
 
-    // Provenance, minimal touch
-    // R-A verbatim --
+    // Round 24 S-A: provenance, minimal touch
+    // (D2-ROUND24-PLAN.md section 3). R-A verbatim --
     // P1's phase environment (poison, cache plant,
     // seed_block(0, 0)) and the HOST writes all 512
     // descriptor words with P1's post-FETCH end-state
@@ -5650,8 +5669,8 @@ bool deko_bind_probes() {
         }
     }
 
-    // Provenance, full copy
-    // R-A verbatim --
+    // Round 24 S-B: provenance, full copy
+    // (D2-ROUND24-PLAN.md section 3). R-A verbatim --
     // the host writes P1's end-state at GS_PAIR_BASE --
     // then mp7_copy copies the arena word-for-word to
     // a second arena at GS_PAIR_BASE + 4096 (poisoned
@@ -5727,8 +5746,8 @@ bool deko_bind_probes() {
         }
     }
 
-    // Scatter/gather isolation instruments
-    // The r13 phases share one
+    // Round 28: scatter/gather isolation instruments
+    // (D2-ROUND27-DESK.md sections 4-5). The r13 phases share one
     // submit, so the scatter has never run on known pairs and the
     // gather's pair output has only ever been read through fail()'s
     // first-mismatch check. mp8-sc runs upload_scatter ALONE on
@@ -5814,11 +5833,11 @@ bool deko_bind_probes() {
         }
     }
 
-    // The two-dispatch gather/scatter phases
-    // Each phase runs the split form
+    // Round 14: the two-dispatch gather/scatter phases
+    // (D2-ROUND13-DIAGNOSIS.md §4.3). Each phase runs the split form
     // of a standing failing shape through the snapshot pipeline
-    // slot, exactly like the echo family.
-    // The two dispatches go in SEPARATE
+    // slot, exactly like the echo family. Round 29
+    // (D2-ROUND29-BUILD.md): the two dispatches go in SEPARATE
     // submits, the mp8 form. A Command carries only the pipeline
     // enum and deko_submit_commands resolves the shader from
     // g_pipelines[slot] at ENCODE time, so the old combined
@@ -5964,10 +5983,10 @@ bool deko_self_test() {
             return false;
         }
     }
-    // Phase 2: per-dispatch params record index delivery. The
+    // Phase 2 (D2 round 2): per-dispatch params record index delivery. The
     // test above cannot distinguish "the dispatch UBO delivered index 0"
     // from "the index read as 0 anyway" -- and the first multi-command
-    // submit of both gate boots faulted because every dispatch ran on
+    // submit of both D2 gate boots faulted because every dispatch ran on
     // record 0 while this test passed. Three disjoint vram regions hold
     // patterns A (words 0..191), B (256..383) and C (512..575), each word
     // holding its pattern base plus its offset in the region. Snapshot
@@ -6086,10 +6105,10 @@ void upload_data() {
 void ensure_capacity() {
     const std::uint64_t data_bytes = std::max<std::uint64_t>((g_arena.size() + g_shapes.begin) * 4, 16);
     if (data_bytes > g_data_size) {
-        // The per-slot
+        // Round 36 (D2-ROUND35-DESK.md section 4): the per-slot
         // arenas grow by doubling from a 1 MiB rounding -- the
         // shared block's 4 MiB rounding would cost 32 MiB
-        // across the ring, and the largest arena
+        // across the ring, and the campaign's largest arena
         // image is ~0.79 MiB -- and the whole ring is replaced
         // at the new uniform size.
         g_data_size = std::max<std::uint64_t>(g_data_size * 2, (data_bytes + (1u << 20) - 1) & ~((1ull << 20) - 1));
@@ -6212,19 +6231,19 @@ void bench_capture() {
 #endif  // PS2_DEKO
 #ifdef PS2_DEKO
 void submit(WGPUTextureView present_view = nullptr) {
-    (void)present_view;  // v1 has no surface: present is the SDL readback path
+    (void)present_view;  // v1 has no surface: present is the SDL readback path (DEKO-PLAN Decision 6)
     if (g_commands.empty()) return;
     post::drain();
     finish_tiles(true);
     place_shapes();
-    // Take this
+    // Round 36 (D2-ROUND35-DESK.md section 4): take this
     // submit's command slot and wait its fence BEFORE
     // ensure_capacity() / upload_data() / the params memcpy
     // rewrite the slot's data/params blocks -- the wait
     // deko_submit_commands used to pay at its head,
     // relocated to before the rewrites, so no list still
     // executing can observe another submit's arena or
-    // params state. The [wait] slot-reuse marker
+    // params state. The round-32 [wait] slot-reuse marker
     // moves with the wait (it prints g_submits + 1, the
     // serial this submit is about to take). g_data /
     // g_params are re-pointed at the slot's ring blocks;
@@ -6512,11 +6531,12 @@ bool log_slow_readback(double ms) {
 
 #endif  // PS2_DEKO
 #ifdef PS2_DEKO
-// Present-path instrument (PS2_DEKO_PRESENTLOG): every presented picture pays a full
+// D4 present-path instrument (PS2_DEKO_PRESENTLOG,
+// D4-PRESENT-BUILD.md): every presented picture pays a full
 // GPU drain (deko_wait_idle in read_back below) and an
 // uncached frame copy, both on the render thread's CPU,
 // between submits -- no GPU-side instrument can see either:
-// the timestamps price dispatches inside submits, and the
+// the D4 timestamps price dispatches inside submits, and the
 // drain and the copy happen after the submit, outside every
 // stamped pair. When the key is on, display_async / display
 // arm this state around their read_back and read_back fills
@@ -6529,6 +6549,9 @@ bool g_presentlog_armed = false;  // a present read_back is in flight (set by di
 std::uint64_t g_presentlog_wait_us = 0, g_presentlog_copy_us = 0;  // the armed read_back's deko_wait_idle / memcpy durations
 std::uint64_t g_presentlog_frames = 0;  // armed read_backs completed
 std::uint32_t g_presentlog_wait_samples[300] = {}, g_presentlog_copy_samples[300] = {}, g_presentlog_total_samples[300] = {};  // the last 300 frames, ring by frame count
+std::uint32_t g_presentlog_period_samples[300] = {};  // present-to-present wall period (D4 guest-side period probe)
+std::chrono::steady_clock::time_point g_presentlog_last{};  // the previous presentlog_frame call's instant
+bool g_presentlog_have_last = false;
 
 std::uint64_t presentlog_us(std::chrono::steady_clock::time_point from, std::chrono::steady_clock::time_point to) {
     return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(to - from).count());
@@ -6544,32 +6567,91 @@ std::uint32_t presentlog_percentile(std::uint32_t *samples, std::uint32_t n, std
 // after their read_back) and, every 300 frames, the rolling
 // summary over the last 300.
 void presentlog_frame(std::uint64_t total_us, std::uint64_t bytes) {
+    // D4 guest-side period probe: the wall delta since the previous
+    // presented frame -- the realised frame period at the present
+    // point (guest production + GPU + present serial combined).
+    const auto presentlog_now = std::chrono::steady_clock::now();
+    const std::uint64_t period_us = g_presentlog_have_last ? presentlog_us(g_presentlog_last, presentlog_now) : 0;
+    g_presentlog_last = presentlog_now;
+    g_presentlog_have_last = true;
     const std::uint32_t i = static_cast<std::uint32_t>(g_presentlog_frames % 300);
     g_presentlog_wait_samples[i] = static_cast<std::uint32_t>(g_presentlog_wait_us);
     g_presentlog_copy_samples[i] = static_cast<std::uint32_t>(g_presentlog_copy_us);
     g_presentlog_total_samples[i] = static_cast<std::uint32_t>(total_us);
+    g_presentlog_period_samples[i] = static_cast<std::uint32_t>(period_us);
     ++g_presentlog_frames;
-    std::fprintf(stderr, "[gpu-deko] [present] frame %llu: total %llu us, wait %llu us, copy %llu us (%llu bytes)\n",
+    std::fprintf(stderr, "[gpu-deko] [present] frame %llu: total %llu us, wait %llu us, copy %llu us (%llu bytes), period %llu us\n",
                  static_cast<unsigned long long>(g_presentlog_frames), static_cast<unsigned long long>(total_us),
                  static_cast<unsigned long long>(g_presentlog_wait_us), static_cast<unsigned long long>(g_presentlog_copy_us),
-                 static_cast<unsigned long long>(bytes));
+                 static_cast<unsigned long long>(bytes), static_cast<unsigned long long>(period_us));
     if (g_presentlog_frames % 300 == 0) {
-        std::uint32_t w[300], c[300], t[300];
+        std::uint32_t w[300], c[300], t[300], p[300];
         std::memcpy(w, g_presentlog_wait_samples, sizeof w);
         std::memcpy(c, g_presentlog_copy_samples, sizeof c);
         std::memcpy(t, g_presentlog_total_samples, sizeof t);
-        std::fprintf(stderr, "[gpu-deko] [present] summary at frame %llu (last 300): total median %u us p90 %u us; wait median %u us p90 %u us; copy median %u us p90 %u us\n",
+        std::memcpy(p, g_presentlog_period_samples, sizeof p);
+        std::fprintf(stderr, "[gpu-deko] [present] summary at frame %llu (last 300): total median %u us p90 %u us; wait median %u us p90 %u us; copy median %u us p90 %u us; period median %u us p90 %u us\n",
                      static_cast<unsigned long long>(g_presentlog_frames),
                      presentlog_percentile(t, 300, 50), presentlog_percentile(t, 300, 90),
                      presentlog_percentile(w, 300, 50), presentlog_percentile(w, 300, 90),
-                     presentlog_percentile(c, 300, 50), presentlog_percentile(c, 300, 90));
+                     presentlog_percentile(c, 300, 50), presentlog_percentile(c, 300, 90),
+                     presentlog_percentile(p, 300, 50), presentlog_percentile(p, 300, 90));
     }
+}
+
+// W4 (D4 present-path hygiene, wave 2026-11-18): large read_backs
+// stage through a CPU-cached block. Every DkBuf mapping is
+// CpuUncached, so the direct memcpy in read_back reads DRAM
+// uncached (~0.6 GB/s; the present's 1,144,320 B frame copy cost
+// 1.915 ms at r65 with the GPU idle). For transfers of 256 KiB or
+// more the GPU copies source -> staging (a CpuCached block), the
+// CPU cache is flushed for the range, and the memcpy runs at
+// cached speed. Small transfers keep the direct path: a submit
+// plus fence would swamp them. Any failure along the staged path
+// falls back to the direct memcpy, so the bytes delivered are
+// identical, only faster.
+DkBuf *g_readback_stage = nullptr;  // CpuCached staging block (grow-only)
+
+bool deko_stage_readback(DkBuf *source, std::uint64_t bytes, std::uint64_t offset, void *out) {
+    if (!g_queue || !g_cmdbuf || bytes > 0xFFFFFFFFull) return false;
+    if (!g_readback_stage || g_readback_stage->size < bytes) {
+        dkQueueWaitIdle(g_queue);  // a queued list may still bind the old block (deko_replace_buffer's rule)
+        auto *fresh = new DkBuf();
+        fresh->mem = deko::make_mem(bytes, DkMemBlockFlags_CpuCached | DkMemBlockFlags_GpuCached);
+        if (!fresh->mem) {
+            delete fresh;
+            return false;
+        }
+        fresh->addr = dkMemBlockGetGpuAddr(fresh->mem);
+        fresh->cpu = static_cast<std::uint8_t *>(dkMemBlockGetCpuAddr(fresh->mem));
+        fresh->size = bytes;
+        if (g_readback_stage) {
+            dkMemBlockDestroy(g_readback_stage->mem);
+            delete g_readback_stage;
+        }
+        g_readback_stage = fresh;
+    }
+    // deko_wait_idle's slot pattern, recording a buffer copy
+    // instead of a barrier: the copy is queued behind everything
+    // already submitted, and the fence orders the CPU read.
+    const std::uint32_t slot = deko::take_slot();
+    dkFenceWait(&deko::g_fences[slot], -1);
+    dkCmdBufClear(g_cmdbuf);
+    dkCmdBufAddMemory(g_cmdbuf, deko::g_cmd_mem, slot * deko::kSlotBytes, deko::kSlotBytes - 256);
+    dkCmdBufCopyBuffer(g_cmdbuf, source->addr + offset, g_readback_stage->addr, static_cast<std::uint32_t>(bytes));
+    dkCmdBufSignalFence(g_cmdbuf, &deko::g_fences[slot], true);
+    dkQueueSubmitCommands(g_queue, dkCmdBufFinishList(g_cmdbuf));
+    dkQueueFlush(g_queue);  // push the fence's semaphore commands out before waiting on it
+    dkFenceWait(&deko::g_fences[slot], -1);
+    dkMemBlockFlushCpuCache(g_readback_stage->mem, 0, static_cast<std::uint32_t>(bytes));
+    std::memcpy(out, g_readback_stage->cpu, bytes);
+    return true;
 }
 
 void read_back(WGPUBuffer source, std::uint64_t bytes, void *out, std::uint64_t offset = 0) {
     post::drain();
     if (!source || !bytes) return;
-    // Wait-site marker.
+    // Round 32: wait-site marker (D2-ROUND31-DESK.md section 5).
     if (g_enclog_enabled)
         std::fprintf(stderr, "[gpu-deko] [wait] read_back (%llu bytes)\n", static_cast<unsigned long long>(bytes));
     // PS2_DEKO_PRESENTLOG: an armed read_back (a present) times
@@ -6580,7 +6662,11 @@ void read_back(WGPUBuffer source, std::uint64_t bytes, void *out, std::uint64_t 
     const auto presentlog_wait_from = presentlog_timed ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
     deko_wait_idle();  // queue drained and GPU writes flushed to memory: the CPU pointer is the mapping
     const auto presentlog_copy_from = presentlog_timed ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
-    std::memcpy(out, static_cast<DkBuf *>(source)->cpu + offset, bytes);
+    // W4: large transfers stage through the cached block (the
+    // present's frame copy is the registered case); the helper
+    // falls back to this direct memcpy on any failure.
+    if (bytes < 256 * 1024 || !deko_stage_readback(static_cast<DkBuf *>(source), bytes, offset, out))
+        std::memcpy(out, static_cast<DkBuf *>(source)->cpu + offset, bytes);
     if (presentlog_timed) {
         const auto presentlog_done = std::chrono::steady_clock::now();
         g_presentlog_wait_us = presentlog_us(presentlog_wait_from, presentlog_copy_from);
@@ -7840,8 +7926,8 @@ bool init(Mode m) {
 #endif  // !PS2_DEKO
 #ifdef PS2_DEKO
     if (!deko_self_test()) return false;
-    g_split_armed = g_split_enabled;  // the split wiring engages only now, so every self-test submit above ran the unsplit kernels
-    g_split3_armed = g_split3_enabled;  // the L3 wiring engages only now, under the same rule
+    g_split_armed = g_split_enabled;  // round 14: the split wiring engages only now, so every self-test submit above ran the unsplit kernels
+    g_split3_armed = g_split3_enabled;  // round 16: the L3 wiring engages only now, under the same rule
 #endif
     g_mode = m;
     g_current_mode = m;
@@ -8261,7 +8347,7 @@ void flush() {
 
 #ifdef PS2_DEKO
 void wait_idle() {
-    // Wait-site marker.
+    // Round 32: wait-site marker (D2-ROUND31-DESK.md section 5).
     if (g_enclog_enabled) std::fprintf(stderr, "[gpu-deko] [wait] wait_idle\n");
     flush_all();
     submit();
@@ -8313,7 +8399,7 @@ bool download_async(std::uint8_t *memory, std::uint32_t offset, std::uint32_t by
     // No staging copy and no map under deko: the blocks are CPU-readable,
     // so the download completes before returning and finish_download only
     // confirms it. (The mirror mode that wants true asynchrony is refused
-    // by this backend's init.)
+    // by this backend's init in D1.)
     collect_download();
     if (g_pending.busy) return false;
     flush_all();
@@ -8477,7 +8563,7 @@ void stats() {
 }
 
 #ifdef PS2_DEKO
-// No surface in v1: gs.cpp's present() asks
+// No surface in v1 (DEKO-PLAN Decision 6): gs.cpp's present() asks
 // has_surface() first and falls back to the display() readback, which the
 // SDL window presents exactly as it does for the software renderer.
 bool attach_surface(const SurfaceTarget &) { return false; }
@@ -9040,7 +9126,7 @@ std::uint64_t g_copy_order = 0;
 #ifdef PS2_DEKO
 bool display_async(const DisplaySource &src, std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height) {
     // Synchronous, like display(): the async download ring belongs to the
-    // mirror mode this backend refuses.
+    // mirror mode this backend refuses in D1.
     // PS2_DEKO_PRESENTLOG: with the key on, the whole call is
     // timed and the read_back is armed (the instrument state
     // at read_back); with it off, nothing is timed.

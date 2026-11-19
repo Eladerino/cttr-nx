@@ -948,7 +948,7 @@ void menu_paint(bool show_again = true) {
         v.session = std::string("Renderer in force: ") + (v.renderer_gpu ? "GPU" : "CPU software") + ", scale " + std::to_string(g_scale_now) + "x";
 #if defined(PS2_CONFIG_FILE)
         v.scale_locked = false;  // config.txt is the menu's own store here: the row edits it for the next start
-        v.sharp_locked = false;  // (a class-B knob is never locked on Switch)
+        v.sharp_locked = false;  // (MENU-INPUT-SETTINGS.md §2.3: a class-B knob is never locked on Switch)
 #endif
         if (g_menu.on_keys_page()) {
             static const char *const kLabelsEs[keymap::kChangeableCount] = {
@@ -1029,7 +1029,7 @@ void open_menu(const char *why) {
     menu_paint();
 }
 
-// The menu's config.txt writes: a class-B row changes the config table at
+// The menu's config.txt writes (MENU-INPUT-SETTINGS.md §2.2/§2.4): a class-B row changes the config table at
 // once and the file when the menu closes, batched — config_flush() rewrites only the changed keys' lines and
 // leaves the rest of the hand-maintained file byte for byte. On builds without the config file the same rows
 // set the process environment and nothing is flushed.
@@ -1452,7 +1452,7 @@ struct EventTimer {
     }
 };
 
-// Held-direction repeat for the open menu: SDL gives no repeat for controller
+// Held-direction repeat for the open menu (MENU-INPUT-SETTINGS.md §1.4): SDL gives no repeat for controller
 // buttons, so the menu's loop watches the pads' state here — the first repeat 275 ms after the direction is
 // first seen held, then every 50 ms (JSRF's proven numbers), fed into the same move()/side() the button events
 // use. The events stay the primary path; this only repeats a direction that is still held.
@@ -2294,7 +2294,7 @@ int run_window(const std::function<int()> &emulate) {
     ps2::start_render_thread();
     if (!std::getenv("PS2_NO_VU_THREAD")) {
         ps2::start_vu_thread();
-        // Switch port: the thread object is deliberately leaked
+        // Campaign (Switch): the thread object is deliberately leaked
         // instead of detached. pthread_detach resolves to a newlib stub
         // that always returns ENOSYS on this target, so
         // std::thread::detach() throws std::system_error -- boot 5 died

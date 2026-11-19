@@ -1,8 +1,9 @@
-// cttr-nx in-place updater — public surface.
+// cttr-nx in-place updater — public surface (QoL workstream 2).
 //
-// This module is deliberately NOT wired into the shipping boot path:
-// the quick menu will call poll()/start_*() through this header, and
-// switch_entry will call recover_on_init() at integration
+// Design: QOL-UPDATE-DESIGN.md in the campaign records. This module is
+// deliberately NOT wired into the shipping boot path: the quick menu
+// (another workstream's files) will call poll()/start_*() through this
+// header, and switch_entry will call recover_on_init() at integration
 // time. Until then it is exercised only by updater_test_main.cpp.
 //
 // The core is platform-free C++17 (std::filesystem + the Transport
@@ -23,7 +24,7 @@
 // Release repo coordinates: ONE place in the tree names them. The
 // skeleton's test value is the upstream PC-port repo (real releases,
 // used to prove the API path); the shipped build sets these to
-// the maintainer's cttr-nx release repo.
+// Brandon's cttr-nx release repo. See QOL-UPDATE-DESIGN.md section 8.
 #ifndef CTTR_UPDATE_REPO_OWNER
 #define CTTR_UPDATE_REPO_OWNER "Miguel0827"
 #endif
@@ -67,7 +68,7 @@ struct ReleaseInfo {
 // pulled by a small scanner, unit-tested against a real API response).
 ReleaseInfo parse_release_json(const std::string &json);
 
-// Asset names the updater understands.
+// Asset names the updater understands (QOL-UPDATE-DESIGN.md section 6).
 inline const char *kNroAsset = "cttr-nx.nro";
 inline const char *kShadersAsset = "cttr-nx-shaders.zip";
 

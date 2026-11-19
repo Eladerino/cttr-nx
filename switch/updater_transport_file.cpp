@@ -1,7 +1,7 @@
 // File transport for tests: serves files from a local "remote" folder,
 // keyed by the URL's basename (the API URL .../releases/latest maps to
 // <root>/latest). Lets the whole check/download pipeline run offline
-// against a real captured API response.
+// against a real captured API response. QOL-UPDATE-DESIGN.md section 9.
 #include <cstdio>
 #include <filesystem>
 #include <string>

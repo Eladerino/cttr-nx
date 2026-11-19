@@ -173,7 +173,7 @@ inline bool replace_file(const std::string &target, const void *data, std::size_
 
 #if defined(PS2_CONFIG_FILE)
 // Writes the named keys of the config table back to the config file (PS2_CONFIG_PATH), with the values the table
-// holds now; the quick menu calls it on close with the keys it changed. The write
+// holds now; the quick menu calls it on close with the keys it changed (MENU-INPUT-SETTINGS.md §2.4). The write
 // is line-surgical, like keymap's rewrite of keys.ini: a line that already names one of the keys is rewritten in
 // place with the table's value, keys with no line yet are appended at the end, and every other line — unknown
 // keys, comments, blank and even malformed lines — is carried over byte for byte, so a hand-maintained file

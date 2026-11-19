@@ -154,9 +154,9 @@ std::vector<unsigned> letters(const std::string &s) {
 // the width of a line in letters (not bytes)
 int width_of(const std::string &s) { return static_cast<int>(letters(s).size()); }
 
-// The pages and their rows. A row with a head text instead of a command is a section head:
+// The pages and their rows (MENU-DESIGN.md §3). A row with a head text instead of a command is a section head:
 // shown, never highlighted. The settings rows write the stores the design's inventory names — keys.ini rows are
-// the engine's own (look, scale, sharp, vsync, invert), config.txt rows go through the Switch port's config layer
+// the engine's own (look, scale, sharp, vsync, invert), config.txt rows go through the campaign config layer
 // and take effect at the next start. The keys page keeps its own machinery below; Change keys and Show keys are
 // not listed on the Switch pages (the pad layout is fixed), and Full screen is a host-window concept there.
 struct Entry {

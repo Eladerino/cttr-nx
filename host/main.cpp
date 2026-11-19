@@ -542,7 +542,7 @@ static int run_threads_headless(const std::function<int()> &emulate) {
     ps2::start_render_thread();
     if (!std::getenv("PS2_NO_VU_THREAD")) {
         ps2::start_vu_thread();
-        // Switch port: the thread object is deliberately leaked
+        // Campaign (Switch): the thread object is deliberately leaked
         // instead of detached. pthread_detach resolves to a newlib stub
         // that always returns ENOSYS on this target, so
         // std::thread::detach() throws std::system_error -- boot 5 died

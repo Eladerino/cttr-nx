@@ -757,7 +757,7 @@ void transfer(const State &s, std::uint64_t dir) {
 
 }
 
-// Diagnostic (PS2_RASTER_SKIP): skip the CPU rasteriser's draw
+// Campaign diagnostic (PS2_RASTER_SKIP): skip the CPU rasteriser's draw
 // work to split emulation cost from painting cost. The picture is wrong
 // with the skip on (nothing is drawn); only the frame rate is meaningful.
 static bool raster_skip() {

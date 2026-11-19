@@ -1,6 +1,6 @@
 // Host test for the extractor core: runs the exact TUs the Switch NRO
-// links (iso9660, pnach, sha256) against the user's real ISO and
-// byte-compares every output against the PC install's files —
+// links (iso9660, pnach, sha256) against the user's real ISO on the
+// LOQ and byte-compares every output against the PC install's files —
 // the ground truth the on-device flow must reproduce.
 //   host_test <game.iso> <install games/cttr_us dir>
 // Exit code 0 only when every check passes.
