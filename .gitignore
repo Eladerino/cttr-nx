@@ -96,6 +96,8 @@ __pycache__/
 *.nso
 *.nacp
 *.dksh
+runtime/src/gs/gpu/deko_shaders/build/
+runtime/src/gs/gpu/deko_shaders/dksh/
 
 # Logs (build logs carry local paths and machine names)
 *.log

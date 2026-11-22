@@ -8,7 +8,8 @@
 # Expects (staged by the D1 session):
 #   - gpu.cpp / switch_entry.cpp already patched (deko-patch.py)
 #   - runtime/src/gs/gpu/gpu_hw_stubs.cpp and deko_include/ in the tree
-#   - build-switch-deko/shaders/*.dksh (the 10 D0 programs) for staging
+#   - build-switch-deko/shaders/*.dksh (the 10 D0 programs, built from
+#     source by runtime/src/gs/gpu/deko_shaders/build-shaders.sh) for staging
 # Run from anywhere: work from the repo root (this script's own folder).
 cd "$(dirname "$0")" || exit 1
 export DEVKITPRO="${DEVKITPRO:-/opt/devkitpro}"
@@ -89,6 +90,8 @@ if [ -f $OUT/cttr-nx.elf ]; then
   echo '=== stage for the gate boot (nro + shaders side by side) ==='
   mkdir -p $OUT/stage/switch/cttr-ps2/shaders
   cp $OUT/cttr-nx.nro $OUT/stage/switch/cttr-ps2/cttr-nx.nro
+  # D4 shader-source port: build the DKSH from source instead of staging prebuilt files.
+  UAM="${UAM:-/opt/devkitpro/tools/bin/uam}" OUT="$OUT/shaders" ./runtime/src/gs/gpu/deko_shaders/build-shaders.sh || exit 1
   cp $OUT/shaders/*.dksh $OUT/stage/switch/cttr-ps2/shaders/
   ls -la $OUT/stage/switch/cttr-ps2/shaders/ | head -13
 fi
