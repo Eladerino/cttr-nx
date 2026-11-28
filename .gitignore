@@ -98,6 +98,8 @@ __pycache__/
 *.nso
 *.nacp
 *.dksh
+# ...except the card path's reference set, staged by deko-build.sh (built by this project, see docs/switch-build.md).
+!/runtime/src/gs/gpu/card_shaders/prebuilt/*.dksh
 runtime/src/gs/gpu/deko_shaders/build/
 runtime/src/gs/gpu/deko_shaders/dksh/
 

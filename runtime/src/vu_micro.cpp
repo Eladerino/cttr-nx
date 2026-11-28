@@ -931,11 +931,12 @@ bool same_vu0_regs(const Vu0Regs &a, const Vu0Regs &b) {
 
 bool stopped() { return ps2::halted(); }
 
+int g_vu0_force_interp = 0;  // PS2_VU0_AB
 bool run_compiled_vu0(std::uint32_t address) {
     const ProgramFn fn = lookup_vu0(address);
     static const bool interpret_only = std::getenv("PS2_VU0_INTERPRET") != nullptr;
-    if (!fn || interpret_only) return false;
-    static const bool verify = std::getenv("PS2_VU0_VERIFY") != nullptr;
+    if (!fn || interpret_only || g_vu0_force_interp) return false;
+    static const bool verify = !ps2::os::env("PS2_VU0_VERIFY").empty();  // config key (not bridged to getenv)
     if (!verify) { g_cpu.vu0.code = g_vu0_code; fn(g_cpu.vu0, g_vu0_mem); return true; }
     g_cpu.vu0.code = g_vu0_code;
     // Both executions start from identical state. Retain the exact result on a
@@ -1128,6 +1129,70 @@ bool g_chaining = false;
 std::int64_t g_chained = -1;
 std::uint64_t g_last_key = 0;
 
+std::int64_t run_fast_h(int n, std::uint32_t address, bool handoff);  // handoff variant, defined with run_fast below
+extern std::uint64_t g_handoffs;
+
+// Handoff parity check (PS2_VU_CHECK): from the same state, the handed-off chain (interpreter up to the first compiled jump
+// target, then the compiled programs and any further interpreted stretches, all to E-bit) against the interpreter alone run to
+// E-bit with no handoff. Every second miss is sampled. The handed-off run is the real one (its kicks go out); the reference is dry.
+std::uint64_t g_hcheck_sampled = 0, g_hcheck_handed = 0, g_hcheck_hops = 0, g_hcheck_mismatches = 0;
+void hcheck_miss(std::uint32_t pc) {
+    static std::uint8_t before_mem[16384], run_mem[16384];
+    const Vu0Regs before = g_vu1;
+    std::memcpy(before_mem, g_vu1_mem, sizeof before_mem);
+    std::int64_t next = run_fast_h(1, pc, true);
+    const bool handed = next >= 0;
+    std::uint64_t hops = 0;
+    while (next >= 0 && hops < 100000) {
+        ++hops;
+        const std::uint32_t at = static_cast<std::uint32_t>(next);
+        const ProgramFn fn = lookup(at);
+        if (fn) {
+            std::int64_t escape = -1;
+            g_capture = &escape;
+            fn((g_vu1.code = g_vu1_code, g_vu1), g_vu1_mem);
+            g_capture = nullptr;
+            next = escape;
+        } else {
+            next = run_fast_h(1, at, true);
+        }
+    }
+    const Vu0Regs after = g_vu1;
+    std::memcpy(run_mem, g_vu1_mem, sizeof run_mem);
+    g_vu1 = before;
+    std::memcpy(g_vu1_mem, before_mem, sizeof g_vu1_mem);
+    g_reference_dry = true;
+    run_fast(1, pc);
+    g_reference_dry = false;
+    ++g_hcheck_sampled;
+    if (handed) ++g_hcheck_handed;
+    g_hcheck_hops += hops;
+    if (std::memcmp(&after, &g_vu1, sizeof after) != 0 || std::memcmp(run_mem, g_vu1_mem, sizeof run_mem) != 0) {
+        if (++g_hcheck_mismatches <= 20) {
+            int vf = -1;
+            for (int i = 0; i < 32 && vf < 0; ++i)
+                if (std::memcmp(&after.vf[i], &g_vu1.vf[i], 16) != 0) vf = i;
+            int vi = -1;
+            for (int i = 0; i < 16 && vi < 0; ++i)
+                if (after.vi[i] != g_vu1.vi[i]) vi = i;
+            int word = -1;
+            for (int i = 0; i < 16384 && word < 0; ++i)
+                if (run_mem[i] != g_vu1_mem[i]) word = i;
+            std::fprintf(stderr, "[vu-hcheck] entry %04X sample %llu hops %llu: vf%d vi%d acc %d q/p/i/r %d mac %d status %d clip %d tpc %d mem %d\n", pc & 16383u,
+                         static_cast<unsigned long long>(g_hcheck_sampled), static_cast<unsigned long long>(hops), vf, vi,
+                         std::memcmp(&after.acc, &g_vu1.acc, 16) != 0,
+                         after.q != g_vu1.q || after.p != g_vu1.p || after.i != g_vu1.i || after.r != g_vu1.r,
+                         after.mac != g_vu1.mac, after.status != g_vu1.status, after.clip != g_vu1.clip, after.tpc != g_vu1.tpc, word);
+        }
+    }
+    if (g_hcheck_sampled == 1 || g_hcheck_sampled % 50 == 0)
+        std::fprintf(stderr, "[vu-hcheck-summary] sampled %llu misses, %llu handed off, %llu hops, %llu mismatches\n",
+                     static_cast<unsigned long long>(g_hcheck_sampled), static_cast<unsigned long long>(g_hcheck_handed),
+                     static_cast<unsigned long long>(g_hcheck_hops), static_cast<unsigned long long>(g_hcheck_mismatches));
+    g_vu1 = after;
+    std::memcpy(g_vu1_mem, run_mem, sizeof g_vu1_mem);
+}
+
 void interpret(int unit, std::uint32_t pc) {
     if (unit == 1 && g_capture) {
         *g_capture = pc;
@@ -1313,7 +1378,14 @@ void run_entry(int unit, std::uint32_t pc) {
             std::fprintf(stderr, "\n");
         }
     }
-    run_fast(unit, pc);
+    // Handoff is on by default; PS2_VU_NOHANDOFF=1 (bridged) is the A/B control. PS2_VU_INTERPRET keeps the pure interpreter.
+    static const bool handoff = std::getenv("PS2_VU_NOHANDOFF") == nullptr && !interpret_only;
+    static const bool hcheck = std::getenv("PS2_VU_CHECK") != nullptr;
+    static std::uint64_t hsampled = 0;
+    std::int64_t next = -1;
+    if (unit == 1 && handoff && hcheck && ++hsampled % 2 == 0) hcheck_miss(pc);  // ran the whole chain to E-bit
+    else next = run_fast_h(unit, pc, unit == 1 && handoff);
+    if (next >= 0) interpret(1, static_cast<std::uint32_t>(next));  // queued as the next link when a chain is running
 }
 
 ProgramFn lookup(std::uint32_t address) {
@@ -1364,7 +1436,23 @@ ProgramFn lookup(std::uint32_t address) {
     return e.function;
 }
 
-void run_fast(int n, std::uint32_t address) {
+// r102: per-unit interpreter instruction counts (the old `total` was a
+// single shared static; VU0's interpreter is run_reference and never
+// touches it, but the hoist removes the latent race and defines
+// vu1_instruction_total()).
+struct alignas(64) InterpCount { std::uint64_t v; };
+InterpCount g_interp_total[2];   // per unit: VU0 runs on the emulation thread, VU1 on the VU thread
+std::uint64_t vu1_instruction_total() { return g_interp_total[1].v; }
+
+// Handoff (D4 runtime fix): when the interpreter takes a JR/JALR whose target is a compiled entry, it stops after the delay slot
+// and returns the target, so the caller hands the rest of the batch to the compiled program through interpret(), the same way a
+// compiled program leaves at a hop (flags already in r, Q flushed). Without it run_fast() follows the jump inline to E-bit, and
+// one untabled 22-pair stub (2D30) interprets ~98k instructions of tabled code per call. -1: ran to E-bit (or halted).
+std::uint64_t g_handoffs = 0;  // VU-thread-only writer, like the ph_* accumulators
+std::int64_t run_fast_h(int n, std::uint32_t address, bool handoff);
+void run_fast(int n, std::uint32_t address) { (void)run_fast_h(n, address, false); }
+
+std::int64_t run_fast_h(int n, std::uint32_t address, bool handoff) {
     Unit u = unit_of(n);
     Vu0Regs &r = *u.regs;
     if (g_scan[n]) scan_flags(n, u.code, u.code_mask + 1);
@@ -1377,13 +1465,25 @@ void run_fast(int n, std::uint32_t address) {
     std::uint32_t pc = address & u.code_mask, npc = (pc + 8u) & u.code_mask;
     bool ending = false;
     UpperOut out;
-    static std::uint64_t total = 0, calls = 0;
+    std::uint64_t &total = g_interp_total[n].v;
+    static std::uint64_t calls = 0;
     static const bool count = std::getenv("PS2_VU_COUNT") != nullptr;
     static const bool record_jumps = !ps2::os::env("PS2_VU_RECORD").empty() || static_cast<bool>(g_options.on_vu_program);
     if (count && ++calls % 20000 == 0) std::fprintf(stderr, "[vu1] %llu calls, %llu instructions\n", (unsigned long long)calls, (unsigned long long)total);
     BranchView view;
+    std::uint32_t hand = ~0u, hand_step = 0;  // handoff: the pending JR/JALR target and the step it is reached at (after the delay slot)
     for (std::uint32_t steps = 0; steps < 1'000'000; ++steps, ++total) {
-        if (!(steps & 0xFFu) && halted()) return;  // the window was closed: a program that does not end must not hold the close up for seconds
+        if (!(steps & 0xFFu) && halted()) return -1;  // the window was closed: a program that does not end must not hold the close up for seconds
+        if (hand != ~0u && steps == hand_step) {
+            const std::uint32_t t = hand;
+            hand = ~0u;
+            if (!ending && pc == t && lookup(t)) {
+                pipe.flush_q(r);
+                r.tpc = pc;
+                ++g_handoffs;
+                return static_cast<std::int64_t>(t);
+            }
+        }
         std::uint32_t lo, hi;
         std::memcpy(&lo, u.code + pc, 4);
         std::memcpy(&hi, u.code + pc + 4, 4);
@@ -1414,6 +1514,10 @@ void run_fast(int n, std::uint32_t address) {
             lower(u, lo, current, target, branch);
             if (branch) npc = target;
             if (branch && record_jumps && n == 1 && ((lo >> 25) == 0x24u || (lo >> 25) == 0x25u)) lookup(target);
+            if (branch && handoff && n == 1 && ((lo >> 25) == 0x24u || (lo >> 25) == 0x25u)) {
+                hand = target;
+                hand_step = steps + 2u;  // this step is the jump, the next its delay slot; the one after starts at the target
+            }
         }
         u.branch_vi = nullptr;
         view.commit(was, lo, hi);
@@ -1442,7 +1546,7 @@ void run_fast(int n, std::uint32_t address) {
         if (ending) {
             pipe.flush_q(r);
             r.tpc = pc;
-            return;
+            return -1;
         }
         if (hi & 0x40000000u) ending = true;
     }
@@ -1460,9 +1564,62 @@ void run_fast(int n, std::uint32_t address) {
         }
         std::fprintf(stderr, "\n");
     }
+    return -1;
 }
 
-void run(int n, std::uint32_t address) {
+// vuprof: per-program VU1 execution table.
+// Placed immediately before run() (ADAPTED: the design note says "near the
+// top"; the probe sits here with its only consumers instead).
+// Declare `extern std::atomic<std::uint64_t> g_vu_gif_ns;` in gif.hpp (namespace ps2::gif).
+namespace vuprof {
+// One slot per VU1 start address (a byte address on 8-byte instruction pairs: 16 KB of micro memory is 2048 slots).
+// Keyed by pc like the PS2_VU_COUNT labels (1FA8 etc.), so the output lines up with r96.
+struct Slot { std::uint64_t calls, interp, ns, gif_ns, instr; };
+Slot g_slot[2048];
+
+bool on() {
+    static const bool v = std::getenv("PS2_DEKO_PRESENTLOG") != nullptr;  // function-local: runs after main() sets the bridged keys
+    return v;
+}
+
+void note(std::uint32_t pc, std::uint64_t ns, std::uint64_t gif_ns, bool interpreted, std::uint64_t instr) {
+    Slot &s = g_slot[(pc >> 3) & 2047u];
+    ++s.calls; s.ns += ns; s.gif_ns += gif_ns; s.instr += instr;
+    if (interpreted) ++s.interp;
+}
+
+// Called from the VU thread at the [vuphase] window boundary.
+void report(unsigned presents) {
+    std::vector<unsigned> idx;
+    std::uint64_t calls_c = 0, calls_i = 0, exec_c = 0, exec_i = 0, gif = 0, instr = 0;
+    for (unsigned i = 0; i < 2048; ++i) {
+        const Slot &s = g_slot[i];
+        if (!s.calls) continue;
+        idx.push_back(i);
+        const std::uint64_t exec = s.ns - s.gif_ns;
+        calls_i += s.interp; calls_c += s.calls - s.interp;
+        // a slot's time is split by its calls: exact when the pc is purely compiled or purely interpreted
+        exec_i += exec * s.interp / s.calls; exec_c += exec - exec * s.interp / s.calls;
+        gif += s.gif_ns; instr += s.instr;
+    }
+    const double p = presents, ms = 1e-6;
+    std::fprintf(stderr, "[vuprog] per present: compiled %.0f calls %.1f ms | interpreted %.0f calls %.1f ms (%.1f ns/instr) | xgkick->gif %.1f ms | top by exec:",
+                 calls_c / p, exec_c * ms / p, calls_i / p, exec_i * ms / p, instr ? static_cast<double>(exec_i) / instr : 0.0, gif * ms / p);
+    const std::size_t top = std::min<std::size_t>(8, idx.size());
+    std::partial_sort(idx.begin(), idx.begin() + top, idx.end(), [](unsigned a, unsigned b) {
+        return g_slot[a].ns - g_slot[a].gif_ns > g_slot[b].ns - g_slot[b].gif_ns; });
+    for (std::size_t k = 0; k < top; ++k) {
+        const Slot &s = g_slot[idx[k]];
+        std::fprintf(stderr, " %04X:%c %.0f/p %.2fus/call", idx[k] << 3, s.interp == 0 ? 'c' : s.interp == s.calls ? 'i' : 'm',
+                     s.calls / p, (s.ns - s.gif_ns) / 1e3 / s.calls);
+    }
+    std::fprintf(stderr, "\n");
+    std::memset(g_slot, 0, sizeof g_slot);
+}
+}  // namespace vuprof
+
+// Rename the existing run() to run_unprofiled() (the vuprof wrapper below profiles VU1 only).
+void run_unprofiled(int n, std::uint32_t address) {
     if (n == 0) {
         static const bool report = [] {
             if (std::getenv("PS2_VU0_STATS") || std::getenv("PS2_VU0_VERIFY")) std::atexit([] {
@@ -1483,6 +1640,39 @@ void run(int n, std::uint32_t address) {
     static const bool exact = std::getenv("PS2_VU_EXACT") != nullptr;
     if (n == 1 && !exact) { interpret(n, address); return; }
     run_reference(n, address);
+}
+
+// vuprof: profiling wrapper. run() above is
+// renamed run_unprofiled(); this wrapper times each VU1 call, classifies
+// compiled vs interpreted via g_interpreted_calls before/after, splits
+// exec vs XGKICK->gif via g_vu_gif_ns, and takes the instruction delta
+// from vu1_instruction_total() (r102 hoist — real, advances on every
+// interpreted step whether or not PS2_VU_COUNT is set).
+void run(int n, std::uint32_t address) {
+    if (n != 1 || !vuprof::on()) { run_unprofiled(n, address); return; }
+    const std::uint64_t i0 = g_interpreted_calls.load(std::memory_order_relaxed);
+    const std::uint64_t k0 = vu1_instruction_total();  // the counter behind "[vu1] N calls, M instructions"
+    const std::uint64_t g0 = gif::g_vu_gif_ns.load(std::memory_order_relaxed);
+    const auto t0 = std::chrono::steady_clock::now();
+    run_unprofiled(n, address);
+    const auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count();
+    vuprof::note(address, static_cast<std::uint64_t>(ns), gif::g_vu_gif_ns.load(std::memory_order_relaxed) - g0,
+                 g_interpreted_calls.load(std::memory_order_relaxed) != i0, vu1_instruction_total() - k0);
+}
+
+// Called from the VU thread at the [vuphase] window boundary (system.cpp).
+extern "C" {
+int ps2_vu_local_mode = 1;  // generated VU1 code: 1 = a jump into the same function goes there directly (PS2_VU_LOCAL=0 off, ab alternates 300-present blocks)
+}
+void prof_report(unsigned presents) {
+    vuprof::report(presents);
+    static const std::string mode = ps2::os::env("PS2_VU_LOCAL");
+    static unsigned blocks = 0;
+    if (mode == "0") ps2_vu_local_mode = 0;
+    else if (mode == "ab") ps2_vu_local_mode = static_cast<int>(++blocks & 1u);
+    if (mode == "ab") std::fprintf(stderr, "[vu-local] next block local %d\n", ps2_vu_local_mode);
+    static const std::string ab0 = ps2::os::env("PS2_VU0_AB"); static unsigned blocks0 = 0;
+    if (ab0 == "ab") { std::fprintf(stderr, "[vu0-ab] block was compiled %d, calls compiled %llu interpreted %llu\n", g_vu0_force_interp ? 0 : 1, static_cast<unsigned long long>(g_vu0_compiled), static_cast<unsigned long long>(g_vu0_interpreted)); g_vu0_force_interp = static_cast<int>(++blocks0 & 1u); }
 }
 
 void run_reference(int n, std::uint32_t address) {

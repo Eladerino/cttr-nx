@@ -275,6 +275,23 @@ static int spin_us() {
     return us;
 }
 
+// r102: one ring's QStats counters, divided by the ACTUAL interval since
+// that ring's last print (not a fixed 2 s — sparse prints inflated the
+// per-second rates in r101). Counters are exchanged, so each increment is
+// printed exactly once across the wait_for_work and [vuphase]-dump sites.
+// The first call only seeds last_print (the counters then cover a mixed era).
+static void print_qstats(int which, std::uint64_t now) {
+    QStats &q = g_qs[which];
+    if (now - q.last_print <= 2000000) return;
+    if (!q.last_print) { q.last_print = now; return; }
+    const double dt_s = static_cast<double>(now - q.last_print) / 1e6;
+    std::fprintf(stderr, "[queue %s] per second: posts %.0f (published %.0f times), MB %.1f, consumer sleeps %.0f (%.0f ms asleep), wakes sent %.0f, producer stalls %.0f (%.0f ms)\n", which == 0 ? "render" : "vu",
+        q.posts.exchange(0) / dt_s, q.publishes.exchange(0) / dt_s, q.bytes.exchange(0) / dt_s / 1048576.0, q.sleeps.exchange(0) / dt_s, q.sleep_us.exchange(0) / (dt_s * 1000.0), q.notifies.exchange(0) / dt_s, q.full_waits.exchange(0) / dt_s, q.full_us.exchange(0) / (dt_s * 1000.0));
+    q.last_print = now;
+}
+
+void dump_vu_stats() { print_qstats(1, now_us()); }
+
 void Ring::wait_for_work(int timeout_ms) {
 #if (defined(__linux__) || defined(_WIN32)) && !defined(__EMSCRIPTEN__)
     if (const int us = spin_us(); us > 0) {
@@ -310,17 +327,26 @@ void Ring::wait_for_work(int timeout_ms) {
         const std::uint64_t t1 = now_us();
         q.sleeps.fetch_add(1);
         q.sleep_us.fetch_add(t1 - t0);
-        if (t1 - q.last_print > 2000000) {
-            if (q.last_print) std::fprintf(stderr, "[queue %s] per second: posts %llu (published %llu times), MB %.1f, consumer sleeps %llu (%.0f ms asleep), wakes sent %llu, producer stalls %llu (%.0f ms)\n", this == &g_render ? "render" : "vu",
-                (unsigned long long)(q.posts.exchange(0) / 2), (unsigned long long)(q.publishes.exchange(0) / 2), q.bytes.exchange(0) / 2.0 / 1048576.0, (unsigned long long)(q.sleeps.exchange(0) / 2), q.sleep_us.exchange(0) / 2000.0, (unsigned long long)(q.notifies.exchange(0) / 2), (unsigned long long)(q.full_waits.exchange(0) / 2), q.full_us.exchange(0) / 2000.0);
-            q.last_print = t1;
-        }
+        print_qstats(this == &g_render ? 0 : 1, t1);
     } else {
         futex_wait(posted_, seen, timeout_ms);
     }
 #else
+    // Switch mirror of the linux/win32 qs_on() block above: the bare
+    // sleep_for printed nothing and accounted nothing, so r100 saw 0
+    // QStats lines. Same format string and /2 arithmetic, verbatim.
     (void)seen;
-    std::this_thread::sleep_for(std::chrono::milliseconds(std::min(timeout_ms, 1)));
+    if (qs_on()) {
+        QStats &q = g_qs[this == &g_render ? 0 : 1];
+        const std::uint64_t t0 = now_us();
+        std::this_thread::sleep_for(std::chrono::milliseconds(std::min(timeout_ms, 1)));
+        const std::uint64_t t1 = now_us();
+        q.sleeps.fetch_add(1);
+        q.sleep_us.fetch_add(t1 - t0);
+        print_qstats(this == &g_render ? 0 : 1, t1);
+    } else {
+        std::this_thread::sleep_for(std::chrono::milliseconds(std::min(timeout_ms, 1)));
+    }
 #endif
     consumer_waiting_.store(0, std::memory_order_relaxed);   // awake (woken, timed out or never asleep): no wake needed until the next sleep
 }

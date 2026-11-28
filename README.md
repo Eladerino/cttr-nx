@@ -79,6 +79,10 @@ Replace `cttr-nx.nro` with the new one, and copy over any shader files the relea
 
 - `PS2_SCALE=1` - internal resolution scale. Higher is slower. Leave it at 1.
 - `PS2_NO_LOG_COPY=1` - keeps the engine from trying to copy its log through a pipe, which the Switch build does not use.
+- `PS2_DEKO_PRESENT=1` - pictures go out through deko3d's own swapchain.
+- `PS2_GPU_HW=1`, `PS2_GPU_HW_SWITCH_MIN=0`, `PS2_GPU_HW_Z32=1`, `PS2_GPU_HW_DEC=0` - the card path: the game's draws run on the Switch GPU.
+
+Building it yourself: see [`docs/switch-build.md`](docs/switch-build.md).
 
 Current builds draw with the deko3d GPU renderer. Setting `PS2_GS=off` in `config.txt` falls back to the engine's software renderer, which is much slower; it is there as a diagnostic, not a way to play.
 

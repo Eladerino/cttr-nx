@@ -14,6 +14,8 @@
 #endif
 #ifdef PS2_DEKO
 #include <deko3d.h>
+#include "hwdraw_deko.hpp"
+#include <functional>
 #endif
 
 #include <algorithm>
@@ -141,6 +143,11 @@ DkBuf *g_vram = nullptr, *g_tables = nullptr, *g_params = nullptr, *g_data = nul
 DkShader g_pipelines[kPipelines];
 DkShader g_raster_mip_shader;
 bool g_raster_mip_ok = false;
+DkShader g_raster_lite_shader;  // D4 raster specialization (raster_lite.dksh, optional): fixed PSMCT32 frame, rare flags compiled out
+bool g_raster_lite_ok = false;
+DkShader g_raster_tc_shader;  // D4: raster_lite plus the per-pixel frame/depth register cache (raster_tc.dksh, optional)
+bool g_raster_tc_ok = false;
+std::uint64_t g_presentlog_frames_fwd();  // the present counter (for PS2_RASTER_LITE=2's in-boot A/B blocks)
 DkShader g_echo_shader, g_echo1_shader;  // round 10: params-echo instrument programs (not pipeline entries; see deko_bind_probes)
 bool g_echo_ok = false, g_echo1_ok = false;
 DkShader g_echov_shader, g_echoas_shader, g_echoav_shader, g_echop_shader;  // round 11: one-variable ladder arms (not pipeline entries; see deko_bind_probes)
@@ -197,12 +204,29 @@ struct Command {
     std::uint32_t x, y;
     std::uint32_t param;
     bool mip = false;  // kRaster only: the batch carries a mipmap table, so it needs the draw program built with HAS_MIP (g_raster_mip)
+    bool lite = false;  // kRaster only: every setup is a PSMCT32 frame without DATE/DATM/ATE/PABE/FBA/AEM (raster_lite can draw it)
+    bool tc = false;    // kRaster only: lite, and the depth buffer is one 32-bit word per pixel (or untested): raster_tc can draw it
 };
 
 // The program a draw command runs. A batch with a mipmap table runs the HAS_MIP program, and waits here, once, until it is built.
 #ifdef PS2_DEKO
 DkShader *pipeline_of(const Command &c) {
     if (c.mip && c.pipeline == kRaster && g_raster_mip_ok) return &g_raster_mip_shader;
+    if (c.lite && c.pipeline == kRaster && (g_raster_lite_ok || g_raster_tc_ok)) {
+        // PS2_RASTER_LITE: unset or 1 = the best variant that fits (tc, then lite); 0 = plain only; 2 = blocks of 300 pictures
+        // alternate plain / lite; 3 = blocks cycle plain / lite / tc (the in-boot A/B at one GPU clock).
+        static const int mode = [] { const std::string v = os::env("PS2_RASTER_LITE"); return v.empty() ? 1 : std::atoi(v.c_str()); }();  // config table, no bridge
+        const std::uint64_t blk = g_presentlog_frames_fwd() / 300;
+        if (mode == 1) {
+            if (c.tc && g_raster_tc_ok) return &g_raster_tc_shader;
+            if (g_raster_lite_ok) return &g_raster_lite_shader;
+        } else if (mode == 2) {
+            if ((blk & 1) && g_raster_lite_ok) return &g_raster_lite_shader;
+        } else if (mode == 3) {
+            if (blk % 3 == 1 && g_raster_lite_ok) return &g_raster_lite_shader;
+            if (blk % 3 == 2 && c.tc && g_raster_tc_ok) return &g_raster_tc_shader;
+        }
+    }
     return &g_pipelines[c.pipeline];
 }
 
@@ -924,6 +948,18 @@ std::unordered_multimap<std::uint64_t, CacheEntry *> g_cache_index;
 std::unordered_map<std::uint64_t, std::uint32_t> g_cache_seen;
 std::uint32_t g_cache_head = 0;
 std::uint64_t g_serial = 1;
+std::uint64_t g_tsum_tiles = 0, g_tsum_entries = 0, g_tsum_batches = 0;  // raster binning totals since the last [gpu-ts] line
+std::unordered_map<std::uint64_t, std::uint64_t> g_feat_prims, g_feat_batches;  // [gpu-feat]: per (fpsm, mip, flag union) shapes and batches
+std::uint64_t g_feat_setups = 0;
+std::unordered_map<std::uint32_t, std::uint64_t> g_feat_tpsm;  // [gpu-feat]: textured setups per (tpsm, cpsm)
+#ifdef PS2_DEKO
+// Cache hazard guard (D4, found by the async-present crash): wt::write on this backend is a plain CPU memcpy into g_cache, not a
+// queue-ordered write, so evicting an entry that an already-submitted list still reads lets the CPU overwrite data the GPU is
+// about to use. Every serial below g_gpu_done_serial is known finished (set after each full drain); evicting an entry used at or
+// after it waits for the queue first. Rare (the cache has to wrap within the in-flight window); it also covers the vblank submits.
+std::uint64_t g_gpu_done_serial = 0;
+std::uint64_t g_cache_guard_waits = 0;
+#endif
 std::uint64_t g_cache_uids = 0, g_cache_uid = 0;  // entries made so far; the uid of the entry the last cache_find / cache_insert gave
 
 std::uint64_t content_key(const std::uint8_t *p, std::size_t n) {
@@ -963,6 +999,15 @@ bool cache_insert(std::uint64_t key, const std::uint8_t *bytes, std::size_t n, s
     const auto evict_front = [] {
         CacheEntry &front = g_cache_ring.front();
         if (front.used == g_serial) return false;
+#ifdef PS2_DEKO
+        if (front.used >= g_gpu_done_serial) {  // a submitted list may still read it
+            dkQueueWaitIdle(g_queue);
+            g_gpu_done_serial = g_serial;
+            if (++g_cache_guard_waits <= 5 || g_cache_guard_waits % 100 == 0)
+                std::fprintf(stderr, "[gpu-deko] [cacheguard] wait %llu before evicting a cache entry of serial %llu (now %llu)\n",
+                             static_cast<unsigned long long>(g_cache_guard_waits), static_cast<unsigned long long>(front.used), static_cast<unsigned long long>(g_serial));
+        }
+#endif
         const auto [first, last] = g_cache_index.equal_range(front.key);
         for (auto it = first; it != last; ++it)
             if (it->second == &front) {
@@ -1388,6 +1433,7 @@ struct Decode {
     std::uint32_t setup, offset, words;
 };
 std::vector<Decode> g_decodes;   // the decodes this batch dispatches
+bool g_plan_card = false;  // deko card path: plan_decodes runs for a batch the card draws (flush_batch)
 std::vector<Decode> g_assigned;  // every decoded texture a setup of this batch reads, dispatched or kept, for setups that share it
 std::vector<double> g_setup_taps;  // per setup of the batch: pixels in the boxes of its shapes (plan_decodes, filled when first asked)
 
@@ -1397,7 +1443,11 @@ void plan_decodes(std::uint32_t prims) {
     g_assigned.clear();
     g_setup_taps.clear();
     if (!g_decode) return;
+#ifdef PS2_DEKO
+    const bool big = prims > kDecodePrims, cache = g_dec_on && (!hw::enabled() || g_live);  // the deko card path stamps its writes (flush_batch)
+#else
     const bool big = prims > kDecodePrims, cache = g_dec_on && !hw::enabled();
+#endif
     if (!big && !(cache && g_dec_small)) return;  // a small batch decodes nothing, but may read what is kept
     ++g_dec_batch;
     const std::uint32_t setups = static_cast<std::uint32_t>(b.setups.size() / kSetupWords);
@@ -1406,6 +1456,13 @@ void plan_decodes(std::uint32_t prims) {
         std::uint32_t *w = b.setups.data() + i * kSetupWords;
         if (!(w[0] & 2u)) continue;
         const std::uint32_t tw = w[15] & 0xFFu, th = w[15] >> 8;
+#ifdef PS2_DEKO
+        if (g_plan_card) {  // a card batch: no decode of a texture the card holds newer data of (flush_batch)
+            w[24] = 0xFFFFFFFFu;
+            const Range tr = pages(w[12], w[13], w[14], 0, 0, (1 << tw) - 1, (1 << th) - 1);
+            if (hw::live_dirty(tr.lo, tr.hi)) continue;
+        }
+#endif
         const std::uint32_t mu = (w[7] >> 24) & 3u, mv = (w[7] >> 26) & 3u;
         const auto inside = [](std::uint32_t mode, std::uint32_t region, std::uint32_t size) { return mode < 2 || ((region & 0x3FFu) < (1u << size) && (region >> 16) < (1u << size)); };
         // every set-up checks its own clamp or repeat region against the texture, also one that would share a decode (it reads past it otherwise)
@@ -1576,6 +1633,23 @@ void note_raster(std::uint32_t prims, std::uint32_t tiles, std::uint32_t entries
         }
         g_bench_info.push_back(info);
     }
+    // r100 kind-mix passenger: accumulate the shape-kind mix per raster
+    // batch (triangles, sprites, lines, points) and print one summary per
+    // 1000 batches, gated on PS2_DEKO_PRESENTLOG. Host-only; the shipped
+    // path prints nothing.
+    {
+        static const bool kinds_on = std::getenv("PS2_DEKO_PRESENTLOG") != nullptr;
+        static std::uint32_t kinds[4] = {}, kinds_n = 0;
+        if (kinds_on) {
+            const Batch &b = g_batch;
+            for (std::uint32_t i = 0; i < prims; ++i) ++kinds[b.prims[i * kPrimWords + 1] & 3u];
+            if (++kinds_n >= 1000) {
+                std::fprintf(stderr, "[gpu-deko] [shapekinds] %u rasters: tri %u spr %u line %u pt %u\n", kinds_n, kinds[0], kinds[1], kinds[2], kinds[3]);
+                kinds_n = 0;
+                kinds[0] = kinds[1] = kinds[2] = kinds[3] = 0;
+            }
+        }
+    }
     if (!g_profile_out) return;
     const Batch &b = g_batch;
     const std::uint32_t *first = b.setups.data();
@@ -1674,6 +1748,7 @@ void place_tiles(tiles::Job *job) {
     const std::uint32_t tile_offset = static_cast<std::uint32_t>(g_arena.size());
     std::memcpy(g_arena.grow(lists.words), job->lists.data(), static_cast<std::size_t>(lists.words) * 4);
     if (tiles::logging()) tiles::note_lists(job->lists.data(), lists);
+    g_tsum_tiles += lists.tiles; g_tsum_entries += lists.total; ++g_tsum_batches;  // [gpu-ts] binning totals
     std::array<std::uint32_t, kParamStride / 4> &record = g_param_records[job->param];
     record[0] = tile_offset;
     record[3] = lists.tiles;
@@ -1711,7 +1786,38 @@ void flush_batch() {
                                b.minx, b.miny, b.maxx, b.maxy, reinterpret_cast<const std::uint64_t *>(g_batch_reads.data()), static_cast<std::uint32_t>(g_batch_reads.size()), frame_count()};
         hw::pal_write(b.fbp, b.fbw, b.fpsm, b.minx, b.miny, b.maxx, b.maxy);  // the palette record sees what this batch overwrites
         if (b.zwrite) hw::pal_write(b.zbp, b.fbw, b.zpsm, b.minx, b.miny, b.maxx, b.maxy);
+#ifdef PS2_DEKO
+        // A card batch reads the painter's decoded textures (one read a tap instead of the swizzle walk): the decodes are planned and
+        // dispatched here, before the card's work of the batch (live_position again after them). A texture the card holds newer data of
+        // is not decoded (its write-back comes later): the card reads that one from memory as before. PS2_GPU_HW_DEC=0: none.
+        // PS2_GPU_HW_DEC: unset or 1 on; 0 off; "ab": blocks of 300 pictures alternate off (even) / on (odd)
+        static const int card_dec_mode = [] { const std::string v = os::env("PS2_GPU_HW_DEC"); return v == "ab" ? 2 : v == "0" ? 0 : 1; }();
+        const bool card_dec = card_dec_mode == 1 || (card_dec_mode == 2 && ((g_presentlog_frames_fwd() / 300) & 1));
+        if (b.route == 1 && !(card_dec && g_decode))
+            for (std::size_t si = 0; si + kSetupWords <= b.setups.size(); si += kSetupWords) b.setups[si + 24] = 0xFFFFFFFFu;
+        if (b.route == 1 && card_dec && g_decode) {
+            g_plan_card = true;
+            plan_decodes(prims);
+            g_plan_card = false;
+            if (!g_decodes.empty()) {
+                const std::uint32_t so = arena_append(b.setups.data(), b.setups.size() * 4);
+                for (const Decode &d : g_decodes) dispatch_linear(kDecode, d.words, push_params({so + d.setup * kSetupWords, d.offset, d.words}));
+                g_decodes.clear();
+            }
+            hw::live_position(static_cast<std::uint32_t>(g_commands.size()));
+        }
+#endif
         if (b.route == 1 && hw::live_batch(lb)) {
+#ifdef PS2_DEKO
+            // the deko build keeps the painter's decode cache with the card path on: the card's batch is a writer of its pages like the painter's
+            // (its picture reaches memory by a write-back that runs before anyone who reads those pages)
+            mark_rendered(pages(b.fbp, b.fbw, b.fpsm, b.minx, b.miny, b.maxx, b.maxy));
+            if (b.zwrite) mark_rendered(pages(b.zbp, b.fbw, b.zpsm, b.minx, b.miny, b.maxx, b.maxy));
+            if (g_dec_on) {
+                stamp_pages(pages(b.fbp, b.fbw, b.fpsm, b.minx, b.miny, b.maxx, b.maxy), true);
+                if (b.zwrite) stamp_pages(pages(b.zbp, b.fbw, b.zpsm, b.minx, b.miny, b.maxx, b.maxy), true);
+            }
+#endif
             reset_batch();
             return;
         }
@@ -1743,6 +1849,7 @@ void flush_batch() {
         tile_offset = static_cast<std::uint32_t>(g_arena.size());
         lists = tiles::build_now(b.prims.data(), prims, [](void *, std::size_t words) { return g_arena.grow(words); }, nullptr);
         if (tiles::logging()) tiles::note_lists(g_arena.data() + tile_offset, lists);
+        g_tsum_tiles += lists.tiles; g_tsum_entries += lists.total; ++g_tsum_batches;  // [gpu-ts] binning totals
     }
     const std::uint32_t list_offset = tile_offset + lists.tiles * 2 + 2;
     std::uint32_t snapshot_lo, snapshot_hi;
@@ -1760,7 +1867,27 @@ void flush_batch() {
         g_why = kWhyFlush;
     }
     if (g_bench.capturing && hw::enabled()) hw::capture_batch(static_cast<std::uint32_t>(g_bench.subs.size()), static_cast<std::uint32_t>(g_commands.size()), b.prims.data(), prims, b.setups.data(), static_cast<std::uint32_t>(b.setups.size() / kSetupWords));
-    g_commands.push_back({kRaster, std::min(lists.tiles, 1024u), (lists.tiles + 1023) / 1024, param, mip_offset != 0xFFFFFFFFu});
+    {
+        // [gpu-feat] (PS2_DEKO_TSSUM): the union of the setup flags (F_* bits, word 0) a raster batch carries, with its frame
+        // format and mip, weighted by shapes: which shader specializations would cover how much of the raster work.
+        static const bool feat = [] { const std::string v = os::env("PS2_DEKO_TSSUM"); return !v.empty() && v != "0"; }();
+        if (feat) {
+            std::uint32_t uni = 0;
+            const std::size_t ns = b.setups.size() / kSetupWords;
+            for (std::size_t si = 0; si < ns; ++si) {
+                uni |= b.setups[si * kSetupWords];
+                if (b.setups[si * kSetupWords] & 2u) ++g_feat_tpsm[(b.setups[si * kSetupWords + 14] & 0x3Fu) | (b.setups[si * kSetupWords + 16] & 0x3Fu) << 8];  // textured setup: tpsm | cpsm << 8
+            }
+            const std::uint64_t key = (static_cast<std::uint64_t>(b.fpsm) << 40) | (static_cast<std::uint64_t>(mip_offset != 0xFFFFFFFFu) << 32) | uni;
+            g_feat_prims[key] += prims;
+            ++g_feat_batches[key];
+            g_feat_setups += ns;
+        }
+    }
+    bool lite = b.fpsm == 0u && mip_offset == 0xFFFFFFFFu;
+    for (std::size_t si = 0; lite && si < b.setups.size() / kSetupWords; ++si) lite = (b.setups[si * kSetupWords] & 0x95C0u) == 0u;
+    const bool tc = lite && (!b.zte || b.zpsm == 0x30u || b.zpsm == 0x31u);
+    g_commands.push_back({kRaster, std::min(lists.tiles, 1024u), (lists.tiles + 1023) / 1024, param, mip_offset != 0xFFFFFFFFu, lite, tc});
     g_shape_params.push_back(param);
     // D4 S7 T-0: the per-setup suffix of this batch's census line, built here where the records are final (plan_decodes has run, so
     // the dec words are assigned; the mipmap words are the draw's) and stashed or printed with the line below. Empty with the census
@@ -2152,7 +2279,7 @@ constexpr std::uint32_t kSlotBytes = 512 * 1024;
 constexpr std::uint32_t kChunkBytes = 32 * 1024;
 constexpr std::uint32_t kChunkMaxCmds = 256;
 constexpr std::uint32_t kChunksPerSlot = kSlotBytes / kChunkBytes;
-constexpr std::uint32_t kCodeBytes = 256 * 1024;
+constexpr std::uint32_t kCodeBytes = 512 * 1024;  // D4: room for raster_lite and later specializations (256 KiB overflowed into the probe shaders)
 
 DkMemBlock g_cmd_mem = nullptr;
 DkMemBlock g_fence_mem = nullptr;
@@ -2179,7 +2306,7 @@ std::uint32_t g_ubo_records = 0;  // record-index slots the dispatch UBO block h
 // query row. Only allocated when PS2_DEKO_TIMESTAMPS is on; with
 // the key off nothing records anything and the submit stream is
 // unchanged.
-constexpr std::uint32_t kTsMax = 256;                   // dispatches stamped per submit (cap; overflow is logged, never wrapped) -- raised 64 -> 256 by the D4 tail settler (D4-TAILSETTLE-BUILD.md): a park submit carries 154-157 dispatches, so the 64 cap stamped only its first 4 rasters
+constexpr std::uint32_t kTsMax = 1024;                   // dispatches stamped per submit (cap; overflow is logged, never wrapped) -- raised 64 -> 256 by the D4 tail settler (D4-TAILSETTLE-BUILD.md): a park submit carries 154-157 dispatches, so the 64 cap stamped only its first 4 rasters
 constexpr std::uint32_t kTsSlotBytes = kTsMax * 2 * 16;  // counter pairs per slot: one 16 B report structure per counter (round 44 fix -- see deko_ts_readback)
 DkMemBlock g_query_mem = nullptr;
 DkGpuAddr g_query_addr = 0;
@@ -2205,9 +2332,61 @@ DkMemBlock make_mem(std::uint64_t size, std::uint32_t flags) {
     return dkMemBlockCreate(&maker);
 }
 
+// Cross-submit in-flight window (D4, the async-present fault): round 42 found the channel refuses a kickoff ("gpu channel
+// kickoff failed, but no error was reported") once ~2,860 GPFIFO entries / ~953 dispatches are queued undrained, and bounded it
+// inside one submit (chunks, window of 2). The per-present drain bounded it across submits. Without that drain (PS2_ASYNC_PRESENT,
+// PS2_DEKO_PRESENT) work piles up across the vblank submits and frames, so this window bounds the dispatches queued and not
+// known finished across submits as well: before a submit is encoded, the oldest submits are waited until it fits.
+struct Inflight {
+    std::uint32_t slot, cmds;
+};
+std::deque<Inflight> g_inflight;
+std::uint32_t g_inflight_cmds = 0;
+constexpr std::uint32_t kInflightMax = 512;
+std::uint64_t g_window_waits = 0;
+bool window_on() {
+    static const bool on = std::getenv("PS2_ASYNC_PRESENT") != nullptr || std::getenv("PS2_DEKO_PRESENT") != nullptr;
+    return on;
+}
+void inflight_drop_slot(std::uint32_t slot) {  // the slot is about to be reused: its list is waited by the taker
+    for (auto it = g_inflight.begin(); it != g_inflight.end();)
+        if (it->slot == slot) {
+            g_inflight_cmds -= it->cmds;
+            it = g_inflight.erase(it);
+        } else {
+            ++it;
+        }
+}
+void inflight_clear() {
+    g_inflight.clear();
+    g_inflight_cmds = 0;
+}
+void inflight_note(std::uint32_t slot, std::uint32_t cmds) {
+    if (!window_on()) return;
+    g_inflight.push_back({slot, cmds});
+    g_inflight_cmds += cmds;
+}
+void inflight_reserve(std::uint32_t cmds) {
+    if (!window_on()) return;
+    while (!g_inflight.empty() && dkFenceWait(&g_fences[g_inflight.front().slot], 0) == DkResult_Success) {
+        g_inflight_cmds -= g_inflight.front().cmds;
+        g_inflight.pop_front();
+    }
+    const std::uint32_t want = std::min(cmds, 2 * kChunkMaxCmds);  // a big submit keeps up to two chunks of its own in flight
+    while (!g_inflight.empty() && g_inflight_cmds + want > kInflightMax) {
+        dkFenceWait(&g_fences[g_inflight.front().slot], -1);
+        g_inflight_cmds -= g_inflight.front().cmds;
+        g_inflight.pop_front();
+        if (++g_window_waits <= 5 || g_window_waits % 1000 == 0)
+            std::fprintf(stderr, "[gpu-deko] [window] wait %llu: %u dispatches still queued before a submit of %u\n",
+                         static_cast<unsigned long long>(g_window_waits), g_inflight_cmds, cmds);
+    }
+}
+
 std::uint32_t take_slot() {
     const std::uint32_t slot = g_next_slot;
     g_next_slot = (g_next_slot + 1) % kSlots;
+    inflight_drop_slot(slot);
     return slot;
 }
 
@@ -2310,6 +2489,8 @@ void deko_wait_idle() {
         std::fprintf(stderr, "[gpu-deko] [flushlog] wait_idle post: after submit %llu, slot %u, queue errstate %d\n",
                      static_cast<unsigned long long>(g_submits), slot, dkQueueIsInErrorState(g_queue) ? 1 : 0);
     dkFenceWait(&deko::g_fences[slot], -1);
+    g_gpu_done_serial = g_serial;  // everything submitted so far has finished (cache hazard guard)
+    deko::inflight_clear();
 }
 
 // D4 timestamp readback (D4-PERF-PLAN.md section 6.2): the slot's
@@ -2322,6 +2503,7 @@ void deko_wait_idle() {
 // (DEKO-STRAND-ECOSYSTEM.md section 4). A list that errored
 // mid-submit leaves stale counter pairs behind; a non-monotonic
 // read is discarded loudly instead of poisoning the record.
+extern std::uint64_t g_presentlog_frames;  // defined with the present-path instrument below
 void deko_ts_readback(std::uint32_t slot) {
     const deko::TsSlot &ts = deko::g_ts_slots[slot];
     const std::uint64_t *t = deko::g_query_cpu + slot * (deko::kTsSlotBytes / 8);
@@ -2352,16 +2534,71 @@ void deko_ts_readback(std::uint32_t slot) {
     for (std::uint32_t i = 1; i < n; ++i) gap_ticks += stamp(2 * i) - stamp(2 * i - 1);
     const std::uint64_t span_ticks = stamp(2 * n - 1) - stamp(0);
     const double tick_ms = 1.6276 / 1e6;
+    // PS2_DEKO_TSSUM=1 (D4 GPU floor): no per-submit / per-dispatch lines; GPU time per pipeline summed and printed once per
+    // 300 presented pictures ([gpu-ts], ms per present), so a whole drive can carry the timestamps.
+    static const bool tssum = [] { const std::string v = os::env("PS2_DEKO_TSSUM"); return !v.empty() && v != "0"; }();
+    if (tssum) {
+        static double kind_ms[kPipelines + 9] = {}, busy_ms = 0, gap_ms = 0, span_ms = 0;
+        static std::uint64_t kind_n[kPipelines + 9] = {}, submits = 0, last_frames = 0;
+        for (std::uint32_t i = 0; i < n; ++i) {
+            kind_ms[ts.kinds[i]] += (stamp(2 * i + 1) - stamp(2 * i)) * tick_ms;
+            ++kind_n[ts.kinds[i]];
+        }
+        busy_ms += busy_ticks * tick_ms;
+        gap_ms += gap_ticks * tick_ms;
+        span_ms += span_ticks * tick_ms;
+        ++submits;
+        const std::uint64_t frames = g_presentlog_frames;
+        if (frames >= last_frames + 300) {
+            const double p = static_cast<double>(frames - last_frames);
+            std::fprintf(stderr, "[gpu-ts] %.0f presents, %llu submits, ms per present: busy %.2f gaps %.2f span %.2f |", p,
+                         static_cast<unsigned long long>(submits), busy_ms / p, gap_ms / p, span_ms / p);
+            static const char *const card_ops[8] = {"card-store", "card-storez", "card-display", "card-load", "card-loadz", "card-copy", "card-draw", "card-fed-draw"};
+            for (int k = 0; k <= kPipelines + 8; ++k)  // kPipelines: the card path's sections (hwdraw_deko); past it: its ops (PS2_GPU_HW_TSOP=1)
+                if (kind_n[k]) std::fprintf(stderr, " %s %.2f (%.1f/p)", k < kPipelines ? kEntryPoints[k] : k == kPipelines ? "card" : card_ops[k - kPipelines - 1], kind_ms[k] / p, kind_n[k] / p);
+            std::fprintf(stderr, " | bins %.1f/p tiles %.0f/p entries %.0f/p (%.1f per tile)\n", g_tsum_batches / p, g_tsum_tiles / p, g_tsum_entries / p,
+                         g_tsum_tiles ? static_cast<double>(g_tsum_entries) / g_tsum_tiles : 0.0);
+            g_tsum_tiles = g_tsum_entries = g_tsum_batches = 0;
+            {
+                std::vector<std::pair<std::uint64_t, std::uint64_t>> v(g_feat_prims.begin(), g_feat_prims.end());
+                std::sort(v.begin(), v.end(), [](const auto &a, const auto &c) { return a.second > c.second; });
+                std::uint64_t all = 0;
+                for (const auto &e : v) all += e.second;
+                std::fprintf(stderr, "[gpu-feat] %.0f presents: %zu combos, %llu shapes, %llu setups | top (fpsm:mip:flags shapes%% batches):", p, v.size(),
+                             static_cast<unsigned long long>(all), static_cast<unsigned long long>(g_feat_setups));
+                for (std::size_t i = 0; i < v.size() && i < 10; ++i)
+                    std::fprintf(stderr, " %llx:%llu:%04llx %.1f%% %llu", static_cast<unsigned long long>(v[i].first >> 40), static_cast<unsigned long long>((v[i].first >> 32) & 1u),
+                                 static_cast<unsigned long long>(v[i].first & 0xFFFFFFFFu), all ? 100.0 * v[i].second / all : 0.0,
+                                 static_cast<unsigned long long>(g_feat_batches[v[i].first]));
+                std::fprintf(stderr, " | textured setups by tpsm:cpsm:");
+                std::vector<std::pair<std::uint32_t, std::uint64_t>> tv(g_feat_tpsm.begin(), g_feat_tpsm.end());
+                std::sort(tv.begin(), tv.end(), [](const auto &a, const auto &c) { return a.second > c.second; });
+                for (std::size_t i = 0; i < tv.size() && i < 8; ++i) std::fprintf(stderr, " %02x:%02x %llu", tv[i].first & 0x3Fu, tv[i].first >> 8, static_cast<unsigned long long>(tv[i].second));
+                g_feat_tpsm.clear();
+                std::fprintf(stderr, "\n");
+                g_feat_prims.clear();
+                g_feat_batches.clear();
+                g_feat_setups = 0;
+            }
+            for (int k = 0; k <= kPipelines + 8; ++k) kind_ms[k] = 0, kind_n[k] = 0;
+            busy_ms = gap_ms = span_ms = 0;
+            submits = 0;
+            last_frames = frames;
+        }
+        g_measured_ns += static_cast<std::uint64_t>(busy_ticks * 1.6276 + 0.5);
+        ++g_measured;
+        return;
+    }
     std::fprintf(stderr, "[gpu-deko] ts submit %llu slot %u: %u dispatches%s, span %.3f ms, busy %.3f ms, gaps %.3f ms, cpu %.3f ms\n",
                  static_cast<unsigned long long>(ts.serial), slot, n, ts.overflow ? " (overflow)" : "",
                  span_ticks * tick_ms, busy_ticks * tick_ms, gap_ticks * tick_ms, ts.cpu_ms);
     for (std::uint32_t i = 0; i < n; ++i) {
         const double dur = (stamp(2 * i + 1) - stamp(2 * i)) * tick_ms;
         if (i)
-            std::fprintf(stderr, "[gpu-deko] ts   [%u] %s dur %.3f ms gap %.3f ms\n", i, kEntryPoints[ts.kinds[i]], dur,
+            std::fprintf(stderr, "[gpu-deko] ts   [%u] %s dur %.3f ms gap %.3f ms\n", i, ts.kinds[i] < kPipelines ? kEntryPoints[ts.kinds[i]] : "card", dur,
                          (stamp(2 * i) - stamp(2 * i - 1)) * tick_ms);
         else
-            std::fprintf(stderr, "[gpu-deko] ts   [%u] %s dur %.3f ms gap -\n", i, kEntryPoints[ts.kinds[i]], dur);
+            std::fprintf(stderr, "[gpu-deko] ts   [%u] %s dur %.3f ms gap -\n", i, ts.kinds[i] < kPipelines ? kEntryPoints[ts.kinds[i]] : "card", dur);
     }
     g_measured_ns += static_cast<std::uint64_t>(busy_ticks * 1.6276 + 0.5);
     ++g_measured;
@@ -2611,13 +2848,19 @@ void deko_submit_commands(unsigned skip, std::uint32_t slot) {
     // future death dies in.
     std::uint32_t chunk_index = 0;  // chunk of this submit being encoded
     std::uint32_t chunk_cmds = 0;   // dispatches encoded into the current chunk
+    std::uint32_t chunk_disp = 0, chunk_disp_hist[4] = {};  // painter dispatches only (the card path's draws add command words, not queue entries): the in-flight window counts these
     auto open_chunk = [&](std::uint32_t k) {
         // Sliding window of 2: chunk k-2 has completed
         // before chunk k is encoded. For k >=
         // kChunksPerSlot this also covers the sub-segment
         // guard below (chunk k-kChunksPerSlot <= k-2 was
         // waited when chunk k-kChunksPerSlot+2 opened).
-        if (k >= 2) dkFenceWait(&deko::g_chunk_fences[(k - 2) % 4], -1);
+        // Window: chunk k-2 must have finished when the two chunks before k carry more than one chunk's worth of painter dispatches (the
+        // round-42 limit is about queued dispatches); a chunk of mostly card draws only needs k-4 done, the ring of four chunk fences.
+        if (k >= 1) chunk_disp_hist[(k - 1) % 4] = chunk_disp;
+        chunk_disp = 0;
+        if (k >= 2 && chunk_disp_hist[(k - 1) % 4] + chunk_disp_hist[(k - 2) % 4] > deko::kChunkMaxCmds) dkFenceWait(&deko::g_chunk_fences[(k - 2) % 4], -1);
+        if (k >= 4) dkFenceWait(&deko::g_chunk_fences[(k - 4) % 4], -1);
         // Sub-segment guard: sub-segment k % kChunksPerSlot
         // was last written by chunk k-kChunksPerSlot; wait
         // its fence before the segment is rewritten.
@@ -2706,7 +2949,41 @@ void deko_submit_commands(unsigned skip, std::uint32_t slot) {
             open_chunk(++chunk_index);
         }
     };
+    // The card path (PS2_GPU_HW=1, hwdraw_deko.cpp): its draws and its load / write-back work run in order with the compute commands,
+    // recorded into the same lists. Its work counts against the chunk budget in the same units (room); after it the painter's compute
+    // state is recorded again.
+    const bool card_work = g_live && hw::live_pending();
+    struct CardRoom {
+        std::function<bool(std::uint32_t)> fn;
+    } card_room{[&](std::uint32_t units) {
+        const std::uint32_t before = chunk_index;
+        chunk_break(std::min(units, deko::kChunkMaxCmds));
+        chunk_cmds += units;
+        return chunk_index != before;
+    }};
+    const auto card_room_fn = [](void *u, std::uint32_t units) { return static_cast<CardRoom *>(u)->fn(units); };
+    if (card_work) hw::live_prepare_deko(slot);
+    // PS2_GPU_HW_TSOP=1 (with the timestamps): each card op stamped in its own bucket instead of one stamp pair around the card's work
+    static const bool tsop = os::env("PS2_GPU_HW_TSOP") == "1";
+    struct CardTs {
+        std::function<void(int)> fn;
+    } card_ts{[&](int sub) {
+        if (sub >= 0) ts_pre(static_cast<Pipeline>(kPipelines + 1 + sub));
+        else ts_post();
+    }};
+    hw::g_card_ts = tsop && g_ts_enabled ? [](void *u, int sub) { static_cast<CardTs *>(u)->fn(sub); } : nullptr;
+    hw::g_card_ts_user = &card_ts;
+    const auto card_before = [&](std::uint32_t upto) {
+        if (!hw::g_card_ts) ts_pre(static_cast<Pipeline>(kPipelines));
+        hw::live_encode_deko(g_cmdbuf, upto, card_room_fn, &card_room);
+        if (!hw::g_card_ts) ts_post();
+        dkCmdBufBarrier(g_cmdbuf, DkBarrier_Full, DkInvalidateFlags_L2Cache | DkInvalidateFlags_Shader | DkInvalidateFlags_Image);
+        dkCmdBufBindStorageBuffers(g_cmdbuf, DkStage_Compute, 0, ssbo, 8);
+        bound = nullptr;
+        first = true;
+    };
     for (std::size_t ci = 0; ci < g_commands.size(); ++ci) {
+        if (card_work && hw::live_before(static_cast<std::uint32_t>(ci))) card_before(static_cast<std::uint32_t>(ci));
         const Command &c = g_commands[ci];
         if (skip & (1u << c.pipeline)) continue;
         ++g_dispatches[c.pipeline];
@@ -2820,7 +3097,7 @@ void deko_submit_commands(unsigned skip, std::uint32_t slot) {
                     ts_pre(c.pipeline);
                     dkCmdBufDispatchCompute(g_cmdbuf, ch.x, ch.y, 1);
                     ts_post();
-                    ++chunk_cmds;
+                    ++chunk_cmds, ++chunk_disp;
                 }
             }
             continue;
@@ -2845,7 +3122,7 @@ void deko_submit_commands(unsigned skip, std::uint32_t slot) {
                 ts_pre(c.pipeline);
                 dkCmdBufDispatchCompute(g_cmdbuf, ch.x, ch.y, 1);
                 ts_post();
-                ++chunk_cmds;
+                ++chunk_cmds, ++chunk_disp;
                 dkCmdBufBarrier(g_cmdbuf, DkBarrier_Full, DkInvalidateFlags_L2Cache | DkInvalidateFlags_Shader);
                 if (&g_upload_scatter_shader != bound) {
                     const DkShader *one[1] = {&g_upload_scatter_shader};
@@ -2856,7 +3133,7 @@ void deko_submit_commands(unsigned skip, std::uint32_t slot) {
                 ts_pre(c.pipeline);
                 dkCmdBufDispatchCompute(g_cmdbuf, ch.x, ch.y, 1);
                 ts_post();
-                ++chunk_cmds;
+                ++chunk_cmds, ++chunk_disp;
             }
             continue;
         }
@@ -2880,8 +3157,13 @@ void deko_submit_commands(unsigned skip, std::uint32_t slot) {
         ts_pre(c.pipeline);
         dkCmdBufDispatchCompute(g_cmdbuf, c.x, c.y, 1);
         ts_post();
-        ++chunk_cmds;
+        ++chunk_cmds, ++chunk_disp;
     }
+    if (card_work && hw::live_pending()) {
+        if (!hw::g_card_ts) ts_pre(static_cast<Pipeline>(kPipelines));
+        hw::live_encode_deko(g_cmdbuf, ~0u, card_room_fn, &card_room);  // the card's work after the last command
+        if (!hw::g_card_ts) ts_post();
+    }  // the card's work after the last command
     close_chunk(true);  // round 42: the final chunk's close -- the slot-fence signal, the markers, the submit and the flush live in close_chunk (the only close for submits inside kChunkMaxCmds)
     // D4 timestamps: hand this submit's stamp record to the slot;
     // it is read back when the slot is next taken. The CPU encode
@@ -2988,6 +3270,21 @@ bool deko_load_shaders() {
         if (!load(kEntryPoints[i], &g_pipelines[i])) return false;
     if (!load("raster_mip", &g_raster_mip_shader)) return false;
     g_raster_mip_ok = true;
+    {
+        // optional: a card without raster_lite.dksh keeps the plain program for every batch
+        const std::string lp = std::string(dir) + "/raster_lite.dksh";
+        if (std::FILE *probe = std::fopen(lp.c_str(), "rb")) {
+            std::fclose(probe);
+            g_raster_lite_ok = load("raster_lite", &g_raster_lite_shader);
+        }
+        std::fprintf(stderr, "[gpu-deko] raster_lite %s\n", g_raster_lite_ok ? "loaded" : "absent (plain raster for every batch)");
+        const std::string tp = std::string(dir) + "/raster_tc.dksh";
+        if (std::FILE *probe = std::fopen(tp.c_str(), "rb")) {
+            std::fclose(probe);
+            g_raster_tc_ok = load("raster_tc", &g_raster_tc_shader);
+        }
+        std::fprintf(stderr, "[gpu-deko] raster_tc %s\n", g_raster_tc_ok ? "loaded" : "absent");
+    }
     // Round 10 (instrument only): the two echo programs the bind
     // probes read record delivery back through. Loaded fail-soft:
     // a missing echo file must not cost the painter its backend;
@@ -6232,7 +6529,7 @@ void bench_capture() {
 #ifdef PS2_DEKO
 void submit(WGPUTextureView present_view = nullptr) {
     (void)present_view;  // v1 has no surface: present is the SDL readback path (DEKO-PLAN Decision 6)
-    if (g_commands.empty()) return;
+    if (g_commands.empty() && !(g_live && hw::live_pending())) return;
     post::drain();
     finish_tiles(true);
     place_shapes();
@@ -6255,6 +6552,8 @@ void submit(WGPUTextureView present_view = nullptr) {
         std::fprintf(stderr, "[gpu-deko] [wait] submit %llu slot-reuse (slot %u)\n",
                      static_cast<unsigned long long>(g_submits + 1), slot);
     dkFenceWait(&deko::g_fences[slot], -1);  // this slot's previous list has finished
+    const std::uint32_t window_cmds = static_cast<std::uint32_t>(g_commands.size()) + (g_live ? hw::live_units() : 0u);
+    deko::inflight_reserve(window_cmds);  // without the per-present drain: the queue must not run past the kickoff limit
     g_data = deko::g_data_ring[slot];
     g_params = deko::g_params_ring[slot];
     ensure_capacity();
@@ -6278,6 +6577,8 @@ void submit(WGPUTextureView present_view = nullptr) {
         return mask;
     }();
     deko_submit_commands(skip, slot);
+    deko::inflight_note(slot, window_cmds);
+    if (g_live) hw::live_submitted();
     g_commands.clear();
     g_command_info.clear();
     ++g_serial;
@@ -6548,6 +6849,7 @@ bool log_slow_readback(double ms) {
 bool g_presentlog_armed = false;  // a present read_back is in flight (set by display_async / display)
 std::uint64_t g_presentlog_wait_us = 0, g_presentlog_copy_us = 0;  // the armed read_back's deko_wait_idle / memcpy durations
 std::uint64_t g_presentlog_frames = 0;  // armed read_backs completed
+std::uint64_t g_presentlog_frames_fwd() { return g_presentlog_frames; }
 std::uint32_t g_presentlog_wait_samples[300] = {}, g_presentlog_copy_samples[300] = {}, g_presentlog_total_samples[300] = {};  // the last 300 frames, ring by frame count
 std::uint32_t g_presentlog_period_samples[300] = {};  // present-to-present wall period (D4 guest-side period probe)
 std::chrono::steady_clock::time_point g_presentlog_last{};  // the previous presentlog_frame call's instant
@@ -7928,6 +8230,20 @@ bool init(Mode m) {
     if (!deko_self_test()) return false;
     g_split_armed = g_split_enabled;  // round 14: the split wiring engages only now, so every self-test submit above ran the unsplit kernels
     g_split3_armed = g_split3_enabled;  // round 16: the L3 wiring engages only now, under the same rule
+    if (hw::enabled() && !g_live) {  // PS2_GPU_HW=1: the plain shapes go through the card's own rasterizer (hwdraw_deko.cpp)
+        static const std::string card_dir = [] { const std::string d = os::env("PS2_DEKO_SHADERS"); return d.empty() ? std::string("/switch/cttr-ps2/shaders") : d; }();
+        hw::DekoCtx hc;
+        hc.device = g_device;
+        hc.queue = g_queue;
+        hc.painter_ssbo = [](DkBufExtents out[8]) {
+            const DkBuf *b[8] = {g_vram, g_tables, g_params, g_data, g_clut, g_scratch, g_cache, g_decoded};
+            for (int i = 0; i < 8; ++i) out[i] = {b[i] ? b[i]->addr : 0, b[i] ? static_cast<std::uint32_t>(b[i]->size) : 0u};
+        };
+        hc.shader_dir = card_dir.c_str();
+        hc.scale = g_scale;
+        hc.presents = [] { return g_presentlog_frames_fwd(); };
+        g_live = hw::live_init_deko(hc);
+    }
 #endif
     g_mode = m;
     g_current_mode = m;
@@ -8566,9 +8882,96 @@ void stats() {
 // No surface in v1 (DEKO-PLAN Decision 6): gs.cpp's present() asks
 // has_surface() first and falls back to the display() readback, which the
 // SDL window presents exactly as it does for the software renderer.
-bool attach_surface(const SurfaceTarget &) { return false; }
+// D4 native present (PS2_DEKO_PRESENT=1, the celosia-nx shape): a deko3d swapchain on the Switch's default NWindow. The
+// picture goes from the scratch buffer into a stage image and is blitted (2D engine, linear filter, letterboxed) into the
+// acquired swapchain image on the same queue, then presented: no GPU drain, no CPU readback, no SDL/GL upload. The window
+// side (host/window.cpp) lets SDL's EGL surface go first, so the NWindow is free. Without the key nothing here is made.
+extern "C" std::uint32_t nwindowSetDimensions(void *nw, std::uint32_t width, std::uint32_t height);  // libnx (Result)
+namespace dpres {
+constexpr std::uint32_t kImages = 3, kW = 1280, kH = 720;
+DkMemBlock g_sc_mem = nullptr;
+DkImage g_images[kImages];
+DkSwapchain g_swapchain = nullptr;
+DkMemBlock g_stage_mem = nullptr;
+DkImage g_stage;
+std::uint32_t g_stage_w = 0, g_stage_h = 0;
+DkMemBlock g_ov_img_mem = nullptr;
+DkImage g_ov_img;
+DkBuf g_ov_buf;
+std::uint32_t g_ov_w = 0, g_ov_h = 0, g_ov_x = 0, g_ov_y = 0, g_ov_cap_w = 0, g_ov_cap_h = 0;
+bool g_ov_on = false;
+std::uint64_t g_presents = 0, g_halved = 0;
+
+bool layout(DkImageLayout &out, std::uint32_t w, std::uint32_t h, std::uint32_t flags, DkImageFormat format) {
+    DkImageLayoutMaker lm;
+    dkImageLayoutMakerDefaults(&lm, g_device);
+    lm.flags = flags;
+    lm.format = format;
+    lm.dimensions[0] = w;
+    lm.dimensions[1] = h;
+    dkImageLayoutInitialize(&out, &lm);
+    return true;
+}
+
+// One image in a block of its own (replaced when the size changes; the queue is idled first, a list may still use it).
+bool make_image(DkImage &img, DkMemBlock &mem, std::uint32_t w, std::uint32_t h, std::uint32_t flags, DkImageFormat format) {
+    DkImageLayout l;
+    layout(l, w, h, flags, format);
+    const std::uint64_t align = dkImageLayoutGetAlignment(&l);
+    const std::uint64_t size = (dkImageLayoutGetSize(&l) + align - 1) & ~(align - 1);
+    if (mem) {
+        dkQueueWaitIdle(g_queue);
+        dkMemBlockDestroy(mem);
+        mem = nullptr;
+    }
+    mem = deko::make_mem(size, DkMemBlockFlags_GpuCached | DkMemBlockFlags_Image);
+    if (!mem) return false;
+    dkImageInitialize(&img, &l, mem, 0);
+    return true;
+}
+
+bool ensure_stage(std::uint32_t w, std::uint32_t h) {
+    if (g_stage_mem && g_stage_w == w && g_stage_h == h) return true;
+    // RGBX: the copy ignores the PS2 alpha and the blit out of it writes 1.0, so the shown layer is opaque.
+    if (!make_image(g_stage, g_stage_mem, w, h, DkImageFlags_Usage2DEngine, DkImageFormat_RGBX8_Unorm)) return false;
+    g_stage_w = w;
+    g_stage_h = h;
+    return true;
+}
+}  // namespace dpres
+
+bool attach_surface(const SurfaceTarget &target) {
+    if (target.kind != SurfaceTarget::Nx || !target.surface || !g_device || !g_queue || dpres::g_swapchain) return false;
+    nwindowSetDimensions(target.surface, dpres::kW, dpres::kH);
+    DkImageLayout l;
+    dpres::layout(l, dpres::kW, dpres::kH, DkImageFlags_UsageRender | DkImageFlags_UsagePresent | DkImageFlags_Usage2DEngine, DkImageFormat_RGBA8_Unorm);
+    const std::uint64_t align = dkImageLayoutGetAlignment(&l);
+    const std::uint64_t size = (dkImageLayoutGetSize(&l) + align - 1) & ~(align - 1);
+    dpres::g_sc_mem = deko::make_mem(size * dpres::kImages, DkMemBlockFlags_GpuCached | DkMemBlockFlags_Image | DkMemBlockFlags_ZeroFillInit);
+    if (!dpres::g_sc_mem) {
+        std::fprintf(stderr, "[gpu-deko] [dpresent] swapchain memory allocation failed: presenting through SDL\n");
+        return false;
+    }
+    DkImage const *images[dpres::kImages];
+    for (std::uint32_t i = 0; i < dpres::kImages; ++i) {
+        dkImageInitialize(&dpres::g_images[i], &l, dpres::g_sc_mem, static_cast<std::uint32_t>(i * size));
+        images[i] = &dpres::g_images[i];
+    }
+    DkSwapchainMaker sm;
+    dkSwapchainMakerDefaults(&sm, g_device, target.surface, images, dpres::kImages);
+    dpres::g_swapchain = dkSwapchainCreate(&sm);
+    if (!dpres::g_swapchain) {
+        dkMemBlockDestroy(dpres::g_sc_mem);
+        dpres::g_sc_mem = nullptr;
+        std::fprintf(stderr, "[gpu-deko] [dpresent] dkSwapchainCreate failed: presenting through SDL\n");
+        return false;
+    }
+    dkSwapchainSetSwapInterval(dpres::g_swapchain, 1);
+    std::fprintf(stderr, "[gpu-deko] [dpresent] deko3d swapchain up: %u images %ux%u, presenting natively (no readback, no SDL)\n", dpres::kImages, dpres::kW, dpres::kH);
+    return true;
+}
 void resize_surface(std::uint32_t, std::uint32_t) {}
-bool has_surface() { return false; }
+bool has_surface() { return dpres::g_swapchain != nullptr; }
 
 #else
 void configure_surface() {
@@ -8858,7 +9261,91 @@ std::uint32_t display_params(const DisplaySource &src, std::uint32_t scratch_at)
 }
 
 #ifdef PS2_DEKO
-bool present(const DisplaySource &) { return false; }
+bool present(const DisplaySource &src) {
+    if (!dpres::g_swapchain) return false;
+    const bool presentlog = g_presentlog_enabled;
+    const auto t_from = presentlog ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+    flush_all();
+    const auto t_flushed = presentlog ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+    const std::uint32_t param = display_params(src, 0);
+    push_display(src, 0, param);
+    submit();
+    if (presentlog) {  // where the present's own time goes: the batches still open (flush_all), and the submit (encode + its waits)
+        static double flush_ms = 0, submit_ms = 0;
+        static unsigned n = 0;
+        const auto t_sub = std::chrono::steady_clock::now();
+        flush_ms += std::chrono::duration<double, std::milli>(t_flushed - t_from).count();
+        submit_ms += std::chrono::duration<double, std::milli>(t_sub - t_flushed).count();
+        if (++n == 300) {
+            std::fprintf(stderr, "[gpu-deko] [present-split] 300 presents: flush_all %.2f ms, submit %.2f ms per present\n", flush_ms / 300, submit_ms / 300);
+            flush_ms = submit_ms = 0, n = 0;
+        }
+    }
+    const std::uint32_t w = src.width * g_scale, h = src.height * g_scale;
+    if (!w || !h || w > 4096 || h > 4096 || !g_queue || !g_cmdbuf) return true;
+    if (!dpres::ensure_stage(w, h)) return false;
+    if (src.halved) ++dpres::g_halved;  // v1 shows the current field's picture without the weave blend (counted, see the summary)
+    const auto t_acquire = presentlog ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+    // One picture in flight, as async present keeps it (that shape survived every boot; native present running up to the
+    // swapchain's 3 images ahead faulted the channel, "kickoff failed" at frame ~2,021): the previous picture's present list
+    // must have finished before this picture's goes in. Its own two fences, after the pipelined path's pair.
+    DkFence *frame_fences = deko::g_fences + deko::kSlots + 6;
+    // PS2_DEKO_FRAMES=<1..3>: pictures in flight (default 1); "ab": blocks of 300 pictures alternate 1 (even) and 2 (odd). Four fences, a ring.
+    static const int frames_cfg = [] { const std::string v = os::env("PS2_DEKO_FRAMES"); return v == "ab" ? 0 : v.empty() ? 1 : std::clamp(std::atoi(v.c_str()), 1, 3); }();
+    const std::uint64_t frames_ahead = frames_cfg ? static_cast<std::uint64_t>(frames_cfg) : ((g_presentlog_frames_fwd() / 300) & 1) ? 2u : 1u;
+    static std::uint64_t frame_n = 0;
+    for (std::uint64_t k = frame_n >= 3 ? frame_n - 3 : 0; k + frames_ahead <= frame_n; ++k) dkFenceWait(&frame_fences[k & 3u], -1);  // every picture older than the allowance has finished
+    const int target = dkQueueAcquireImage(g_queue, dpres::g_swapchain);  // the queue waits for the image, not the CPU
+    const auto t_record = presentlog ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+    if (target < 0 || target >= static_cast<int>(dpres::kImages)) return true;
+    const std::uint32_t slot = deko::take_slot();
+    dkFenceWait(&deko::g_fences[slot], -1);  // the slot's command memory is free again
+    dkCmdBufClear(g_cmdbuf);
+    dkCmdBufAddMemory(g_cmdbuf, deko::g_cmd_mem, slot * deko::kSlotBytes, deko::kSlotBytes - 256);
+    DkImageView stage, dst;
+    dkImageViewDefaults(&stage, &dpres::g_stage);
+    dkImageViewDefaults(&dst, &dpres::g_images[target]);
+    const DkCopyBuf from{static_cast<DkBuf *>(g_scratch)->addr, 0, 0};
+    const DkImageRect whole{0, 0, 0, w, h, 1};
+    dkCmdBufBarrier(g_cmdbuf, DkBarrier_Full, DkInvalidateFlags_L2Cache);  // the display kernel's writes are in memory
+    dkCmdBufCopyBufferToImage(g_cmdbuf, &from, &stage, &whole, 0);
+    dkCmdBufBarrier(g_cmdbuf, DkBarrier_Full, DkInvalidateFlags_Image);
+    const float aspect = g_options.widescreen ? 16.0f / 9.0f : 4.0f / 3.0f;
+    const std::uint32_t vw = static_cast<std::uint32_t>(std::min(static_cast<float>(dpres::kW), dpres::kH * aspect));
+    const std::uint32_t vh = static_cast<std::uint32_t>(vw / aspect);
+    const DkImageRect view{(dpres::kW - vw) / 2, (dpres::kH - vh) / 2, 0, vw, vh, 1};
+    dkCmdBufBlitImage(g_cmdbuf, &stage, &whole, &dst, &view, DkBlitFlag_FilterLinear | DkBlitFlag_ModeBlit, 0);
+    if (dpres::g_ov_on && dpres::g_ov_w && dpres::g_ov_h) {
+        DkImageView ov;
+        dkImageViewDefaults(&ov, &dpres::g_ov_img);
+        const DkCopyBuf ovfrom{dpres::g_ov_buf.addr, 0, 0};
+        const DkImageRect ovr{0, 0, 0, dpres::g_ov_w, dpres::g_ov_h, 1};
+        dkCmdBufCopyBufferToImage(g_cmdbuf, &ovfrom, &ov, &ovr, 0);
+        dkCmdBufBarrier(g_cmdbuf, DkBarrier_Full, DkInvalidateFlags_Image);
+        const std::uint32_t ox = std::min(dpres::g_ov_x, dpres::kW - 1), oy = std::min(dpres::g_ov_y, dpres::kH - 1);
+        const DkImageRect ovsrc{0, 0, 0, std::min(dpres::g_ov_w, dpres::kW - ox), std::min(dpres::g_ov_h, dpres::kH - oy), 1};
+        const DkImageRect ovdst{ox, oy, 0, ovsrc.width, ovsrc.height, 1};
+        dkCmdBufBlitImage(g_cmdbuf, &ov, &ovsrc, &dst, &ovdst, DkBlitFlag_FilterNearest | DkBlitFlag_ModeAlphaBlend, 0);
+    }
+    dkCmdBufBarrier(g_cmdbuf, DkBarrier_Full, DkInvalidateFlags_Image);
+    dkCmdBufSignalFence(g_cmdbuf, &deko::g_fences[slot], true);
+    dkCmdBufSignalFence(g_cmdbuf, &frame_fences[frame_n & 3u], true);
+    dkQueueSubmitCommands(g_queue, dkCmdBufFinishList(g_cmdbuf));
+    dkQueuePresentImage(g_queue, dpres::g_swapchain, target);
+    dkQueueFlush(g_queue);
+    ++frame_n;
+    ++dpres::g_presents;
+    if (presentlog) {
+        const auto t_done = std::chrono::steady_clock::now();
+        g_presentlog_wait_us = presentlog_us(t_acquire, t_record);  // acquire (the CPU blocks only when every image is in flight)
+        g_presentlog_copy_us = presentlog_us(t_record, t_done);
+        presentlog_frame(presentlog_us(t_from, t_done), static_cast<std::uint64_t>(w) * h * 4);
+        if (dpres::g_presents % 300 == 0)
+            std::fprintf(stderr, "[gpu-deko] [dpresent] %llu presents, %llu with a halved (field) picture shown unblended\n",
+                         static_cast<unsigned long long>(dpres::g_presents), static_cast<unsigned long long>(dpres::g_halved));
+    }
+    return true;
+}
 #else
 bool present(const DisplaySource &src) {
     if (!g_surface) return false;
@@ -9031,12 +9518,38 @@ bool make_overlay_pipeline() {
 #endif  // !PS2_DEKO
 #ifdef PS2_DEKO
 void set_overlay(const std::uint32_t *rgba, std::uint32_t width, std::uint32_t height, std::uint32_t x, std::uint32_t y) {
-    (void)rgba;
-    (void)width;
-    (void)height;
-    (void)x;
-    (void)y;
-    g_overlay.on = false;  // the overlay rides the surface path, which this backend does not have in v1
+    g_overlay.on = false;  // the wgpu overlay pass is not in this backend
+    // D4 native present: the quick menu's panel rides the deko3d present (copied into an image, alpha-blended by the 2D engine).
+    if (!dpres::g_swapchain || !rgba || !width || !height || width > dpres::kW || height > dpres::kH) {
+        dpres::g_ov_on = false;
+        return;
+    }
+    const std::uint64_t bytes = static_cast<std::uint64_t>(width) * height * 4;
+    if (width != dpres::g_ov_cap_w || height != dpres::g_ov_cap_h) {
+        dkQueueWaitIdle(g_queue);  // a queued present may still read the old panel
+        if (dpres::g_ov_buf.mem) dkMemBlockDestroy(dpres::g_ov_buf.mem);
+        dpres::g_ov_buf = DkBuf{};
+        dpres::g_ov_buf.mem = deko::make_mem(bytes, DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached);
+        if (!dpres::g_ov_buf.mem || !dpres::make_image(dpres::g_ov_img, dpres::g_ov_img_mem, width, height, DkImageFlags_Usage2DEngine, DkImageFormat_RGBA8_Unorm)) {
+            dpres::g_ov_on = false;
+            dpres::g_ov_cap_w = dpres::g_ov_cap_h = 0;
+            return;
+        }
+        dpres::g_ov_buf.addr = dkMemBlockGetGpuAddr(dpres::g_ov_buf.mem);
+        dpres::g_ov_buf.cpu = static_cast<std::uint8_t *>(dkMemBlockGetCpuAddr(dpres::g_ov_buf.mem));
+        dpres::g_ov_buf.size = bytes;
+        dpres::g_ov_cap_w = width;
+        dpres::g_ov_cap_h = height;
+    }
+    std::memcpy(dpres::g_ov_buf.cpu, rgba, bytes);  // a present still in flight may show a torn panel for one picture (menu only)
+    dpres::g_ov_w = width;
+    dpres::g_ov_h = height;
+    dpres::g_ov_x = x;
+    dpres::g_ov_y = y;
+    dpres::g_ov_on = true;
+    static unsigned noted = 0;
+    if (++noted <= 8)
+        std::fprintf(stderr, "[gpu-deko] [dpresent] overlay %ux%u at %u,%u (centre pixel 0x%08x)\n", width, height, x, y, rgba[(height / 2) * width + width / 2]);
 }
 
 #else
@@ -9078,7 +9591,50 @@ void set_overlay(const std::uint32_t *rgba, std::uint32_t width, std::uint32_t h
 
 #endif  // PS2_DEKO
 #ifdef PS2_DEKO
-bool present_again() { return false; }
+// D4 native present: the quick menu's redraw while the game waits. The last picture is still in the stage image, so it is
+// blitted again into a fresh swapchain image with the panel over it (the same blits as present(), no new game work).
+bool present_again() {
+    static unsigned again = 0;
+    if (++again <= 8)
+        std::fprintf(stderr, "[gpu-deko] [dpresent] present_again %u: swapchain %d stage %ux%u overlay %d\n", again, dpres::g_swapchain ? 1 : 0, dpres::g_stage_w,
+                     dpres::g_stage_h, dpres::g_ov_on ? 1 : 0);
+    if (!dpres::g_swapchain || !dpres::g_stage_mem || !g_queue || !g_cmdbuf) return false;
+    dkQueueWaitIdle(g_queue);  // the game is paused; keep the redraw simple and in order with the last picture
+    const int target = dkQueueAcquireImage(g_queue, dpres::g_swapchain);
+    if (target < 0 || target >= static_cast<int>(dpres::kImages)) return false;
+    const std::uint32_t slot = deko::take_slot();
+    dkFenceWait(&deko::g_fences[slot], -1);
+    dkCmdBufClear(g_cmdbuf);
+    dkCmdBufAddMemory(g_cmdbuf, deko::g_cmd_mem, slot * deko::kSlotBytes, deko::kSlotBytes - 256);
+    DkImageView stage, dst;
+    dkImageViewDefaults(&stage, &dpres::g_stage);
+    dkImageViewDefaults(&dst, &dpres::g_images[target]);
+    const DkImageRect whole{0, 0, 0, dpres::g_stage_w, dpres::g_stage_h, 1};
+    const float aspect = g_options.widescreen ? 16.0f / 9.0f : 4.0f / 3.0f;
+    const std::uint32_t vw = static_cast<std::uint32_t>(std::min(static_cast<float>(dpres::kW), dpres::kH * aspect));
+    const std::uint32_t vh = static_cast<std::uint32_t>(vw / aspect);
+    const DkImageRect view{(dpres::kW - vw) / 2, (dpres::kH - vh) / 2, 0, vw, vh, 1};
+    dkCmdBufBlitImage(g_cmdbuf, &stage, &whole, &dst, &view, DkBlitFlag_FilterLinear | DkBlitFlag_ModeBlit, 0);
+    if (dpres::g_ov_on && dpres::g_ov_w && dpres::g_ov_h) {
+        DkImageView ov;
+        dkImageViewDefaults(&ov, &dpres::g_ov_img);
+        const DkCopyBuf ovfrom{dpres::g_ov_buf.addr, 0, 0};
+        const DkImageRect ovr{0, 0, 0, dpres::g_ov_w, dpres::g_ov_h, 1};
+        dkCmdBufBarrier(g_cmdbuf, DkBarrier_Full, DkInvalidateFlags_Image);
+        dkCmdBufCopyBufferToImage(g_cmdbuf, &ovfrom, &ov, &ovr, 0);
+        dkCmdBufBarrier(g_cmdbuf, DkBarrier_Full, DkInvalidateFlags_Image);
+        const std::uint32_t ox = std::min(dpres::g_ov_x, dpres::kW - 1), oy = std::min(dpres::g_ov_y, dpres::kH - 1);
+        const DkImageRect ovsrc{0, 0, 0, std::min(dpres::g_ov_w, dpres::kW - ox), std::min(dpres::g_ov_h, dpres::kH - oy), 1};
+        const DkImageRect ovdst{ox, oy, 0, ovsrc.width, ovsrc.height, 1};
+        dkCmdBufBlitImage(g_cmdbuf, &ov, &ovsrc, &dst, &ovdst, DkBlitFlag_FilterNearest | DkBlitFlag_ModeAlphaBlend, 0);
+    }
+    dkCmdBufBarrier(g_cmdbuf, DkBarrier_Full, DkInvalidateFlags_Image);
+    dkCmdBufSignalFence(g_cmdbuf, &deko::g_fences[slot], true);
+    dkQueueSubmitCommands(g_queue, dkCmdBufFinishList(g_cmdbuf));
+    dkQueuePresentImage(g_queue, dpres::g_swapchain, target);
+    dkQueueFlush(g_queue);
+    return true;
+}
 
 #else
 bool present_again() {
@@ -9124,7 +9680,89 @@ Copy g_copies[3];
 std::uint64_t g_copy_order = 0;
 
 #ifdef PS2_DEKO
+// Async present (PS2_ASYNC_PRESENT=1, D4 window stage): instead of draining the GPU at every present, queue a GPU copy of
+// this picture into one of two CPU-cached staging blocks behind its own fence and hand back the PREVIOUS picture, whose copy
+// has normally finished long ago. The render thread goes on to the next frame while the GPU still rasterises this one, so
+// the GPU no longer idles through the window's upload/present and the next frame's gif work. One picture of latency.
+// The first picture (or a size change) waits for its own copy. Guest reads (download / read_back) still drain as before.
+struct PresentStage {
+    DkBuf buf{};
+    std::uint32_t width = 0, height = 0;
+    bool valid = false;
+};
+PresentStage g_pstage[2];
+std::uint32_t g_pnext = 0;
+
+bool deko_present_stage_ensure(PresentStage &p, std::uint64_t bytes) {
+    if (p.buf.mem && p.buf.size >= bytes) return true;
+    dkQueueWaitIdle(g_queue);  // a queued copy may still target the old block
+    if (p.buf.mem) dkMemBlockDestroy(p.buf.mem);
+    p.buf = DkBuf{};
+    p.valid = false;
+    p.buf.mem = deko::make_mem(bytes, DkMemBlockFlags_CpuCached | DkMemBlockFlags_GpuCached);
+    if (!p.buf.mem) return false;
+    p.buf.addr = dkMemBlockGetGpuAddr(p.buf.mem);
+    p.buf.cpu = static_cast<std::uint8_t *>(dkMemBlockGetCpuAddr(p.buf.mem));
+    p.buf.size = bytes;
+    return true;
+}
+
+bool display_async_pipelined(const DisplaySource &src, std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height) {
+    const bool presentlog = g_presentlog_enabled;
+    const auto t_from = presentlog ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+    flush_all();
+    const std::uint32_t param = display_params(src, 0);
+    push_display(src, 0, param);
+    submit();
+    const std::uint32_t w = src.width * g_scale, h = src.height * g_scale;
+    const std::uint64_t bytes = static_cast<std::uint64_t>(w) * h * 4;
+    if (!g_queue || !g_cmdbuf || bytes > 0xFFFFFFFFull) return false;
+    const std::uint32_t k = g_pnext, prev = k ^ 1u;
+    PresentStage &cur = g_pstage[k];
+    if (!deko_present_stage_ensure(cur, bytes)) return false;
+    DkFence *fences = deko::g_fences + deko::kSlots + 4;  // two free fences in the slot-fence block (64 fit, kSlots + 4 used)
+    // deko_stage_readback's slot pattern without the wait: the copy goes in behind everything submitted for this picture.
+    const std::uint32_t slot = deko::take_slot();
+    dkFenceWait(&deko::g_fences[slot], -1);
+    dkCmdBufClear(g_cmdbuf);
+    dkCmdBufAddMemory(g_cmdbuf, deko::g_cmd_mem, slot * deko::kSlotBytes, deko::kSlotBytes - 256);
+    dkCmdBufCopyBuffer(g_cmdbuf, static_cast<DkBuf *>(g_scratch)->addr, cur.buf.addr, static_cast<std::uint32_t>(bytes));
+    dkCmdBufSignalFence(g_cmdbuf, &deko::g_fences[slot], true);
+    dkCmdBufSignalFence(g_cmdbuf, &fences[k], true);
+    dkQueueSubmitCommands(g_queue, dkCmdBufFinishList(g_cmdbuf));
+    dkQueueFlush(g_queue);
+    cur.width = w;
+    cur.height = h;
+    cur.valid = true;
+    g_pnext = prev;
+    PresentStage &show = (g_pstage[prev].valid && g_pstage[prev].width == w && g_pstage[prev].height == h) ? g_pstage[prev] : cur;
+    const std::uint32_t show_k = &show == &cur ? k : prev;
+    const auto t_wait = presentlog ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+    dkFenceWait(&fences[show_k], -1);
+    const auto t_copy = presentlog ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+    dkMemBlockFlushCpuCache(show.buf.mem, 0, static_cast<std::uint32_t>(bytes));
+    width = show.width;
+    height = show.height;
+    rgba.resize(static_cast<std::size_t>(width) * height);
+    std::memcpy(rgba.data(), show.buf.cpu, bytes);  // prev is always the last call's picture (the first picture shows itself, then once more)
+    if (presentlog) {
+        const auto t_done = std::chrono::steady_clock::now();
+        g_presentlog_wait_us = presentlog_us(t_wait, t_copy);
+        g_presentlog_copy_us = presentlog_us(t_copy, t_done);
+        presentlog_frame(presentlog_us(t_from, t_done), bytes);
+    }
+    return true;
+}
+
 bool display_async(const DisplaySource &src, std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height) {
+    // PS2_ASYNC_PRESENT=1: always pipelined. =2 (in-boot A/B, same GPU clock): blocks of 300 presented pictures alternate,
+    // even blocks synchronous, odd blocks pipelined; the [present] summary at frame 300k covers block k-1.
+    static const int async_mode = [] { const char *v = std::getenv("PS2_ASYNC_PRESENT"); return v ? std::atoi(v) : 0; }();
+    static bool was_pipelined = false;
+    const bool pipelined = async_mode == 1 || (async_mode == 2 && ((g_presentlog_frames / 300) & 1));
+    if (pipelined && !was_pipelined) g_pstage[0].valid = g_pstage[1].valid = false;  // no stale picture from an earlier block
+    was_pipelined = pipelined;
+    if (pipelined) return display_async_pipelined(src, rgba, width, height);
     // Synchronous, like display(): the async download ring belongs to the
     // mirror mode this backend refuses in D1.
     // PS2_DEKO_PRESENTLOG: with the key on, the whole call is

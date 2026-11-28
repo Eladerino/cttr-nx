@@ -1496,11 +1496,78 @@ std::uint32_t g_present_frame = 0;
 
 std::uint32_t present_frame() { return g_present_frame; }
 
+static std::atomic<std::uint64_t> g_vu_wait_ns{0}, g_vu_waits{0};
+void note_vu_wait(std::uint64_t ns) {
+    g_vu_wait_ns.fetch_add(ns, std::memory_order_relaxed);
+    g_vu_waits.fetch_add(1, std::memory_order_relaxed);
+}
+
+// r100 queue-lag probe: kPresent post->forward->completion latencies.
+// post_present() stamps the post time (ms since boot) into the kPresent
+// message's arg1; the VU thread records the forward time in g_ql_fwd_ms
+// when it hands the message to the render ring (note_present_forwarded);
+// the window thread reads both at completion in render_pending and
+// reports the split in the [qlag] line. All gated on PS2_DEKO_PRESENTLOG.
+static std::uint32_t ql_now_ms() {
+    return static_cast<std::uint32_t>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
+}
+static std::atomic<std::uint32_t> g_ql_fwd_ms{0};
+void note_present_forwarded(std::uint32_t post_ms) {
+    (void)post_ms;
+    g_ql_fwd_ms.store(ql_now_ms());
+}
+
 void post_present() {
     const DisplayRegs regs = display_regs();
-    queue::post(queue::kPresent, static_cast<std::uint32_t>(frame_count()), 0, &regs, sizeof regs);
+    queue::post(queue::kPresent, static_cast<std::uint32_t>(frame_count()), ql_now_ms(), &regs, sizeof regs);
     ++g_posted_presents;
-    for (std::uint32_t done = g_presented.load(); g_posted_presents - done > 2; done = g_presented.load()) queue::wait(g_presented, done);
+    static const bool timed = std::getenv("PS2_DEKO_PRESENTLOG") != nullptr;
+    static std::uint32_t n = 0, blocked = 0;
+    static double sum_ms = 0.0, max_ms = 0.0;
+    static double ql_inflight_sum = 0.0;
+    static std::uint32_t ql_inflight_max = 0;
+    // r102: fixed-work canary accumulators (emulation thread, once per frame).
+    static std::uint64_t em_canary_ns = 0, em_canary_n = 0, em_canary_min = ~std::uint64_t{0};
+    static volatile std::uint32_t em_canary_sink = 0;
+    const auto t0 = timed ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+    // r102: fixed-work canary, once per frame on the emulation thread.
+    if (timed) {
+        const auto ct0 = std::chrono::steady_clock::now();
+        std::uint32_t x = 0x9E3779B9u;
+        for (int i = 0; i < 20000; ++i) x = x * 1664525u + 1013904223u;  // ~80 us dependent chain, no memory traffic
+        em_canary_sink = x;
+        const std::uint64_t ns = static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - ct0).count());
+        em_canary_ns += ns; ++em_canary_n; if (ns < em_canary_min) em_canary_min = ns;
+    }
+    bool waited = false;
+    if (timed) {
+        const std::uint32_t inflight0 = g_posted_presents - g_presented.load();
+        ql_inflight_sum += inflight0;
+        if (inflight0 > ql_inflight_max) ql_inflight_max = inflight0;
+    }
+    for (std::uint32_t done = g_presented.load(); g_posted_presents - done > 2; done = g_presented.load()) {
+        waited = true;
+        queue::wait(g_presented, done);
+    }
+    if (!timed) return;
+    if (waited) {
+        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        ++blocked;
+        sum_ms += ms;
+        if (ms > max_ms) max_ms = ms;
+    }
+    if (++n < 300) return;
+    const std::uint64_t vw_ns = g_vu_wait_ns.exchange(0), vw_n = g_vu_waits.exchange(0);
+    const double em_canary_mean_us = em_canary_n ? static_cast<double>(em_canary_ns) / em_canary_n / 1000.0 : 0.0;
+    const double em_canary_min_us = em_canary_n ? static_cast<double>(em_canary_min) / 1000.0 : 0.0;
+    std::fprintf(stderr, "[gs] [throttle] %u presents: blocked %u, mean %.3f ms, max %.3f ms | vu-sync %llu waits, %.3f ms per present | inflight mean %.2f max %u | canary %.1f/%.1f us (%llu)\n",
+                 n, blocked, sum_ms / n, max_ms, static_cast<unsigned long long>(vw_n), vw_ns / 1e6 / n, ql_inflight_sum / n, ql_inflight_max,
+                 em_canary_mean_us, em_canary_min_us, static_cast<unsigned long long>(em_canary_n));
+    n = blocked = 0;
+    sum_ms = max_ms = 0.0;
+    ql_inflight_sum = 0.0;
+    ql_inflight_max = 0;
+    em_canary_ns = em_canary_n = 0; em_canary_min = ~std::uint64_t{0};
 }
 
 Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_present, double budget_ms) {
@@ -1514,8 +1581,22 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
     static std::uint32_t messages[16] = {}, last_frame = 0;
     static double cpu_at_start = 0;
     const bool hitch_on = hitch::on();
+    // r100 queue-lag probe (window side): per-present latencies and the
+    // window thread's time split. Gated on PS2_DEKO_PRESENTLOG; one
+    // [qlag] line per 300 completed presents. Only this thread touches
+    // these statics; g_ql_fwd_ms (written by the VU thread) is atomic.
+    static const bool ql_on = std::getenv("PS2_DEKO_PRESENTLOG") != nullptr;
+    static std::uint32_t ql_n = 0, ql_lat_n = 0, ql_calls = 0, ql_busy = 0, ql_idle = 0, ql_post_ms = 0;
+    static std::uint64_t ql_gif_msgs = 0, ql_gif_bytes = 0;
+    // r102: fixed-work canary accumulators (window thread, per 256 messages).
+    static std::uint64_t ql_msg_n = 0, ql_canary_ns = 0, ql_canary_n = 0, ql_canary_min = ~std::uint64_t{0};
+    static volatile std::uint32_t ql_canary_sink = 0;
+    static double ql_gif_ms = 0.0, ql_present_ms = 0.0;
+    static double ql_fwd_sum = 0.0, ql_done_sum = 0.0, ql_f2d_sum = 0.0;
+    static double ql_fwd_max = 0.0, ql_done_max = 0.0, ql_f2d_max = 0.0;
+    ++ql_calls;
     for (std::uint32_t n = 1; queue::render().peek(h, payload); ++n) {
-        if (!(n & 7u) && std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count() > budget_ms) return Rendered::busy;
+        if (!(n & 7u) && std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count() > budget_ms) { if (ql_on) ++ql_busy; return Rendered::busy; }
         bool presented = false;
         hitch::Clock::time_point step_start{};
         double step_cpu = 0;
@@ -1525,7 +1606,16 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
             if (!cpu_at_start) cpu_at_start = step_cpu;
         }
         switch (h.type) {
-        case queue::kGif: gif::render(static_cast<int>(h.arg0), payload, h.arg1); break;
+        case queue::kGif: {
+            const auto ql_t0 = ql_on ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+            gif::render(static_cast<int>(h.arg0), payload, h.arg1);
+            if (ql_on) {
+                ql_gif_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - ql_t0).count();
+                ++ql_gif_msgs;
+                ql_gif_bytes += h.bytes;
+            }
+            break;
+        }
         case queue::kGifReset: gif::render_reset(); break;
         case queue::kReset: render_reset(); break;
         case queue::kSoftReset: soft_reset(); break;
@@ -1539,7 +1629,10 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
             DisplayRegs regs;
             std::memcpy(&regs, payload, sizeof regs);
             g_present_frame = h.arg0;
+            ql_post_ms = h.arg1;
+            const auto ql_t0 = ql_on ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
             on_present(regs);
+            if (ql_on) ql_present_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - ql_t0).count();
             presented = true;
             break;
         }
@@ -1602,12 +1695,53 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
             }
         }
         queue::render().pop(h);
+        // r102: fixed-work canary, once per 256 messages on the window thread.
+        ++ql_msg_n;
+        if (ql_on && (ql_msg_n & 255) == 0) {
+            const auto t0 = std::chrono::steady_clock::now();
+            std::uint32_t x = 0x9E3779B9u;
+            for (int i = 0; i < 20000; ++i) x = x * 1664525u + 1013904223u;  // ~80 us dependent chain, no memory traffic
+            ql_canary_sink = x;
+            const std::uint64_t ns = static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count());
+            ql_canary_ns += ns; ++ql_canary_n; if (ns < ql_canary_min) ql_canary_min = ns;
+        }
         if (presented) {
             g_presented.fetch_add(1);
             queue::notify(g_presented);
+            if (ql_on) {
+                const std::uint32_t ql_now = ql_now_ms();
+                const std::uint32_t ql_fwd = g_ql_fwd_ms.load();
+                const double fwd_lat = static_cast<double>(ql_fwd - ql_post_ms);
+                const double done_lat = static_cast<double>(ql_now - ql_post_ms);
+                const double f2d_lat = static_cast<double>(ql_now - ql_fwd);
+                if (ql_fwd != 0 && fwd_lat < 60000.0 && done_lat < 60000.0 && f2d_lat < 60000.0) {
+                    ql_fwd_sum += fwd_lat;
+                    ql_done_sum += done_lat;
+                    ql_f2d_sum += f2d_lat;
+                    if (fwd_lat > ql_fwd_max) ql_fwd_max = fwd_lat;
+                    if (done_lat > ql_done_max) ql_done_max = done_lat;
+                    if (f2d_lat > ql_f2d_max) ql_f2d_max = f2d_lat;
+                    ++ql_lat_n;
+                }
+                if (++ql_n >= 300) {
+                    const double ql_canary_mean_us = ql_canary_n ? static_cast<double>(ql_canary_ns) / ql_canary_n / 1000.0 : 0.0;
+                    const double ql_canary_min_us = ql_canary_n ? static_cast<double>(ql_canary_min) / 1000.0 : 0.0;
+                    std::fprintf(stderr, "[gs] [qlag] %u presents (%u lat): post->fwd mean %.1f ms max %.1f | fwd->done mean %.1f ms max %.1f | post->done mean %.1f ms max %.1f | gif %llu msgs %.2f MB %.1f ms | on_present %.1f ms | rp_calls %u busy %u idle %u | canary %.1f/%.1f us (%llu)\n",
+                                 ql_n, ql_lat_n, ql_lat_n ? ql_fwd_sum / ql_lat_n : 0.0, ql_fwd_max, ql_lat_n ? ql_f2d_sum / ql_lat_n : 0.0, ql_f2d_max, ql_lat_n ? ql_done_sum / ql_lat_n : 0.0, ql_done_max,
+                                 static_cast<unsigned long long>(ql_gif_msgs), ql_gif_bytes / 1048576.0, ql_gif_ms / ql_n, ql_present_ms / ql_n, ql_calls, ql_busy, ql_idle,
+                                 ql_canary_mean_us, ql_canary_min_us, static_cast<unsigned long long>(ql_canary_n));
+                    ql_n = ql_lat_n = ql_calls = ql_busy = ql_idle = 0;
+                    ql_gif_msgs = ql_gif_bytes = 0;
+                    ql_gif_ms = ql_present_ms = 0.0;
+                    ql_fwd_sum = ql_done_sum = ql_f2d_sum = 0.0;
+                    ql_fwd_max = ql_done_max = ql_f2d_max = 0.0;
+                    ql_canary_ns = ql_canary_n = 0; ql_canary_min = ~std::uint64_t{0};
+                }
+            }
             return Rendered::presented;
         }
     }
+    if (ql_on) ++ql_idle;
     return Rendered::idle;
 }
 

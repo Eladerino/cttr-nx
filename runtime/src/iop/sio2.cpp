@@ -736,6 +736,8 @@ namespace {
 // run ends while the game is in the middle of a save, or something went wrong) is still written, since it is what the game has,
 // but only after the file it replaces was copied, whatever the time since the last copy: so a whole card is never replaced by a
 // broken one without a copy, and the next run finds the file damaged and goes back to that copy.
+std::uint64_t g_card_retry_frame = 0;  // after a failed write: no new attempt before this frame (write_card)
+
 bool write_card_file(Card &c, bool hurry) {
     const std::string problem = card_problem(c.data.data(), c.data.size());
     static bool said = false;
@@ -793,9 +795,12 @@ void write_card(bool hurry) {
     if (!c.dirty.exchange(false)) return;  // another thread wrote it in the meantime
     c.quiet = 0;
     if (!write_card_file(c, hurry)) {
-        static bool complained = false;
-        if (!complained) std::fprintf(stderr, "[mc] cannot write %s (the card stays in memory and is tried again)\n", c.file.c_str());
-        complained = true;
+        static unsigned complained = 0;
+        if (complained < 3) std::fprintf(stderr, "[mc] cannot write %s (the card stays in memory and is tried again in about a minute)\n", c.file.c_str());
+        ++complained;
+        // a failed write costs the game a long stall (the whole card is written, then the rename is retried for a second): the next
+        // attempt waits 3000 frames instead of 50, so a card that cannot be written does not stall the game every 50 frames
+        g_card_retry_frame = ps2::frames_run() + 3000;
         c.dirty = true;
         return;
     }
@@ -810,6 +815,7 @@ void flush_cards() {
     Card &c = g_card;
     test_hook(c);
     if (!c.dirty || c.quiet.fetch_add(1) + 1 < 50) return;
+    if (ps2::frames_run() < g_card_retry_frame) return;
     write_card(false);
 }
 

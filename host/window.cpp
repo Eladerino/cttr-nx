@@ -57,7 +57,7 @@
 #include "ps2/os.hpp"
 #include "ps2/video.hpp"
 #include "stretch.hpp"
-#ifdef PS2_GPU
+#if defined(PS2_GPU) || defined(__SWITCH__)  // Switch: the deko3d native present takes the panel too
 #include "../runtime/src/gs/gpu/overlay.hpp"  // the quick menu's panel in the WebGPU present pass
 #endif
 // gpu::mode(): the renderer that actually initialised. Deliberately NOT under PS2_GPU: that guard is the
@@ -203,11 +203,35 @@ void destroy_metal_view() {
 #endif
 
 #ifdef __SWITCH__
+extern "C" void *nwindowGetDefault(void);  // libnx (NWindow *)
 extern "C" void switch_clocks_request(unsigned gpu_mhz);  // switch/switch_entry.cpp: hold this GPU clock now (0 = give it back to the system)
 extern "C" unsigned switch_clocks_gpu_now();  // switch/switch_entry.cpp: the GPU clock running now in MHz (0 = unknown) [READ-BACK, Step 4]
 #endif
+bool g_deko_present = false;  // D4 native present: the game's pictures go out through deko3d's swapchain, the SDL window is gone
 
 bool attach_gpu() {
+#ifdef __SWITCH__
+    // Checked before PS2_SDL_RENDERER: switch_entry always sets that one (there is no WebGPU surface on Switch).
+    // PS2_DEKO_PRESENT=1 (bridged): SDL's window holds the default NWindow through its EGL surface; destroying the window lets the
+    // surface go (SWITCH_DestroyWindow: SDL_EGL_DestroySurface, no nwindowClose), so deko3d can take the window for its swapchain.
+    // If deko3d cannot, a new SDL window is made and the SDL renderer path runs as before.
+    if (std::getenv("PS2_DEKO_PRESENT")) {
+        SDL_DestroyWindow(g_window);
+        g_window = nullptr;
+        ps2::WindowTarget t;
+        t.kind = ps2::WindowTarget::Nx;
+        t.surface = nwindowGetDefault();
+        t.width = 1280;
+        t.height = 720;
+        if (ps2::attach_window(t)) {
+            g_deko_present = true;
+            return true;
+        }
+        g_window = SDL_CreateWindow("cttr-nx", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, ps2::g_options.widescreen ? 1280 : 960, 720, 0);
+        std::fprintf(stderr, "[window] deko3d present unavailable: back to SDL (window %s)\n", g_window ? "remade" : SDL_GetError());
+        return false;
+    }
+#endif
     if (std::getenv("PS2_SDL_RENDERER")) return false;
     SDL_SysWMinfo info;
     SDL_VERSION(&info.version);
@@ -926,6 +950,11 @@ void toggle_fullscreen() {
 }
 
 void window_pixels(int &w, int &h) {
+    if (g_deko_present) {  // no SDL window: the swapchain's size
+        w = 1280;
+        h = 720;
+        return;
+    }
     w = h = 0;
     if (g_renderer) SDL_GetRendererOutputSize(g_renderer, &w, &h);
     else SDL_GetWindowSizeInPixels(g_window, &w, &h);
@@ -936,7 +965,7 @@ void menu_paint(bool show_again = true) {
     if (show_again) g_menu_redraw = true;
     g_overlay_on = g_menu.is_open() || !g_note_text.empty();
     if (!g_overlay_on) {
-#ifdef PS2_GPU
+#if defined(PS2_GPU) || defined(__SWITCH__)  // Switch: the deko3d native present takes the panel too
         if (g_gpu_present) ps2::gs::gpu::set_overlay(nullptr, 0, 0, 0, 0);
 #endif
         return;
@@ -1020,7 +1049,7 @@ void menu_paint(bool show_again = true) {
         quickmenu::Menu::draw_note(w, h, g_note_text, g_menu_picture);
     }
     const quickmenu::Picture &p = g_menu_picture;
-#ifdef PS2_GPU
+#if defined(PS2_GPU) || defined(__SWITCH__)  // Switch: the deko3d native present takes the panel too
     if (g_gpu_present) {
         ps2::gs::gpu::set_overlay(p.rgba.data(), static_cast<std::uint32_t>(p.width), static_cast<std::uint32_t>(p.height), static_cast<std::uint32_t>(p.x),
                                   static_cast<std::uint32_t>(p.y));
@@ -1053,7 +1082,7 @@ void draw_menu_sdl() {
 // the last picture once more, with the panel as it is now: the game sends no new ones while it waits
 void menu_show_again() {
     g_menu_redraw = false;
-#ifdef PS2_GPU
+#if defined(PS2_GPU) || defined(__SWITCH__)  // Switch: the deko3d native present takes the panel too
     if (g_gpu_present) {
         ps2::gs::gpu::present_again();
         return;
@@ -1746,11 +1775,27 @@ void show_pixels(const std::uint32_t *rgba, std::uint32_t w, std::uint32_t h) {
         g_tex_w = w;
         g_tex_h = h;
     }
+    // Window probe (D4 window stage, PS2_DEKO_PRESENTLOG): upload / draw / present split, sums over 300 pictures.
+    static const bool wprobe = std::getenv("PS2_DEKO_PRESENTLOG") != nullptr;
+    using wclock = std::chrono::steady_clock;
+    const auto w0 = wprobe ? wclock::now() : wclock::time_point{};
     SDL_UpdateTexture(g_texture, nullptr, rgba, static_cast<int>(w * 4));
+    const auto w1 = wprobe ? wclock::now() : wclock::time_point{};
     SDL_RenderClear(g_renderer);
     SDL_RenderCopy(g_renderer, g_texture, nullptr, nullptr);
     draw_menu_sdl();
+    const auto w2 = wprobe ? wclock::now() : wclock::time_point{};
     SDL_RenderPresent(g_renderer);
+    if (wprobe) {
+        static std::uint64_t s_up = 0, s_draw = 0, s_pres = 0, s_pres_max = 0, s_n = 0;
+        const auto w3 = wclock::now();
+        const auto us = [](wclock::time_point a, wclock::time_point b) { return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(b - a).count()); };
+        s_up += us(w0, w1); s_draw += us(w1, w2); s_pres += us(w2, w3); s_pres_max = std::max(s_pres_max, us(w2, w3));
+        if (++s_n == 300) {
+            std::fprintf(stderr, "[winprobe] 300 pictures %ux%u, ms per picture: update %.2f draw %.2f present %.2f (max %.2f)\n", w, h, s_up / 3e5, s_draw / 3e5, s_pres / 3e5, s_pres_max / 1e3);
+            s_up = s_draw = s_pres = s_pres_max = s_n = 0;
+        }
+    }
 }
 
 void present() {

@@ -8,6 +8,8 @@
 #include "ps2/state.hpp"
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -364,7 +366,16 @@ void end_runaway_kick(std::uint32_t address) {
     gs::queue::post(gs::queue::kGif, static_cast<std::uint32_t>(1 | kEndPacket), address, nullptr, 0);
 }
 
-void transfer(int path, const std::uint8_t *data, std::uint32_t qwc) {
+// r102 nested gif accumulator: time gif::transfer on the VU thread only
+// (gated on PS2_DEKO_PRESENTLOG in the transfer wrapper below). The VU
+// thread's kVif1 case snapshots this around vif::transfer_words to split
+// nested gif time out of the vu1 bucket. Defined at ps2::gif scope (NOT in
+// the anonymous namespace above) so it is the same entity as the extern in
+// gif.hpp — a definition inside the anonymous namespace would be a
+// different entity and make the name ambiguous.
+std::atomic<std::uint64_t> g_vu_gif_ns{0};
+
+void transfer_impl(int path, const std::uint8_t *data, std::uint32_t qwc) {
     if (path & kEndPacket) [[unlikely]] {  // the message above, should it come through the vector thread's queue
         end_runaway_kick(qwc);
         return;
@@ -391,6 +402,19 @@ void transfer(int path, const std::uint8_t *data, std::uint32_t qwc) {
         qwc -= done;
     }
     h.data.insert(h.data.end(), data, data + static_cast<std::size_t>(qwc) * 16);
+}
+
+// r102: nested gif accumulator. Gated on PS2_DEKO_PRESENTLOG (read once,
+// after main() sets the bridged keys) so the shipped path pays nothing:
+// role() is skipped when profiling is off, and only VU-thread calls are
+// timed. XGKICK calls transfer inline from vif::transfer_words on the VU
+// thread; the kVif1 case snapshots g_vu_gif_ns around it.
+void transfer(int path, const std::uint8_t *data, std::uint32_t qwc) {
+    static const bool prof = std::getenv("PS2_DEKO_PRESENTLOG") != nullptr;
+    if (!prof || gs::queue::role() != gs::queue::Role::Vu) { transfer_impl(path, data, qwc); return; }
+    const auto t0 = std::chrono::steady_clock::now();
+    transfer_impl(path, data, qwc);
+    g_vu_gif_ns.fetch_add(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count(), std::memory_order_relaxed);
 }
 
 void scan_signals(int path, const std::uint8_t *data, std::uint32_t qwc) { scan(g_scan[path], data, qwc); }

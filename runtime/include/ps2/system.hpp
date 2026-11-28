@@ -131,7 +131,7 @@ std::uint64_t frame_count();
 bool display_frame(std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height);
 
 struct WindowTarget {
-    enum Kind { X11, Wayland, Canvas, Win32, Metal } kind = X11;
+    enum Kind { X11, Wayland, Canvas, Win32, Metal, Nx } kind = X11;  // Nx: the Switch's default NWindow (surface), deko3d present
     void *display = nullptr;
     std::uint64_t window = 0;
     void *surface = nullptr;

@@ -4,6 +4,7 @@
 #include "fpu.hpp"
 #include "vu.hpp"
 
+extern "C" int ps2_vu_local_mode;  // vu_micro.cpp: generated VU1 code takes jumps into its own function directly when set
 #if defined(__SSE4_1__)
 #include <smmintrin.h>
 #elif defined(__SSE2__)
@@ -1142,7 +1143,7 @@ inline void efu(Vu0Regs &r, unsigned index, unsigned fs, unsigned fsf) {
 //    every value that becomes an operand goes through vopaque (no instruction, but the compiler no longer knows the value), except the
 //    constant vf00 and what comes from it alone (whole numbers) and the I register after a full vfix.
 // Without SSE4.1 (and on other processors) nothing changes: the helpers below are the old eager ones and vflush does nothing.
-#if defined(__SSE4_1__) && !defined(PS2_VU_NO_DAZ)
+#if (defined(__SSE4_1__) || defined(__aarch64__)) && !defined(PS2_VU_NO_DAZ)
 #define PS2_VU_DAZ 1
 #else
 #define PS2_VU_DAZ 0
@@ -1154,7 +1155,7 @@ PS2_VU_INLINE v4u vshadow_eager(const Reg128 &r) { return vfix(vload(r)); }
 PS2_VU_INLINE v4u vqd_eager(std::uint32_t q) { return vfix(vsplat(q)); }
 PS2_VU_INLINE void vhop(std::uint32_t &hop, std::uint32_t pc) { hop = pc; }
 
-#if PS2_VU_DAZ
+#if PS2_VU_DAZ && defined(__SSE4_1__)
 #define PS2_VU_BODY static __attribute__((noinline))
 inline constexpr unsigned kMxcsrDaz = 0x0040u;
 PS2_VU_INLINE v4u vopaque(v4u x) {
@@ -1244,6 +1245,74 @@ inline __attribute__((noinline)) void vefu(unsigned csr, Vu0Regs &r, unsigned in
     _mm_setcsr(csr);
     efu(r, index, fs, fsf);
     _mm_setcsr(csr | kMxcsrDaz);
+}
+#elif PS2_VU_DAZ && defined(__aarch64__)
+// AArch64 port of the block above (CTTR Switch build). FPCR.FZ (bit 24) is the counterpart of MXCSR.DAZ: Advanced SIMD and scalar
+// single-precision arithmetic reads a denormal operand as the zero with its sign; it also flushes a denormal result to that zero,
+// which the late flush below would do anyway (vflush_* are kept, they are cheap and exact either way).
+#define PS2_VU_BODY static __attribute__((noinline))
+inline constexpr std::uint64_t kFpcrFz = 1ull << 24;
+PS2_VU_INLINE v4u vopaque(v4u x) {
+    __asm__("" : "+w"(x));
+    return x;
+}
+PS2_VU_INLINE v4u vclamp(v4u x) {
+    const v4u u = __builtin_elementwise_min(x, vsplat(0xFF7FFFFFu));
+    return (v4u)__builtin_elementwise_min((v4i)u, (v4i)vsplat(0x7F7FFFFFu));
+}
+PS2_VU_INLINE v4u vclamp_result(v4f x) {
+    const v4f hi = (v4f)vsplat(0x7F7FFFFFu), lo = (v4f)vsplat(0xFF7FFFFFu);
+    return (v4u)__builtin_elementwise_max(__builtin_elementwise_min(x, hi), lo);
+}
+PS2_VU_INLINE v4u vflush_value(v4u x, v4u lanes) {
+    const v4u tiny = (v4u)((v4i)(x & 0x7FFFFFFFu) < (v4i)vsplat(0x00800000u));
+    return x & ~(tiny & lanes & 0x7FFFFFFFu);
+}
+PS2_VU_INLINE void vflush(Reg128 &r, v4u lanes) { vstore(r, vflush_value(vload(r), lanes)); }
+PS2_VU_INLINE v4u vflush_mul_value(v4u x, v4u lanes) { return vsel(x, (v4u)((v4f)x * (v4f)vopaque(vsplat(0x3F800000u))), lanes); }
+PS2_VU_INLINE void vflushd(Reg128 &r, v4u lanes) { vstore(r, vflush_mul_value(vload(r), lanes)); }
+PS2_VU_INLINE v4u vshadow(const Reg128 &r) { return vopaque(vclamp(vload(r))); }
+PS2_VU_INLINE v4u vqd(std::uint32_t q) { return vopaque(vclamp(vsplat(q))); }
+PS2_VU_INLINE v4u vaddd(v4u a, v4u b) { return vopaque(vclamp_result((v4f)a + (v4f)b)); }
+PS2_VU_INLINE v4u vsubd(v4u a, v4u b) { return vopaque(vclamp_result((v4f)a - (v4f)b)); }
+PS2_VU_INLINE v4u vmuld(v4u a, v4u b) { return vopaque(vclamp_result((v4f)a * (v4f)b)); }
+PS2_VU_INLINE v4u vmaddd(v4u acc, v4u a, v4u b) { return vaddd(acc, vclamp_result((v4f)a * (v4f)b)); }
+PS2_VU_INLINE v4u vmsubd(v4u acc, v4u a, v4u b) { return vsubd(acc, vclamp_result((v4f)a * (v4f)b)); }
+PS2_VU_INLINE std::uint64_t vfpcr_get() {
+    std::uint64_t v;
+    __asm__ volatile("mrs %0, fpcr" : "=r"(v));
+    return v;
+}
+PS2_VU_INLINE void vfpcr_set(std::uint64_t v) { __asm__ volatile("msr fpcr, %0" : : "r"(v) : "memory"); }
+inline std::uint64_t t_vu_fpcr = ~0ull;  // not thread_local: this build has no native TLS (PS2_SOFT_TLS); every thread starts with the same FPCR
+PS2_VU_INLINE unsigned vcsr() {
+    if (t_vu_fpcr == ~0ull) [[unlikely]] t_vu_fpcr = vfpcr_get() & ~kFpcrFz;
+    return static_cast<unsigned>(t_vu_fpcr);
+}
+struct VuDaz {
+    unsigned csr;
+    bool on = true;
+    VuDaz() : csr(vcsr()) { vfpcr_set(csr | kFpcrFz); }
+    ~VuDaz() {
+        if (on) vfpcr_set(csr);
+    }
+    VuDaz(const VuDaz &) = delete;
+    VuDaz &operator=(const VuDaz &) = delete;
+};
+inline __attribute__((noinline)) void vkick(unsigned csr, int unit, std::uint32_t address) {
+    vfpcr_set(csr);
+    vu::kick(unit, address);
+    vfpcr_set(csr | kFpcrFz);
+}
+inline __attribute__((noinline)) void vkick_last(VuDaz &daz, int unit, std::uint32_t address) {
+    vfpcr_set(daz.csr);
+    daz.on = false;
+    vu::kick(unit, address);
+}
+inline __attribute__((noinline)) void vefu(unsigned csr, Vu0Regs &r, unsigned index, unsigned fs, unsigned fsf) {
+    vfpcr_set(csr);
+    efu(r, index, fs, fsf);
+    vfpcr_set(csr | kFpcrFz);
 }
 #else
 #define PS2_VU_BODY static inline __attribute__((always_inline))

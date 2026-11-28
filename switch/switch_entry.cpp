@@ -25,11 +25,16 @@
 #include <cstring>
 #endif
 
+#include "load_stats.hpp"  // ps2::cost::set_iop_load (the IOP-load switch lives in system.cpp)
 #ifdef __SWITCH__
-#include <switch.h>  // the clock block below: PcvModuleId, ClkrstSession, clkrst*
+#include <switch.h>  // the clock block below (PcvModuleId, ClkrstSession, clkrst*) and the timers (svcGetInfo / CoreMask)
 #endif
 
 int ps2_host_main(int argc, char **argv);
+#ifdef __SWITCH__
+void switch_crash_report();  // host/switch_crash.cpp: prints the [crash] startup line
+
+#endif
 
 #ifdef __SWITCH__
 
@@ -154,6 +159,15 @@ int main(int, char **) {
     std::freopen("sdmc:/switch/cttr-ps2/stdout.log", "w", stdout);
     std::setvbuf(stderr, nullptr, _IONBF, 0);
     std::setvbuf(stdout, nullptr, _IOLBF, 0);
+#ifdef __SWITCH__
+    switch_crash_report();  // M3 passenger (ps22switch crash tooling): proves the fault handler is linked in
+#endif
+#ifdef __SWITCH__
+    // Timers (riders Q2, re-applied): read the process core mask once
+    // at startup, before the threads spawn in ps2_host_main().
+    // allowed == 0x7 -> 3 cores; allowed == 0xF -> 4 cores.
+    { u64 allowed = 0; const Result r = svcGetInfo(&allowed, InfoType_CoreMask, CUR_PROCESS_HANDLE, 0); std::fprintf(stderr, "[coremask] query=0x%x allowed=0x%llx\n", (unsigned)r, (unsigned long long)allowed); }
+#endif
     bool widescreen = true;  // the desktop launcher's default; config.txt's PS2_WIDESCREEN=0 drops the flag below
 #ifdef PS2_DEKO
     // The deko build chooses its backend the way gs.cpp always has, through
@@ -164,8 +178,11 @@ int main(int, char **) {
     //
     // The same pass bridges the other knobs the quick menu writes to
     // config.txt whose readers use std::getenv rather than ps2::os::env:
-    // PS2_MIPMAP, PS2_DECODE and PS2_GPU_STAT are copied verbatim (their
-    // readers test the value); PS2_NO_DEINTERLACE and PS2_VU_INTERPRET are
+    // PS2_MIPMAP, PS2_DECODE, PS2_GPU_STAT, PS2_VU_TIME,
+    // PS2_DEKO_PRESENTLOG and PS2_QUEUE_STATS are copied verbatim
+    // (their readers test the value; the throttle timer tests
+    // presence); PS2_NO_DEINTERLACE,
+    // PS2_VU_INTERPRET, PS2_VU_COUNT, PS2_VU_TIMER, PS2_VU_STAMP, PS2_VU0_STATS, PS2_IOP_LOAD and PS2_CORES are
     // set only when the config value is "1" (their readers test presence
     // alone, so any other value must leave the name unset); PS2_WIDESCREEN
     // is not an environment knob at all — it is read into `widescreen`
@@ -197,6 +214,34 @@ int main(int, char **) {
                 if (*value) setenv("PS2_DECODE", value, 1);
             } else if (const char *value = value_of("PS2_GPU_STAT")) {
                 if (*value) setenv("PS2_GPU_STAT", value, 1);
+            } else if (const char *value = value_of("PS2_VU_TIME")) {
+                if (*value) setenv("PS2_VU_TIME", value, 1);
+            } else if (const char *value = value_of("PS2_DEKO_PRESENTLOG")) {
+                if (*value) setenv("PS2_DEKO_PRESENTLOG", value, 1);
+            } else if (const char *value = value_of("PS2_QUEUE_STATS")) {
+                if (*value) setenv("PS2_QUEUE_STATS", value, 1);
+            } else if (const char *value = value_of("PS2_CORES")) {
+                if (std::strcmp(value, "1") == 0) setenv("PS2_CORES", "1", 1);
+            } else if (const char *value = value_of("PS2_VU_COUNT")) {
+                if (std::strcmp(value, "1") == 0) setenv("PS2_VU_COUNT", "1", 1);
+            } else if (const char *value = value_of("PS2_VU_TIMER")) {
+                if (std::strcmp(value, "1") == 0) setenv("PS2_VU_TIMER", "1", 1);
+            } else if (const char *value = value_of("PS2_VU_STAMP")) {
+                if (std::strcmp(value, "1") == 0) setenv("PS2_VU_STAMP", "1", 1);
+            } else if (const char *value = value_of("PS2_VU_CHECK")) {
+                if (std::strcmp(value, "1") == 0) setenv("PS2_VU_CHECK", "1", 1);
+            } else if (const char *value = value_of("PS2_VU_NOHANDOFF")) {
+                if (std::strcmp(value, "1") == 0) setenv("PS2_VU_NOHANDOFF", "1", 1);
+            } else if (const char *value = value_of("PS2_ASYNC_PRESENT")) {
+                if (std::strcmp(value, "1") == 0 || std::strcmp(value, "2") == 0) setenv("PS2_ASYNC_PRESENT", value, 1);  // 2 = in-boot A/B
+            } else if (const char *value = value_of("PS2_DEKO_PRESENT")) {
+                if (std::strcmp(value, "1") == 0) setenv("PS2_DEKO_PRESENT", "1", 1);
+            } else if (const char *value = value_of("PS2_CLOCK_WATCH_MS")) {
+                if (*value) setenv("PS2_CLOCK_WATCH_MS", value, 1);
+            } else if (const char *value = value_of("PS2_VU0_STATS")) {
+                if (std::strcmp(value, "1") == 0) setenv("PS2_VU0_STATS", "1", 1);
+            } else if (const char *value = value_of("PS2_IOP_LOAD")) {
+                if (std::strcmp(value, "1") == 0) { setenv("PS2_IOP_LOAD", "1", 1); ps2::cost::set_iop_load(true); }
             } else if (const char *value = value_of("PS2_NO_DEINTERLACE")) {
                 if (std::strcmp(value, "1") == 0) setenv("PS2_NO_DEINTERLACE", "1", 1);
             } else if (const char *value = value_of("PS2_VU_INTERPRET")) {

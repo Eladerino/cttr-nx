@@ -16,7 +16,7 @@ struct DisplaySource {
 };
 
 struct SurfaceTarget {
-    enum Kind { X11, Wayland, Canvas, Win32, Metal } kind;
+    enum Kind { X11, Wayland, Canvas, Win32, Metal, Nx } kind;  // Nx: the Switch's default NWindow (surface), for the deko3d swapchain
     void *display;
     std::uint64_t window;
     void *surface;

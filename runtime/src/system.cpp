@@ -64,6 +64,8 @@ namespace ps2 {
 Cpu g_cpu;
 Options g_options;
 
+bool cost::g_on = false;  // the single strong definition of the IOP-load switch (see load_stats.hpp)
+
 bool frame_capture_requested(std::uint64_t frame) {
     if (g_options.frame_every && frame % g_options.frame_every == 0) return true;
     return std::binary_search(g_options.frame_capture_frames.begin(), g_options.frame_capture_frames.end(), frame);
@@ -522,7 +524,10 @@ void sync_vu_thread() {
     if (!gs::queue::vu_active()) return;
     const std::uint32_t seen = g_vu_fence.load();
     gs::queue::vu().post(gs::queue::kVuFence, 0, 0, nullptr, 0);
+    static const bool timed = std::getenv("PS2_DEKO_PRESENTLOG") != nullptr;
+    const auto t0 = timed ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
     while (g_vu_fence.load() == seen) gs::queue::wait(g_vu_fence, seen);
+    if (timed) gs::note_vu_wait(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count());
 }
 
 void machine_state(state::Stream &s) {
@@ -785,6 +790,15 @@ int __stdcall SetProcessInformation(void *, int, void *, unsigned long);
 unsigned long __stdcall GetCurrentProcessorNumber(void);
 }
 #endif
+// r102: svcGetCurrentProcessorNumber is a libnx SVC wrapper (switch/
+// kernel/svc.h). It is declared here on non-Windows only — __SWITCH__ is
+// NOT defined by the TU compile (llvm-mingw clang++), so gating on it
+// would leave the declaration (and the core_sample branch below) dead.
+#ifndef _WIN32
+extern "C" {
+unsigned int svcGetCurrentProcessorNumber(void);
+}
+#endif
 
 namespace {
 
@@ -856,7 +870,38 @@ void core_sample(Who who) {
     }
     g_core_log.last_print = t;
 #else
-    (void)who;
+    // r102: Switch tally branch (the _WIN32 body above is unchanged).
+    // The #else IS the Switch branch in this codebase (only Windows and
+    // Switch targets) — do NOT gate it on __SWITCH__, which the TU
+    // compile (llvm-mingw clang++) does not define.
+    // Samples from the VU thread (per 64 messages), prints from there;
+    // counts core migrations. PS2_CORES needs the switch_entry bridge.
+    static const bool on = !os::env("PS2_CORES").empty();
+    if (!on) return;
+    const unsigned int cpu = svcGetCurrentProcessorNumber();
+    const int w = static_cast<int>(who);
+    g_core_log.seen[w][cpu & 63u].fetch_add(1, std::memory_order_relaxed);
+    static std::atomic<unsigned int> last_core[3] = {~0u, ~0u, ~0u};
+    static std::atomic<std::uint32_t> moved[3];
+    const unsigned int prev = last_core[w].exchange(cpu, std::memory_order_relaxed);
+    if (prev != ~0u && prev != cpu) moved[w].fetch_add(1, std::memory_order_relaxed);
+    if (who != Who::Vu) return;   // print from the VU thread on Switch
+    const std::uint64_t t = static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
+    if (t - g_core_log.last_print < 3000) return;
+    if (g_core_log.last_print) {
+        static const char *const kNames[3] = {"emulation", "vector units", "window"};
+        for (int i = 0; i < 3; ++i) {
+            std::uint32_t total = 0, n[64];
+            for (int c = 0; c < 64; ++c) total += n[c] = g_core_log.seen[i][c].exchange(0);
+            if (!total) continue;
+            std::string line;
+            for (int c = 0; c < 64; ++c)
+                if (n[c] * 50 >= total) line += " #" + std::to_string(c) + ":" + std::to_string(n[c] * 100 / total) + "%";
+            line += " moves " + std::to_string(moved[i].exchange(0)) + " (" + std::to_string(total) + " samples)";
+            std::fprintf(stderr, "[cores] %-12s%s\n", kNames[i], line.c_str());
+        }
+    }
+    g_core_log.last_print = t;
 #endif
 }
 
@@ -968,6 +1013,22 @@ void run_vu_thread() {
     // (present, download, state, reset, ...) at once with what came before it. The order of the messages stays as it was.
     gs::queue::Ring &out = gs::queue::render();
     static const int batch = [] { const std::string v = os::env("PS2_HANDOVER_BATCH"); return v.empty() ? 2 : std::atoi(v.c_str()); }();
+    // r101 VU-thread phase split (PRESENTLOG-gated): time the drain-loop
+    // work per 300 kPresent forwards into VU1 execution / kGif forwarding /
+    // render-ring forwarding / flush / idle, plus the residual. The VU
+    // thread is the only writer, so plain statics are safe.
+    static const bool ph_timed = std::getenv("PS2_DEKO_PRESENTLOG") != nullptr;
+    static std::uint64_t ph_vu1_ns = 0, ph_gif_ns = 0, ph_fwd_ns = 0, ph_flush_ns = 0, ph_idle_ns = 0;
+    static std::uint32_t ph_presents = 0, ph_vu1_calls = 0, ph_gif_msgs = 0;
+    static std::uint64_t ph_gif_bytes = 0, ph_window_start_ns = 0;
+    // r102: nested gif time (kVif1 only, see the case below), fixed-work
+    // canary accumulators, ring backlog at each present forward.
+    static std::uint64_t ph_gif_nested_ns = 0;
+    static std::uint64_t ph_canary_ns = 0, ph_canary_n = 0, ph_canary_min = ~std::uint64_t{0};
+    static volatile std::uint32_t ph_canary_sink = 0;
+    static std::uint64_t ph_vu_pend_last = 0, ph_vu_pend_max = 0, ph_render_pend_last = 0, ph_render_pend_max = 0;
+    std::uint64_t msg_n = 0;   // messages popped this thread (core_sample per 64, canary per 256)
+    auto ph_now_ns = [] { return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count()); };
     for (;;) {
         gs::queue::Header h;
         const std::uint8_t *payload = nullptr;
@@ -976,9 +1037,21 @@ void run_vu_thread() {
         if (batch) out.hold();
         while (in.peek(h, payload)) {
             switch (h.type) {
-            case gs::queue::kVif1: vif::transfer_words(1, reinterpret_cast<const std::uint32_t *>(payload), h.arg0); break;
+            case gs::queue::kVif1: {
+                const std::uint64_t t0 = ph_timed ? ph_now_ns() : 0;
+                const std::uint64_t g0 = ph_timed ? gif::g_vu_gif_ns.load(std::memory_order_relaxed) : 0;
+                vif::transfer_words(1, reinterpret_cast<const std::uint32_t *>(payload), h.arg0);
+                if (ph_timed) {
+                    const std::uint64_t nested = gif::g_vu_gif_ns.load(std::memory_order_relaxed) - g0;
+                    ph_vu1_ns += (ph_now_ns() - t0) - nested;
+                    ph_gif_ns += nested;
+                    ph_gif_nested_ns += nested;
+                    ++ph_vu1_calls;
+                }
+                break;
+            }
             case gs::queue::kVif1Write: vif::write(1, h.arg0, h.arg1); break;
-            case gs::queue::kGif: gif::transfer(static_cast<int>(h.arg0), payload, h.arg1); break;
+            case gs::queue::kGif: { const std::uint64_t t0 = ph_timed ? ph_now_ns() : 0; gif::transfer(static_cast<int>(h.arg0), payload, h.arg1); if (ph_timed) { ph_gif_ns += ph_now_ns() - t0; ++ph_gif_msgs; ph_gif_bytes += h.bytes; } break; }
             case gs::queue::kPath3Idle: gif::vif1_idle(); break;
             case gs::queue::kGifReset:
                 gif::drop_held();
@@ -992,15 +1065,71 @@ void run_vu_thread() {
                 g_vu_fence.fetch_add(1);
                 gs::queue::notify(g_vu_fence);
                 break;
-            default: gs::queue::render().post(static_cast<gs::queue::Type>(h.type), h.arg0, h.arg1, payload, h.bytes); break;
+            default: {
+                const std::uint64_t t0 = ph_timed ? ph_now_ns() : 0;
+                if (h.type == gs::queue::kPresent) gs::note_present_forwarded(h.arg1);
+                gs::queue::render().post(static_cast<gs::queue::Type>(h.type), h.arg0, h.arg1, payload, h.bytes);
+                if (ph_timed) {
+                    ph_fwd_ns += ph_now_ns() - t0;
+                    if (h.type == gs::queue::kPresent) {
+                        // r102: ring backlog at each present forward.
+                        ph_vu_pend_last = gs::queue::vu().pending_bytes();
+                        ph_render_pend_last = gs::queue::render().pending_bytes();
+                        if (ph_vu_pend_last > ph_vu_pend_max) ph_vu_pend_max = ph_vu_pend_last;
+                        if (ph_render_pend_last > ph_render_pend_max) ph_render_pend_max = ph_render_pend_last;
+                        if (ph_presents == 0) ph_window_start_ns = ph_now_ns();
+                        if (++ph_presents >= 300) {
+                            const std::uint64_t t1 = ph_now_ns();
+                            const double wall_ms = static_cast<double>(t1 - ph_window_start_ns) / 1e6;
+                            const double vu1 = static_cast<double>(ph_vu1_ns) / 300.0 / 1e6;
+                            const double gif = static_cast<double>(ph_gif_ns) / 300.0 / 1e6;
+                            const double fwd = static_cast<double>(ph_fwd_ns) / 300.0 / 1e6;
+                            const double flush = static_cast<double>(ph_flush_ns) / 300.0 / 1e6;
+                            const double idle = static_cast<double>(ph_idle_ns) / 300.0 / 1e6;
+                            const double other = wall_ms / 299.0 - (vu1 + gif + fwd + flush + idle);   // r102: 299 intervals between 300 forwards
+                            const double gif_nested = static_cast<double>(ph_gif_nested_ns) / 300.0 / 1e6;
+                            const double canary_mean_us = ph_canary_n ? static_cast<double>(ph_canary_ns) / ph_canary_n / 1000.0 : 0.0;
+                            const double canary_min_us = ph_canary_n ? static_cast<double>(ph_canary_min) / 1000.0 : 0.0;
+                            std::fprintf(stderr, "[gs] [vuphase] 300 presents: vu1 %.1f ms, gif %.1f ms, fwd %.1f ms, flush %.1f ms, idle %.1f ms, other %.1f ms | vu1 %u calls, gif %u msgs %.2f MB, gif-nested %.1f ms, vu-pend %llu/%llu B, render-pend %llu/%llu B, canary %.1f/%.1f us (%llu)\n",
+                                vu1, gif, fwd, flush, idle, other, ph_vu1_calls / 300, ph_gif_msgs / 300, static_cast<double>(ph_gif_bytes) / 300.0 / 1048576.0, gif_nested,
+                                static_cast<unsigned long long>(ph_vu_pend_last), static_cast<unsigned long long>(ph_vu_pend_max), static_cast<unsigned long long>(ph_render_pend_last), static_cast<unsigned long long>(ph_render_pend_max),
+                                canary_mean_us, canary_min_us, static_cast<unsigned long long>(ph_canary_n));
+                            gs::queue::dump_vu_stats();   // r102: [queue vu] dump even when the thread never sleeps
+                            vu::prof_report(300);   // vuprof: per-program table at the [vuphase] window boundary
+                            ph_vu1_ns = ph_gif_ns = ph_fwd_ns = ph_flush_ns = ph_idle_ns = 0;
+                            ph_presents = ph_vu1_calls = ph_gif_msgs = 0;
+                            ph_gif_bytes = 0;
+                            ph_gif_nested_ns = 0;
+                            ph_canary_ns = ph_canary_n = 0; ph_canary_min = ~std::uint64_t{0};
+                            ph_vu_pend_last = ph_vu_pend_max = ph_render_pend_last = ph_render_pend_max = 0;
+                            ph_window_start_ns = 0;
+                        }
+                    }
+                }
+                break;
+            }
             }
             in.pop(h);
+            // r102: sample per message (the top-of-loop core_sample is
+            // nearly dead on a saturated thread — a pass rarely finishes).
+            ++msg_n;
+            if ((msg_n & 63) == 0) core_sample(Who::Vu);
+            if (ph_timed && (msg_n & 255) == 0) {
+                const auto t0 = std::chrono::steady_clock::now();
+                std::uint32_t x = 0x9E3779B9u;
+                for (int i = 0; i < 20000; ++i) x = x * 1664525u + 1013904223u;  // ~80 us dependent chain, no memory traffic
+                ph_canary_sink = x;
+                const std::uint64_t ns = static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count());
+                ph_canary_ns += ns; ++ph_canary_n; if (ns < ph_canary_min) ph_canary_min = ns;
+            }
             if (batch == 1 || (h.type != gs::queue::kVif1 && h.type != gs::queue::kVif1Write && h.type != gs::queue::kGif && h.type != gs::queue::kPath3Idle)) {
+                const std::uint64_t t0 = ph_timed ? ph_now_ns() : 0;
                 out.flush();
+                if (ph_timed) ph_flush_ns += ph_now_ns() - t0;
                 if (batch) out.hold();
             }
         }
-        out.flush();
+        { const std::uint64_t t0 = ph_timed ? ph_now_ns() : 0; out.flush(); if (ph_timed) ph_flush_ns += ph_now_ns() - t0; }
         const auto start = std::chrono::steady_clock::now();
         bool found = false;
         if (spin_us > 0) {
@@ -1011,7 +1140,11 @@ void run_vu_thread() {
 #endif
             }
         }
-        if (!found) in.wait_for_work(50);
+        if (!found) {
+            const std::uint64_t t0 = ph_timed ? ph_now_ns() : 0;
+            in.wait_for_work(50);
+            if (ph_timed) ph_idle_ns += ph_now_ns() - t0;
+        }
         g_vu_idle_ms.store(g_vu_idle_ms.load() + std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
     }
 }
@@ -1033,15 +1166,35 @@ Rendered render_pending(bool surface, const std::function<void(const std::uint32
     }
     core_sample(Who::Render);
     crash::test_poll(crash::Thread::Gpu);
+    // Window probe (D4 window stage, PS2_DEKO_PRESENTLOG): splits on_present into quick / before_present / the frame
+    // (display or copy_frame: submit + drain + read back) / copy (the host's upload + present). Window sums over 300 presents.
+    static const bool wprobe = std::getenv("PS2_DEKO_PRESENTLOG") != nullptr;
     return gs::render_pending([&](const gs::DisplayRegs &regs) {
+        using wclock = std::chrono::steady_clock;
+        static std::uint64_t w_quick = 0, w_before = 0, w_frame = 0, w_copy = 0, w_n = 0, w_frame_max = 0, w_copy_max = 0;
+        const auto w0 = wprobe ? wclock::now() : wclock::time_point{};
         quick::on_present(regs);  // the picture for an F9 report is taken here, on the thread that may read the GPU
+        const auto w1 = wprobe ? wclock::now() : wclock::time_point{};
         if (before_present) before_present();
-        if (surface) {
-            gs::present(regs);
-            if (!copy) return;
-        }
+        const auto w2 = wprobe ? wclock::now() : wclock::time_point{};
+        bool got = false;
         std::uint32_t width = 0, height = 0;
-        if (copy && (g_options.sync_pictures ? gs::display(regs, frame, width, height) : gs::copy_frame(regs, frame, width, height))) copy(frame.data(), width, height);
+        if (surface) gs::present(regs);  // the GPU presents itself (deko3d swapchain on Switch): "frame" is the whole present
+        if (!surface || copy)
+            got = copy && (g_options.sync_pictures ? gs::display(regs, frame, width, height) : gs::copy_frame(regs, frame, width, height));
+        const auto w3 = wprobe ? wclock::now() : wclock::time_point{};
+        if (got) copy(frame.data(), width, height);
+        if (wprobe) {
+            const auto w4 = wclock::now();
+            const auto us = [](wclock::time_point a, wclock::time_point b) { return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(b - a).count()); };
+            w_quick += us(w0, w1); w_before += us(w1, w2); w_frame += us(w2, w3); w_copy += us(w3, w4);
+            w_frame_max = std::max(w_frame_max, us(w2, w3)); w_copy_max = std::max(w_copy_max, us(w3, w4));
+            if (++w_n == 300) {
+                std::fprintf(stderr, "[onpresent] 300 presents, ms per present: quick %.2f before %.2f frame %.2f (max %.2f) copy %.2f (max %.2f) sync_pictures %d\n",
+                             w_quick / 3e5, w_before / 3e5, w_frame / 3e5, w_frame_max / 1e3, w_copy / 3e5, w_copy_max / 1e3, g_options.sync_pictures ? 1 : 0);
+                w_quick = w_before = w_frame = w_copy = w_n = w_frame_max = w_copy_max = 0;
+            }
+        }
     }, budget_ms);
 }
 

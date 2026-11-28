@@ -679,17 +679,7 @@ var<private> snapshot_hi: u32 = 0u;
 // pixel off at SCALE > 1, and the picture blended over the frame draws a blocky fringe around everything with contrast. Digital
 // Devil Saga blends the last frame, 0.2 % larger and half a pixel off, over each new one (an afterimage glow); exact 1:1 copies
 // are unchanged.
-//
-// D4 shader-source port, L5: the three sampling bools (rt_copy, sharp_sprite, upscaled_source) ride in one flags word --
-// the ca2_sflags pattern in the deko GLSL -- so one register instead of three spans the texture peak's front edge.
-// Same values, set and read at the same points; the accessors below keep every call site's spelling.
-var<private> g_smpflags: u32 = 0u;
-const SF_RTCOPY: u32 = 1u;
-const SF_SHARP: u32 = 2u;
-const SF_UPSCALED: u32 = 4u;
-fn rt_copy() -> bool { return (g_smpflags & SF_RTCOPY) != 0u; }
-fn sharp_sprite() -> bool { return (g_smpflags & SF_SHARP) != 0u; }
-fn upscaled_source() -> bool { return (g_smpflags & SF_UPSCALED) != 0u; }
+var<private> rt_copy: bool = false;
 
 fn load_texel(l: Loc, k: u32) -> u32 {
     if (l.word >= snapshot_lo && l.word < snapshot_hi) {
@@ -756,18 +746,6 @@ fn fetch_at(s: Setup, x: u32, y: u32, k: u32) -> u32 {
     return convert(s, load_texel(addr(s.tf, x, y), k));
 }
 
-// D4 shader-source port, L4: fetch_at with the sample state (dec, tw) hoisted by the caller. sample()'s bilinear
-// burst evaluates s.dec and s.tw once and passes them down, instead of each of the four fetch_at calls re-reading
-// the setup's fields across the load burst. Same values, same index arithmetic; fetch_at above keeps the unhoisted
-// form for its other callers. (In the deko GLSL this is fetch_at_h(x, y, k, dec, tw) fed by X_dec()/X_tw(), which
-// carry the mip level_setup's override; here the level adjustment already lives in the Setup sample() was handed.)
-fn fetch_at_h(s: Setup, x: u32, y: u32, k: u32, dec: u32, tw: u32) -> u32 {
-    if (dec != 0xFFFFFFFFu) {
-        return decoded[min(dec + (y << tw) + x, arrayLength(&decoded) - 1u)];
-    }
-    return convert(s, load_texel(addr(s.tf, x, y), k));
-}
-
 fn convert(s: Setup, raw: u32) -> u32 {
     switch s.tpsm {
         case 0x00u, 0x30u {
@@ -828,7 +806,8 @@ fn tap32(s: Setup, page: u32, n: u32, k: u32) -> u32 {
 // colour is the texel's own and the edges stay smooth. A sprite that copies an upscaled picture one to one gets closer to the
 // picture's own samples too (plain bilinear blends each with the same sample of the neighbouring pixel).
 override SHARP: u32 = 0u;
-// (D4 shader-source port, L5: sharp_sprite / upscaled_source live in g_smpflags above, set in shade_at.)
+var<private> sharp_sprite: bool = false;
+var<private> upscaled_source: bool = false;
 
 fn sharpen(f: f32) -> f32 {
     return clamp((f - 0.5) * f32(SCALE) * 0.5 * f32(SHARP) + 0.5, 0.0, 1.0);
@@ -854,13 +833,13 @@ fn sample_upscaled(s: Setup, uin: f32, vin: f32) -> u32 {
 }
 
 fn sample(s: Setup, uin: f32, vin: f32, k: u32) -> u32 {
-    if (rt_copy()) {
+    if (rt_copy) {
         return sample_scaled(s, uin, vin);
     }
     if (!has(s, F_BILINEAR)) {
         return fetch(s, i32(floor(uin)), i32(floor(vin)), k);
     }
-    if (SCALE > 1u && upscaled_source()) {
+    if (SCALE > 1u && upscaled_source) {
         return sample_upscaled(s, uin, vin);
     }
     let u = uin - 0.5;
@@ -869,7 +848,7 @@ fn sample(s: Setup, uin: f32, vin: f32, k: u32) -> u32 {
     let y0 = i32(floor(v));
     var fx = u - f32(x0);
     var fy = v - f32(y0);
-    if (sharp_sprite()) {
+    if (sharp_sprite) {
         fx = sharpen(fx);
         fy = sharpen(fy);
     }
@@ -889,10 +868,7 @@ fn sample(s: Setup, uin: f32, vin: f32, k: u32) -> u32 {
         let nyb = spread_y(yb);
         return blend4(tap32(s, pxa + pya, nxa | nya, k), tap32(s, pxb + pya, nxb | nya, k), tap32(s, pxa + pyb, nxa | nyb, k), tap32(s, pxb + pyb, nxb | nyb, k), fx, fy);
     }
-    // D4 shader-source port, L4: the sample state is hoisted once for the burst below.
-    let s_dec = s.dec;
-    let s_tw = s.tw;
-    return blend4(fetch_at_h(s, xa, ya, k, s_dec, s_tw), fetch_at_h(s, xb, ya, k, s_dec, s_tw), fetch_at_h(s, xa, yb, k, s_dec, s_tw), fetch_at_h(s, xb, yb, k, s_dec, s_tw), fx, fy);
+    return blend4(fetch_at(s, xa, ya, k), fetch_at(s, xb, ya, k), fetch_at(s, xa, yb, k), fetch_at(s, xb, yb, k), fx, fy);
 }
 
 // Mip level n of the texture as a setup of its own (raster.cpp, level_setup): its base pointer and buffer width from the table, its size
@@ -1063,16 +1039,10 @@ struct Attr {
     z: u32,
 }
 
-// D4 shader-source port, L3: no carried pixel places. The frame and depth places are derived in plot() at their
-// use clusters from the setup's own format words (s.ff / s.zf) instead of being worked out in the walk at a set-up
-// change and carried across the whole span; addr() is deterministic integer arithmetic on the same words, so every
-// derived place is bit-identical to the carried one. (In the deko GLSL the same derivation reads the staged copy's
-// format words through R_ff() / R_zf(); the register saving is a property of that layer -- the setup is plot's
-// by-value parameter here, so this file states the lever, and the GLSL is where it pays.)
-// D4 shader-source port, L2R: the depth test stays at the head, before the texture branch -- this file's own order,
-// parity-proven through r55-r57 -- with L3's derivation style: zl is derived inline at the compare and again at the
-// store, so it never spans the texture branch and the L2 register saving is kept. Fragments failing the early test
-// pay one cheap addr() evaluation and no texture.
+// The frame and depth places of this thread's pixel for the current set-up (raster, worked out again only when the set-up changes): they
+// depend on nothing else, and working them out for every shape cost two table reads, each a trip to memory before the pixel's own.
+var<private> pix_fl: Loc;
+var<private> pix_zl: Loc;
 
 fn plot(s: Setup, x: i32, y: i32, k: u32, at: Attr) {
     if (x < s.scax0 || x > s.scax1 || y < s.scay0 || y > s.scay1) {
@@ -1088,14 +1058,13 @@ fn plot(s: Setup, x: i32, y: i32, k: u32, at: Attr) {
     let ux = u32(x);
     let uy = u32(y);
     let z = min(at.z, s.zmax);
-    // D4 shader-source port, L2R: the head `zl` declaration is left dead (the compiler removes it); the compare
-    // below and the store at the tail each derive the depth place inline instead of carrying it.
+    let fl = pix_fl;
     var zl = Loc(0u, 0u, 0u);
 
     var dst = 0u;
     var have_dst = false;
     if (has(s, F_DATE)) {
-        dst = read_frame(s, addr(s.ff, ux, uy), k);
+        dst = read_frame(s, fl, k);
         have_dst = true;
         if (((dst & 0x80000000u) != 0u) != has(s, F_DATM)) {
             return;
@@ -1108,8 +1077,9 @@ fn plot(s: Setup, x: i32, y: i32, k: u32, at: Attr) {
         if (ztst == 0u) {
             return;
         }
+        zl = pix_zl;
         if (ztst != 1u) {
-            let old = load_at(addr(s.zf, ux, uy), k) & s.zmax;
+            let old = load_at(zl, k) & s.zmax;
             if ((ztst == 2u && z < old) || (ztst == 3u && z <= old)) {
                 return;
             }
@@ -1275,8 +1245,6 @@ fn plot(s: Setup, x: i32, y: i32, k: u32, at: Attr) {
         }
     }
 
-    // D4 shader-source port, L3: the frame place is derived here, at the write cluster, not carried from the head.
-    let fl = addr(s.ff, ux, uy);
     if (write_fb) {
         let colclamp = has(s, F_COLCLAMP);
         if (has(s, F_ABE) && (!has(s, F_PABE) || (a & 0x80) != 0)) {
@@ -1339,7 +1307,7 @@ fn plot(s: Setup, x: i32, y: i32, k: u32, at: Attr) {
         write_frame(s, fl, k, u32(r) | (u32(g) << 8u) | (u32(b) << 16u) | (out_a << 24u), mask);
     }
     if (write_z && zte) {
-        store(addr(s.zf, ux, uy), k, z);
+        store(zl, k, z);
     }
 }
 
@@ -1374,13 +1342,12 @@ fn edge_in(w: f32, inclusive: u32) -> bool {
 }
 
 fn shade_at(p: u32, s: Setup, x: i32, y: i32, k: u32, px: f32, py: f32) {
-    // D4 shader-source port, L5: the sampling bools live in g_smpflags (see the accessors above).
-    g_smpflags = g_smpflags & ~SF_RTCOPY;
+    rt_copy = false;
     // word 1: the kind of shape in the low byte, bit 8 when the texture is an upscaled picture the GS drew (gpu.cpp, kUpscaledSource)
     let kind = data[p + 1u] & 0xFFu;
-    g_smpflags = select(g_smpflags & ~SF_UPSCALED, g_smpflags | SF_UPSCALED, (data[p + 1u] & 0x100u) != 0u);
+    upscaled_source = (data[p + 1u] & 0x100u) != 0u;
     var at: Attr;
-    g_smpflags = g_smpflags & ~SF_SHARP;
+    sharp_sprite = false;
     switch kind {
         case 0u {
             let x0 = fat(p + 4u);
@@ -1470,7 +1437,7 @@ fn shade_at(p: u32, s: Setup, x: i32, y: i32, k: u32, px: f32, py: f32) {
                 dv = dv / q * f32(1u << s.th);
             }
             // one texel to one pixel at the PS2's resolution (within 2 %): 2D art drawn at its own size
-            g_smpflags = select(g_smpflags & ~SF_SHARP, g_smpflags | SF_SHARP, SHARP != 0u && SCALE > 1u && abs(abs(du) - abs(dx)) <= abs(dx) * 0.02 && abs(abs(dv) - abs(dy)) <= abs(dy) * 0.02);
+            sharp_sprite = SHARP != 0u && SCALE > 1u && abs(abs(du) - abs(dx)) <= abs(dx) * 0.02 && abs(abs(dv) - abs(dy)) <= abs(dy) * 0.02;
             // The GS samples a pixel at its top left corner, and 2D art is laid out for that: a sprite from x.5 with texels from u.5
             // puts every pixel on a texel centre. Upscaled, the samples x, x + 1/SCALE ... spread from that corner
             // across the pixel, so half of them fell between two texels and blended them: text was soft and half a pixel off. Each
@@ -1480,11 +1447,11 @@ fn shade_at(p: u32, s: Setup, x: i32, y: i32, k: u32, px: f32, py: f32) {
             var uy = py + centre;
             let direct = s.tpsm == 0x00u || s.tpsm == 0x01u || s.tpsm == 0x02u || s.tpsm == 0x0Au || s.tpsm >= 0x30u;
             // (a bilinear read of an upscaled picture is exact one to one by itself: snapped, all its samples would read the same spot)
-            let point = has(s, F_TME) && (!has(s, F_BILINEAR) || (direct && !upscaled_source())) && !mip_levels(s);
+            let point = has(s, F_TME) && (!has(s, F_BILINEAR) || (direct && !upscaled_source)) && !mip_levels(s);
             let near_x = abs(abs(du) - abs(dx)) <= abs(dx) * 0.05;
             let near_y = abs(abs(dv) - abs(dy)) <= abs(dy) * 0.05;
             let exact = abs(du) >= abs(dx) * 0.999 && abs(dv) >= abs(dy) * 0.999;
-            g_smpflags = select(g_smpflags & ~SF_RTCOPY, g_smpflags | SF_RTCOPY, SCALE > 1u && has(s, F_TME) && direct && s.dec == 0xFFFFFFFFu && near_x && near_y && !exact);
+            rt_copy = SCALE > 1u && has(s, F_TME) && direct && s.dec == 0xFFFFFFFFu && near_x && near_y && !exact;
             if (point && abs(du) >= abs(dx) * 0.999) {
                 ux = f32(x);
             }
@@ -1501,7 +1468,7 @@ fn shade_at(p: u32, s: Setup, x: i32, y: i32, k: u32, px: f32, py: f32) {
             // line along that edge (button icons cut from a sheet get a dark line under them). Keep the sample within the native
             // pixels the sprite covers: inside it still blends smoothly, at its edges it ends on its own texels as at native size.
             // (An upscaled picture read by its own samples needs no such clamp: they lie inside the native pixels the sprite covers.)
-            if (SCALE > 1u && !upscaled_source()) {
+            if (SCALE > 1u && !upscaled_source) {
                 let ax = ceil(min(x0, x0 + dx));
                 let ay = ceil(min(y0, y0 + dy));
                 ux = clamp(ux, ax, max(ax, ceil(max(x0, x0 + dx)) - 1.0));
@@ -1638,8 +1605,8 @@ fn raster(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id) l
                 s.mip_at = mips + si * MIP_WORDS;
                 s.mip = data[s.mip_at];
             }
-            // D4 shader-source port, L3: the pixel places are not worked out here; plot derives them at their use
-            // clusters from the setup's format words (s.ff / s.zf).
+            pix_fl = addr(s.ff, u32(x), u32(y));
+            pix_zl = addr(s.zf, u32(x), u32(y));
             last_setup = si;
         }
         let lo = data[p + 2u];

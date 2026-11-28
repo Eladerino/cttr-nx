@@ -20,6 +20,10 @@ void set_tops(std::uint32_t top, std::uint32_t itop);
 void code_changed(int unit);
 Vu0Regs &regs(int unit);
 std::uint64_t interpreted_calls();
+// r102: interpreted instructions executed by VU1 (per-unit hoist of run_fast's `total`).
+std::uint64_t vu1_instruction_total();
+// vuprof: per-program VU1 table report (one [vuprog] line per 300 presents, called from the VU thread at the [vuphase] window boundary).
+void prof_report(unsigned presents);
 // XGKICK packets that did not end within VU1's data memory (see gif::end_runaway_kick), and the end-of-run line of which program sent them.
 std::uint64_t runaway_kicks();
 void runaway_summary();

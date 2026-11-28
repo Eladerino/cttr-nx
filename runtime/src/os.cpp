@@ -42,6 +42,23 @@ bool move_replacing(const std::string &from, const std::string &to, std::string 
 #else
     std::error_code error;
     std::filesystem::rename(path(from), path(to), error);
+    if (error && std::filesystem::exists(path(to))) {
+        // The Switch's SD card (FAT through libnx) does not rename over an existing file: the old file steps aside first
+        // ("<to>.old"), the new one takes its name, and only then is the old one removed (a cut in between leaves both, never neither).
+        std::error_code e2;
+        const std::filesystem::path old = path(to + ".old");
+        std::filesystem::remove(old, e2);
+        std::filesystem::rename(path(to), old, e2);
+        if (!e2) {
+            std::filesystem::rename(path(from), path(to), error);
+            if (error) {
+                std::error_code e3;
+                std::filesystem::rename(old, path(to), e3);  // put the old file back
+            } else {
+                std::filesystem::remove(old, e2);
+            }
+        }
+    }
     if (error) {
         if (why) *why = error.message();
         return false;

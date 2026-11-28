@@ -1,0 +1,53 @@
+# Switch build (deko3d card path)
+
+`deko-build.sh` builds the Switch NRO on top of a full CMake build. It recompiles the translation units this port
+changes, swaps them into a copy of the Release runtime archive and the host objects, links
+`build-switch-deko/cttr-nx.nro` and stages a ready SD-card folder in `build-switch-deko/stage/switch/cttr-ps2/`:
+
+```
+cttr-nx.nro
+config.txt      (release/config.txt)
+prompts.bin     (assets/prompts/prompts.bin: the Switch button prompts)
+shaders/        (13 DKSH files: the card path and the raster set)
+```
+
+```
+LLVM_MINGW_ROOT=<llvm-mingw root> ./deko-build.sh
+```
+
+Inputs from the full build (override with `REL_LIB`, `HOST_OBJ`, `GAME_LIB`): `build-switch-rel/libps2runtime.a`,
+`build-switch-host/obj/`, and `build-switch-game/libps2game.a`, the game library recompiled from your own disc. Nothing of
+the game is in this repository.
+
+## What it compiles
+
+- **Renderer**: `gs.cpp`, `gpu.cpp`, `tiles.cpp`, `hwstat.cpp` and the card path `hwdraw_deko.cpp` (draws on the GPU with
+  deko3d; `HWSRC=gpu_hw_stubs` builds without it).
+- **VU thread and data path**: `system.cpp`, `queue.cpp`, `gif.cpp`, `vu_micro.cpp` (compiled VU0 microprograms when the game
+  library has them, local VU1 dispatch), `vif.cpp` (fast masked unpack), `disc.cpp` (the button prompt swap), `os.cpp`,
+  `iop/sio2.cpp`.
+- **Host**: the quick menu, window, keys and cheats; `switch_entry.cpp` (config bridges, clock hold) and the crash report.
+
+## config.txt
+
+`release/config.txt` is the shipping set: `PS2_SCALE=1`, `PS2_NO_LOG_COPY=1`, `PS2_DEKO_PRESENT=1` (present through deko3d's
+swapchain), `PS2_GPU_HW=1` (the card path), `PS2_GPU_HW_SWITCH_MIN=0`, `PS2_GPU_HW_Z32=1`, `PS2_GPU_HW_DEC=0`.
+
+## Shaders
+
+`runtime/src/gs/gpu/card_shaders/` holds the sources (`card/` the hardware-draw pipeline, `na/`, `lite/`, `tc/` the raster
+variants) and `prebuilt/`, the 13 DKSH files the build stages by default (`SHA256SUMS` lists them).
+`CARD_SHADERS=source ./deko-build.sh` builds them from source instead (`build-all.sh`, uam 1.1.0). The nine card shaders and
+`raster` / `raster_mip` rebuild byte-identical; `raster_lite` and `raster_tc` were compiled from earlier states of the `lite`
+and `tc` sources, so the prebuilt files stay the reference for those two until their sources are pinned again.
+
+## The game library's VU code
+
+The game library is generated from your disc and is never committed, but the steps are:
+
+1. Record the VU1 and VU0 microprograms the game runs (`PS2_VU_RECORD` / `PS2_VU0_RECORD` on a play session).
+2. `vurecomp <vu1 recordings> <out> --vu0-dir <vu0 recordings>` (`recomp/vurecomp_gen.cpp`) turns them into C++.
+3. `python3 scripts/vu/localdisp.py <out> <out-ld>` lets generated VU1 code jump to its own labels directly instead of going
+   back through the interpreter.
+4. Compile the result into the game library with `runtime/include/ps2/vu_ops.hpp` (its AArch64 path sets FPCR.FZ for the VU's
+   denormals-are-zero behaviour).

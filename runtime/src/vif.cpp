@@ -383,6 +383,80 @@ constexpr FastUnpack kFastMode[4][4][2] = {
 
 constexpr const FastUnpack (*kFastUnpack[4])[4][2] = {kFastMode<0>, kFastMode<1>, kFastMode<2>, kFastMode<3>};
 
+// fastmask (CTTR perf, Nov 27 2026): the generic UNPACK loop for WL <= CL (no fill writes), with each element read by its format
+// instead of bit by bit, and the mask's lane codes worked out once per command. Same bytes and row registers as the generic loop
+// (host fuzz test vifsplit/fm/fm-test.cpp). The masked V2/V3-32 and V4-5 unpacks of CTTR's park take ~12 ms a frame in the generic loop.
+template <std::uint32_t Bits, std::uint32_t Components, bool V45>
+void unpack_lanes(std::uint8_t *mem, std::uint32_t wrapmask, std::uint32_t addr, std::uint32_t wl, std::uint32_t cl, const std::uint8_t *bytes,
+                  std::uint32_t num, bool usn, bool masked, std::uint32_t mask, std::uint32_t mode, std::uint32_t *row, const std::uint32_t *col) {
+    std::uint8_t code[4][4];
+    for (std::uint32_t r = 0; r < 4; ++r)
+        for (std::uint32_t j = 0; j < 4; ++j) code[r][j] = masked ? static_cast<std::uint8_t>((mask >> ((r * 4 + j) * 2)) & 3u) : 0u;
+    constexpr std::uint32_t stride = V45 ? 2u : Components * Bits / 8u;
+    std::uint32_t cycle = 0;
+    for (std::uint32_t n = 0; n < num; ++n) {
+        const std::uint8_t *p = bytes + static_cast<std::size_t>(n) * stride;
+        std::uint32_t value[4] = {0, 0, 0, 0};
+        if constexpr (V45) {
+            std::uint16_t c;
+            std::memcpy(&c, p, 2);
+            value[0] = (c & 0x1Fu) << 3;
+            value[1] = ((c >> 5) & 0x1Fu) << 3;
+            value[2] = ((c >> 10) & 0x1Fu) << 3;
+            value[3] = ((c >> 15) & 1u) << 7;
+        } else {
+            for (std::uint32_t j = 0; j < Components; ++j) {
+                if constexpr (Bits == 32) {
+                    std::memcpy(&value[j], p + j * 4, 4);
+                } else if constexpr (Bits == 16) {
+                    std::uint16_t h;
+                    std::memcpy(&h, p + j * 2, 2);
+                    value[j] = usn ? h : static_cast<std::uint32_t>(static_cast<std::int32_t>(static_cast<std::int16_t>(h)));
+                } else {
+                    value[j] = usn ? p[j] : static_cast<std::uint32_t>(static_cast<std::int32_t>(static_cast<std::int8_t>(p[j])));
+                }
+            }
+            if constexpr (Components == 1) value[1] = value[2] = value[3] = value[0];
+            else if constexpr (Components == 2) { value[2] = value[0]; value[3] = value[1]; }
+        }
+        std::uint8_t *q = mem + static_cast<std::size_t>(addr & wrapmask) * 16;
+        const std::uint32_t mrow = cycle < 3u ? cycle : 3u;
+        for (std::uint32_t j = 0; j < 4; ++j) {
+            const std::uint32_t m = code[mrow][j];
+            if (m == 3) continue;
+            std::uint32_t out;
+            if (m == 1) out = row[j];
+            else if (m == 2) out = col[mrow];
+            else if (mode == 1) out = value[j] + row[j];
+            else if (mode == 2) { out = value[j] + row[j]; row[j] = out; }
+            else if (mode == 3) { out = value[j]; row[j] = out; }
+            else out = value[j];
+            std::memcpy(q + j * 4, &out, 4);
+        }
+        ++addr;
+        if (++cycle >= wl) {
+            addr += cl - wl;
+            cycle = 0;
+        }
+    }
+}
+
+// The fastmask form of an UNPACK with WL <= CL: true when it ran.
+inline bool unpack_fastmask(std::uint32_t vn, std::uint32_t vl, std::uint8_t *mem, std::uint32_t wrapmask, std::uint32_t addr, std::uint32_t wl, std::uint32_t cl,
+                            const std::uint8_t *bytes, std::uint32_t num, bool usn, bool masked, std::uint32_t mask, std::uint32_t mode, std::uint32_t *row, const std::uint32_t *col) {
+    if (wl > cl) return false;
+#define FM(B, C) unpack_lanes<B, C, false>(mem, wrapmask, addr, wl, cl, bytes, num, usn, masked, mask, mode, row, col)
+    if (vn == 3 && vl == 3) { unpack_lanes<16, 4, true>(mem, wrapmask, addr, wl, cl, bytes, num, usn, masked, mask, mode, row, col); return true; }
+    const std::uint32_t bits = vl == 0 ? 32u : vl == 2 ? 8u : 16u;
+    switch (bits * 8 + vn) {
+    case 256: FM(32, 1); break; case 257: FM(32, 2); break; case 258: FM(32, 3); break; case 259: FM(32, 4); break;
+    case 128: FM(16, 1); break; case 129: FM(16, 2); break; case 130: FM(16, 3); break; case 131: FM(16, 4); break;
+    case 64: FM(8, 1); break; case 65: FM(8, 2); break; case 66: FM(8, 3); break; default: FM(8, 4); break;
+    }
+#undef FM
+    return true;
+}
+
 void unpack(int unit, std::uint32_t cmd, const std::uint32_t *data, const Ctx &c) {
     Unit &u = c.u;
     const bool dry = c.dry;
@@ -415,6 +489,10 @@ void unpack(int unit, std::uint32_t cmd, const std::uint32_t *data, const Ctx &c
     const std::uint32_t wrap = vu_qwords(unit);
     if (!masked && !(wl > cl) && !(vn == 3 && vl == 3)) {
         kFastUnpack[u.mode][vl][vn][usn ? 1 : 0](mem, wrap - 1, addr, wl, cl - wl, reinterpret_cast<const std::uint8_t *>(data), num, u.row);
+        u.num = 0;
+        return;
+    }
+    if (unpack_fastmask(vn, vl, mem, wrap - 1, addr, wl, cl, reinterpret_cast<const std::uint8_t *>(data), num, usn, masked, u.mask, u.mode, u.row, u.col)) {
         u.num = 0;
         return;
     }

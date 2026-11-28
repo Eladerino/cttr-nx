@@ -48,6 +48,10 @@ struct Upper {
     int target = -1;
     unsigned mask = 0;
     bool normalized = false;
+    // (vurecomp 15) write-back removal: `stored` says u.post still writes r.vf (so the shadow sync reads it back as before);
+    // `shadow_set` says u.post already assigned the shadow (so the sync must not run).
+    bool stored = false;
+    bool shadow_set = false;
     std::vector<int> shadow_reads;
     // The lazy clean-up (generate()): `arith` is an add, subtract or multiply done as float instructions, whose result may hold a
     // denormal that stands for a zero; `raw_reads` are the registers and lanes whose bits this instruction reads as they are.
@@ -71,8 +75,16 @@ std::string lane_mask(unsigned d) {
     return mask + "}";
 }
 
-Upper upper(std::uint32_t hi, bool flags_live, bool exact = false, bool late_flags = false) {
+Upper upper(std::uint32_t hi, bool flags_live, bool exact = false, bool late_flags = false, const std::set<int> *bit_live = nullptr) {
     Upper u;
+    // (vurecomp 15) a register whose raw bits are read as integers or copied as bits (ITOF/MTIR/MR32 sources, FTOI/0x3D
+    // destinations, MOVE closure) keeps r.vf current; the rest live in their shadows. nullptr means the old behavior.
+    const auto live = [&](int reg) -> bool { return bit_live && reg > 0 && bit_live->count(reg); };
+    // A vector register read as a shadow (vf00 stays the constant, VU0 keeps the raw register).
+    const auto vshreg = [&](unsigned i) -> std::string {
+        if (exact || !i) return vreg(i);
+        return shadow(static_cast<int>(i));
+    };
     // late_flags: the program reads the MAC flags but never the status, or only its low four bits with FSAND (see FlagPipeV in
     // vu_ops.hpp): a live flag site keeps its result in the flag pipe, and the MAC and status are worked out where a reader or a
     // way out of the program needs them.
@@ -157,20 +169,34 @@ Upper upper(std::uint32_t hi, bool flags_live, bool exact = false, bool late_fla
     }
     if (kind == Nop) return u;
     if (kind == Clip) {
-        u.pre = std::format("const std::uint32_t uclip = clip_value(r, r.vf[{}], r.vf[{}].w[3]); ", fs, ft);
+        // (vurecomp 15) clip reads float lanes: make r.vf current from the shadows first (bit-live registers are already current).
+        if (!exact) {
+            if (fs && !live(static_cast<int>(fs))) u.pre += std::format("vstore(r.vf[{}], {}); ", fs, shadow(static_cast<int>(fs)));
+            if (ft && !live(static_cast<int>(ft))) u.pre += std::format("vstore(r.vf[{}], {}); ", ft, shadow(static_cast<int>(ft)));
+        }
+        u.pre += std::format("const std::uint32_t uclip = clip_value(r, r.vf[{}], r.vf[{}].w[3]); ", fs, ft);
         u.post = "r.clip = uclip; fl.set_clip(uclip, fl.t); ";
         return u;
     }
     unsigned d = dest;
     if (kind == Opmula || kind == Opmsub) d = 0xE;
     if ((d == 0 && !(exact && flags)) || (target == 0 && !(flags && flags_live))) return u;
+    // (vurecomp 15) scalar-path operands come from the shadows (vf00 lanes stay constants, VU0 keeps the raw register).
     const auto b = [&](int i) -> std::string {
         switch (src) {
-        case Vec: return vf(ft, i);
-        case Bc: return vf(ft, static_cast<int>(bc));
+        case Vec: return (exact || !ft) ? vf(ft, i) : std::format("{}[{}]", shadow(static_cast<int>(ft)), i);
+        case Bc: return (exact || !ft) ? vf(ft, static_cast<int>(bc)) : std::format("{}[{}]", shadow(static_cast<int>(ft)), static_cast<int>(bc));
         case Q: return "r.q";
         default: return "r.i";
         }
+    };
+    // (vurecomp 15) a scalar lane read (shadow lane for VU1, raw register for VU0 or vf00) and the acc lane.
+    const auto slane = [&](unsigned reg, int lane_index) -> std::string {
+        if (exact || !reg) return vf(reg, lane_index);
+        return std::format("{}[{}]", shadow(static_cast<int>(reg)), lane_index);
+    };
+    const auto acc_lane = [&](int lane_index) -> std::string {
+        return exact ? std::format("r.acc.w[{}]", lane_index) : std::format("nacc[{}]", lane_index);
     };
     const std::string dst = target == kAcc ? "r.acc" : std::format("r.vf[{}]", target);
     const bool vector = !exact && (kind == Add || kind == Sub || kind == Mul || kind == Madd || kind == Msub || kind == Max || kind == Min || kind == Abs || kind == Ftoi || kind == Itof);
@@ -216,14 +242,17 @@ Upper upper(std::uint32_t hi, bool flags_live, bool exact = false, bool late_fla
         }
     }
     if (vector) {
+        // (vurecomp 15) MAX/MINI/ABS/FTOI read their operands as shadows now (r.vf is no longer current); ITOF keeps the raw
+        // register (its source is bit-live, so r.vf is current there).
+        const bool raw_operands = kind == Itof;
         std::string vb;
         switch (src) {
-        case Vec: vb = vreg(ft); break;
-        case Bc: vb = std::format("vsplat({})", vf(ft, static_cast<int>(bc))); break;
+        case Vec: vb = raw_operands ? vreg(ft) : vshreg(ft); break;
+        case Bc: vb = (raw_operands || !ft) ? std::format("vsplat({})", vf(ft, static_cast<int>(bc))) : std::format("vsplat({}[{}])", vshreg(ft), static_cast<int>(bc)); break;
         case Q: vb = "vsplat(r.q)"; break;
         default: vb = "vsplat(r.i)"; break;
         }
-        const std::string vs = vreg(fs);
+        const std::string vs = raw_operands ? vreg(fs) : vshreg(fs);
         // MAX, MINI, ABS and ITOF take the bits as they are (FTOI cleans its operand itself, so it does not care).
         const auto reads = [&](unsigned reg, unsigned lanes) {
             if (reg && lanes) u.raw_reads.emplace_back(static_cast<int>(reg), lanes);
@@ -249,8 +278,12 @@ Upper upper(std::uint32_t hi, bool flags_live, bool exact = false, bool late_fla
             u.sets_flags = true;
             return u;
         }
-        if (d == 0xF) u.post += std::format("vstore({}, uv); ", dst);
-        else u.post += std::format("vstore({0}, vsel(vload({0}), uv, {1})); ", dst, lane_mask(d));
+        // (vurecomp 15) the result stays in the shadow: no per-op store, except for bit-live targets (and VU0), whose r.vf stays current.
+        if (exact || live(target)) {
+            if (d == 0xF) u.post += std::format("vstore({}, uv); ", dst);
+            else u.post += std::format("vstore({0}, vsel(vload({0}), uv, {1})); ", dst, lane_mask(d));
+            u.stored = true;
+        }
         u.sets_flags = flags;
         if (flags && flags_live) u.post += set_flags("uv", d);
         return u;
@@ -271,12 +304,12 @@ Upper upper(std::uint32_t hi, bool flags_live, bool exact = false, bool late_fla
         case Itof: e = std::format("fp::from_fixed(r.vf[{}].sw[{}], {})", fs, i, frac); break;
         case Opmula: {
             static const int a[3] = {1, 2, 0}, c[3] = {2, 0, 1};
-            e = std::format("{}({}, {})", exact ? "fp::mul" : "mul", vf(fs, a[i]), vf(ft, c[i]));
+            e = std::format("{}({}, {})", exact ? "fp::mul" : "mul", slane(fs, a[i]), slane(ft, c[i]));
             break;
         }
         case Opmsub: {
             static const int a[3] = {1, 2, 0}, c[3] = {2, 0, 1};
-            e = (exact ? std::format("fp::sub(r.acc.w[{}], fp::mul({}, {}))", i, vf(fs, a[i]), vf(ft, c[i])) : std::format("msub(r.acc.w[{}], {}, {})", i, vf(fs, a[i]), vf(ft, c[i])));
+            e = (exact ? std::format("fp::sub(r.acc.w[{}], fp::mul({}, {}))", i, vf(fs, a[i]), vf(ft, c[i])) : std::format("msub({}, {}, {})", acc_lane(i), slane(fs, a[i]), slane(ft, c[i])));
             break;
         }
         default: break;
@@ -291,18 +324,28 @@ Upper upper(std::uint32_t hi, bool flags_live, bool exact = false, bool late_fla
         u.sets_flags = true;
         return u;
     }
-    for (int i = 0; i < 4; ++i)
-        if (lane(d, i)) u.post += std::format("{}.w[{}] = u{}; ", dst, i, kLane[i]);
+    // (vurecomp 15) scalar results stay in the shadow unless live flags (or VU0) need r.vf current for the flag value.
+    if (exact || (flags && flags_live)) {
+        for (int i = 0; i < 4; ++i)
+            if (lane(d, i)) u.post += std::format("{}.w[{}] = u{}; ", dst, i, kLane[i]);
+        u.stored = true;
+    } else {
+        for (int i = 0; i < 4; ++i)
+            if (lane(d, i)) u.post += std::format("{}[{}] = u{}; ", shadow(target), i, kLane[i]);
+        u.shadow_set = true;
+    }
     u.sets_flags = flags;
     if (flags && flags_live) u.post += set_flags(late_flags ? std::format("vload({})", dst) : dst, d);
     return u;
 }
 
-std::string lanes_copy(unsigned dest, const std::string &to, const std::string &from_qword) {
+std::string lanes_copy(unsigned dest, const std::string &to, const std::string &from_qword, const std::string &shadow_to = {}) {
     if (dest == 0xF) return std::format("std::memcpy(&{}, {}, 16); ", to, from_qword);
     if (dest == 0) return {};
     // A few lanes of a register: one blend of the whole register. Separate 4-byte stores into the register would make the next
     // 16-byte read of it wait until they have all reached the cache (no store forwarding from several small stores to one big load).
+    // (vurecomp 15) with a shadow, the loaded lanes blend into it through a scratch register, exactly as vshadow(r.vf) would read them.
+    if (!shadow_to.empty()) return std::format("{{ Reg128 vslb; vstore(vslb, vload_ptr({})); {} = vsel({}, vshadow(vslb), {}); }} ", from_qword, shadow_to, shadow_to, lane_mask(dest));
     return std::format("vstore({0}, vsel(vload({0}), vload_ptr({1}), {2})); ", to, from_qword, lane_mask(dest));
 }
 
@@ -319,6 +362,8 @@ struct Lower {
     // Runs after the upper instruction of the pair has committed its flags (FSSET, upstream b7371e8)
     std::string after_upper;
     int writes = -1;
+    // (vurecomp 15) write-back removal: l.code already assigned the shadow, so the emit-loop reload must not run.
+    bool shadow_set = false;
     bool reads_flags = false, reads_status = false;
     // FSAND with a mask inside the low four bits: reads only the flags of one result, which FlagPipeV keeps (status_low()).
     bool reads_status_low = false;
@@ -329,9 +374,29 @@ struct Lower {
     std::vector<std::pair<int, unsigned>> raw_reads;
 };
 
-Lower lower(std::uint32_t w, std::uint32_t pc, std::uint32_t code_mask = kMask, bool unit0 = false) {
+Lower lower(std::uint32_t w, std::uint32_t pc, std::uint32_t code_mask = kMask, bool unit0 = false, const std::set<int> *bit_live = nullptr) {
     const std::uint32_t kMask = code_mask;
     Lower l;
+    // (vurecomp 15) see upper(): bit-live registers keep r.vf current, the rest live in their shadows. nullptr means the old behavior.
+    const auto live = [&](int reg) -> bool { return bit_live && reg > 0 && bit_live->count(reg); };
+    const auto vshreg = [&](unsigned i) -> std::string {
+        if (!i) return "v4u{0u, 0u, 0u, 0x3F800000u}";
+        return shadow(static_cast<int>(i));
+    };
+    const auto lane_read = [&](unsigned reg, unsigned lane_index) -> std::string {
+        if (unit0 || !reg) return std::format("r.vf[{}].w[{}]", reg, lane_index);
+        return std::format("{}[{}]", shadow(static_cast<int>(reg)), lane_index);
+    };
+    // (vurecomp 15) a VU-memory load into a register: a full load memcpys to r.vf as before; a partial load into a non-bit-live
+    // register blends into its shadow instead, and marks the shadow set.
+    const auto load_copy = [&](unsigned d, unsigned reg) -> std::string {
+        if (!reg) return {};
+        if (!unit0 && d != 0xF && d != 0 && !live(static_cast<int>(reg))) {
+            l.shadow_set = true;
+            return lanes_copy(d, std::format("r.vf[{}]", reg), "q", shadow(static_cast<int>(reg)));
+        }
+        return lanes_copy(d, std::format("r.vf[{}]", reg), "q");
+    };
     const unsigned dest = (w >> 21) & 15u, it = (w >> 16) & 15u, is = (w >> 11) & 15u, id = (w >> 6) & 15u;
     const unsigned ft = (w >> 16) & 31u, fs = (w >> 11) & 31u;
     const std::int32_t imm11 = static_cast<std::int32_t>(w << 21) >> 21;
@@ -357,7 +422,14 @@ Lower lower(std::uint32_t w, std::uint32_t pc, std::uint32_t code_mask = kMask, 
         switch (index) {
         case 0x30:
             if (ft) l.writes = static_cast<int>(ft);
-            if (ft && dest) c = std::format("vstore(r.vf[{0}], vsel(vload(r.vf[{0}]), vload(r.vf[{1}]), {2})); ", ft, fs, lane_mask(dest));
+            if (ft && dest) {
+                if (!unit0 && !live(static_cast<int>(ft))) {
+                    c = std::format("{} = vsel({}, {}, {}); ", shadow(static_cast<int>(ft)), shadow(static_cast<int>(ft)), vshreg(fs), lane_mask(dest));
+                    l.shadow_set = true;
+                } else {
+                    c = std::format("vstore(r.vf[{0}], vsel(vload(r.vf[{0}]), vload(r.vf[{1}]), {2})); ", ft, fs, lane_mask(dest));
+                }
+            }
             if (ft && dest) reads(fs, dest);
             break;
         case 0x31:
@@ -365,41 +437,60 @@ Lower lower(std::uint32_t w, std::uint32_t pc, std::uint32_t code_mask = kMask, 
             if (ft && dest) reads(fs, 0xFu);
             if (ft && dest) {
                 // the lanes turned by one place: x gets y, y gets z, z gets w, w gets x
-                c = std::format("{{ const v4u m = vload(r.vf[{1}]); vstore(r.vf[{0}], vsel(vload(r.vf[{0}]), v4u{{m[1], m[2], m[3], m[0]}}, {2})); }} ", ft, fs, lane_mask(dest));
+                if (!unit0 && !live(static_cast<int>(ft))) {
+                    c = std::format("{{ const v4u m = {}; {} = vsel({}, v4u{{m[1], m[2], m[3], m[0]}}, {}); }} ", vshreg(fs), shadow(static_cast<int>(ft)), shadow(static_cast<int>(ft)), lane_mask(dest));
+                    l.shadow_set = true;
+                } else {
+                    c = std::format("{{ const v4u m = vload(r.vf[{1}]); vstore(r.vf[{0}], vsel(vload(r.vf[{0}]), v4u{{m[1], m[2], m[3], m[0]}}, {2})); }} ", ft, fs, lane_mask(dest));
+                }
             }
             break;
         case 0x34:
             if (ft) l.writes = static_cast<int>(ft);
             c = std::format("{{ const std::uint8_t *q = qword(mem, r.vi[{}]); ", is);
-            if (ft) c += lanes_copy(dest, std::format("r.vf[{}]", ft), "q");
+            if (ft) c += load_copy(dest, ft);
             c += std::format("set_vi(r, {}, r.vi[{}] + 1u); }} ", is, is);
             break;
         case 0x35:
             reads(fs, dest);
-            c = std::format("{{ std::uint8_t *q = qword(mem, r.vi[{}]); ", it) + lanes_store(dest, "q", std::format("r.vf[{}]", fs)) +
+            // (vurecomp 15) the store reads r.vf: make it current from the shadow first (bit-live sources are already current).
+            if (!unit0 && fs && !live(static_cast<int>(fs))) c = std::format("vstore(r.vf[{}], {}); ", fs, shadow(static_cast<int>(fs)));
+            c += std::format("{{ std::uint8_t *q = qword(mem, r.vi[{}]); ", it) + lanes_store(dest, "q", std::format("r.vf[{}]", fs)) +
                 std::format("set_vi(r, {}, r.vi[{}] + 1u); }} ", it, it);
             break;
         case 0x36:
             if (ft) l.writes = static_cast<int>(ft);
             c = std::format("{{ set_vi(r, {}, r.vi[{}] - 1u); const std::uint8_t *q = qword(mem, r.vi[{}]); ", is, is, is);
-            if (ft) c += lanes_copy(dest, std::format("r.vf[{}]", ft), "q");
+            if (ft) c += load_copy(dest, ft);
             c += "} ";
             break;
         case 0x37:
             reads(fs, dest);
-            c = std::format("{{ set_vi(r, {}, r.vi[{}] - 1u); std::uint8_t *q = qword(mem, r.vi[{}]); ", it, it, it) +
+            // (vurecomp 15) the store reads r.vf: make it current from the shadow first (bit-live sources are already current).
+            if (!unit0 && fs && !live(static_cast<int>(fs))) c = std::format("vstore(r.vf[{}], {}); ", fs, shadow(static_cast<int>(fs)));
+            c += std::format("{{ set_vi(r, {}, r.vi[{}] - 1u); std::uint8_t *q = qword(mem, r.vi[{}]); ", it, it, it) +
                 lanes_store(dest, "q", std::format("r.vf[{}]", fs)) + "} ";
             break;
-        case 0x38: c = std::format("{{ const std::uint32_t qb = fl.begin_q(r); vu::div(r, r.vf[{}].w[{}], r.vf[{}].w[{}]); fl.end_q(r, qb, 7u); }} ", fs, fsf, ft, ftf); break;
-        case 0x39: c = std::format("{{ const std::uint32_t qb = fl.begin_q(r); vu::sqrt(r, r.vf[{}].w[{}]); fl.end_q(r, qb, 7u); }} ", ft, ftf); break;
-        case 0x3A: c = std::format("{{ const std::uint32_t qb = fl.begin_q(r); vu::rsqrt(r, r.vf[{}].w[{}], r.vf[{}].w[{}]); fl.end_q(r, qb, 13u); }} ", fs, fsf, ft, ftf); break;
+        // (vurecomp 15) div/sqrt/rsqrt read float lanes: from the shadows now (vf00 lanes stay the raw register).
+        case 0x38: c = std::format("{{ const std::uint32_t qb = fl.begin_q(r); vu::div(r, {}, {}); fl.end_q(r, qb, 7u); }} ", lane_read(fs, fsf), lane_read(ft, ftf)); break;
+        case 0x39: c = std::format("{{ const std::uint32_t qb = fl.begin_q(r); vu::sqrt(r, {}); fl.end_q(r, qb, 7u); }} ", lane_read(ft, ftf)); break;
+        case 0x3A: c = std::format("{{ const std::uint32_t qb = fl.begin_q(r); vu::rsqrt(r, {}, {}); fl.end_q(r, qb, 13u); }} ", lane_read(fs, fsf), lane_read(ft, ftf)); break;
         case 0x3B: c = "fl.flush_q(r); "; break;
         case 0x3C: reads(fs, 8u >> fsf); c = std::format("set_vi(r, {}, r.vf[{}].w[{}]); ", it, fs, fsf); break;
         case 0x3D:
             if (ft) l.writes = static_cast<int>(ft);
             if (ft) {
                 c = std::format("{{ const std::uint32_t v = static_cast<std::uint32_t>(static_cast<std::int32_t>(static_cast<std::int16_t>(r.vi[{}]))); ", is);
-                if (dest) c += std::format("vstore(r.vf[{0}], vsel(vload(r.vf[{0}]), vsplat(v), {1})); ", ft, lane_mask(dest));
+                if (dest) {
+                    // (vurecomp 15) an immediate is integer bits: its destination is bit-live, so this shadow form is unreachable
+                    // for VU1 — kept correct (clamped) in case the bit-live set ever changes.
+                    if (!unit0 && !live(static_cast<int>(ft))) {
+                        c += std::format("{} = vsel({}, vopaque(vclamp(vsplat(v))), {}); ", shadow(static_cast<int>(ft)), shadow(static_cast<int>(ft)), lane_mask(dest));
+                        l.shadow_set = true;
+                    } else {
+                        c += std::format("vstore(r.vf[{0}], vsel(vload(r.vf[{0}]), vsplat(v), {1})); ", ft, lane_mask(dest));
+                    }
+                }
                 c += "} ";
             }
             break;
@@ -418,17 +509,27 @@ Lower lower(std::uint32_t w, std::uint32_t pc, std::uint32_t code_mask = kMask, 
         case 0x40:
             if (ft) l.writes = static_cast<int>(ft);
             c = "r.r = vu::rand_next(r.r); ";
-            if (ft) for (int i = 0; i < 4; ++i) if (lane(dest, i)) c += std::format("r.vf[{}].w[{}] = r.r | fp::kOne; ", ft, i);
+            if (ft) for (int i = 0; i < 4; ++i) if (lane(dest, i)) {
+                if (!unit0 && !live(static_cast<int>(ft))) { c += std::format("{}[{}] = r.r | fp::kOne; ", shadow(static_cast<int>(ft)), i); l.shadow_set = true; }
+                else c += std::format("r.vf[{}].w[{}] = r.r | fp::kOne; ", ft, i);
+            }
             break;
         case 0x41:
             if (ft) l.writes = static_cast<int>(ft);
-            if (ft) for (int i = 0; i < 4; ++i) if (lane(dest, i)) c += std::format("r.vf[{}].w[{}] = (r.r & 0x7FFFFFu) | fp::kOne; ", ft, i);
+            if (ft) for (int i = 0; i < 4; ++i) if (lane(dest, i)) {
+                if (!unit0 && !live(static_cast<int>(ft))) { c += std::format("{}[{}] = (r.r & 0x7FFFFFu) | fp::kOne; ", shadow(static_cast<int>(ft)), i); l.shadow_set = true; }
+                else c += std::format("r.vf[{}].w[{}] = (r.r & 0x7FFFFFu) | fp::kOne; ", ft, i);
+            }
             break;
         case 0x42: reads(fs, 8u >> fsf); c = std::format("r.r = r.vf[{}].w[{}] & 0x7FFFFFu; ", fs, fsf); break;
         case 0x43: reads(fs, 8u >> fsf); c = std::format("r.r = (r.r ^ r.vf[{}].w[{}]) & 0x7FFFFFu; ", fs, fsf); break;
         case 0x64:
             if (ft) l.writes = static_cast<int>(ft);
-            if (ft) for (int i = 0; i < 4; ++i) if (lane(dest, i)) c += std::format("r.vf[{}].w[{}] = r.p; ", ft, i); break;
+            if (ft) for (int i = 0; i < 4; ++i) if (lane(dest, i)) {
+                if (!unit0 && !live(static_cast<int>(ft))) { c += std::format("{}[{}] = r.p; ", shadow(static_cast<int>(ft)), i); l.shadow_set = true; }
+                else c += std::format("r.vf[{}].w[{}] = r.p; ", ft, i);
+            }
+            break;
         // Match the interpreter's lower(): VU0 has no TOP and reads ITOP from
         // VIF0; the no-argument helpers expose VU1's latched values.
         case 0x68: c = std::format("set_vi(r, {}, {}); ", it, unit0 ? "0u" : "vu::top()"); break;
@@ -436,7 +537,9 @@ Lower lower(std::uint32_t w, std::uint32_t pc, std::uint32_t code_mask = kMask, 
         case 0x6C: c = std::format("vu::kick(1, r.vi[{}]); ", is); break;
         case 0x70: case 0x71: case 0x72: case 0x73: case 0x74: case 0x75: case 0x76: case 0x78: case 0x79: case 0x7A: case 0x7C: case 0x7D: case 0x7E:
             reads(fs, 0xFu);
-            c = std::format("efu(r, {}u, {}u, {}u); ", index, fs, fsf);
+            // (vurecomp 15) efu reads r.vf: make it current from the shadow first (bit-live sources are already current).
+            if (!unit0 && fs && !live(static_cast<int>(fs))) c = std::format("vstore(r.vf[{}], {}); ", fs, shadow(static_cast<int>(fs)));
+            c += std::format("efu(r, {}u, {}u, {}u); ", index, fs, fsf);
             break;
         case 0x7B: break;
         default: l.supported = false; break;
@@ -450,12 +553,14 @@ Lower lower(std::uint32_t w, std::uint32_t pc, std::uint32_t code_mask = kMask, 
     case 0x00:
         if (ft) l.writes = static_cast<int>(ft);
         c = std::format("{{ const std::uint8_t *q = qword(mem, r.vi[{}] + {}u); ", is, static_cast<std::uint32_t>(imm11));
-        if (ft) c += lanes_copy(dest, std::format("r.vf[{}]", ft), "q");
+        if (ft) c += load_copy(dest, ft);
         c += "} ";
         break;
     case 0x01:
         reads(fs, dest);
-        c = std::format("{{ std::uint8_t *q = qword(mem, r.vi[{}] + {}u); ", it, static_cast<std::uint32_t>(imm11)) + lanes_store(dest, "q", std::format("r.vf[{}]", fs)) + "} ";
+        // (vurecomp 15) the store reads r.vf: make it current from the shadow first (bit-live sources are already current).
+        if (!unit0 && fs && !live(static_cast<int>(fs))) c = std::format("vstore(r.vf[{}], {}); ", fs, shadow(static_cast<int>(fs)));
+        c += std::format("{{ std::uint8_t *q = qword(mem, r.vi[{}] + {}u); ", it, static_cast<std::uint32_t>(imm11)) + lanes_store(dest, "q", std::format("r.vf[{}]", fs)) + "} ";
         break;
     case 0x04:
         for (int i = 0; i < 4; ++i)
@@ -660,12 +765,50 @@ std::string generate(const Program &p0, std::string &name, const std::vector<Pro
     const ps2::vu::StallPlan plan = ps2::vu::stall_plan(p.code.data(), kMask, pcs, p.entry, dyn ? &calls.targets : nullptr);
     if (!plan.ok) return {};
     std::set<std::uint32_t> in(pcs.begin(), pcs.end());
+    // (vurecomp 15) registers whose raw bits are read as integers or copied as bits keep r.vf current; the rest live in shadows.
+    // Decoded from the instruction words (no upper()/lower() calls): ITOF/MTIR/MR32 sources, FTOI/0x3D destinations, MOVE edges.
+    // (The lower half of an LOI pair is still a real lower instruction, so the lo decode runs for LOI pairs too.)
+    std::set<int> bit_live;
+    if (p.unit != 0) {
+        std::vector<std::pair<int, int>> moves;
+        for (std::uint32_t pc : pcs) {
+            const std::uint32_t lo = word(p.code, pc), hi = word(p.code, pc + 4);
+            if (!(hi & 0x80000000u)) {
+                const unsigned funct = hi & 63u;
+                if (funct >= 0x3C) {
+                    const unsigned index = ((hi >> 6) & 31u) * 4u + (funct & 3u);
+                    const int fs = static_cast<int>((hi >> 11) & 31u), ft = static_cast<int>((hi >> 16) & 31u);
+                    if (index >= 0x10 && index <= 0x13) bit_live.insert(fs);
+                    if (index >= 0x14 && index <= 0x17) bit_live.insert(ft);
+                }
+            }
+            if ((lo >> 25) == 0x40u) {
+                const unsigned lfunct = lo & 63u;
+                if (lfunct >= 0x3C) {
+                    const unsigned lindex = ((lo >> 6) & 31u) * 4u + (lfunct & 3u);
+                    const int lfs = static_cast<int>((lo >> 11) & 31u), lft = static_cast<int>((lo >> 16) & 31u);
+                    if (lindex == 0x30 || lindex == 0x31) moves.emplace_back(lfs, lft);
+                    if (lindex == 0x3C) bit_live.insert(lfs);
+                    if (lindex == 0x3D) bit_live.insert(lft);
+                    if (lindex == 0x42 || lindex == 0x43) bit_live.insert(lfs);
+                }
+            }
+        }
+        for (bool changed = true; changed;) {
+            changed = false;
+            for (const auto &[a, b] : moves) {
+                if (bit_live.count(a) && !bit_live.count(b)) { bit_live.insert(b); changed = true; }
+                if (bit_live.count(b) && !bit_live.count(a)) { bit_live.insert(a); changed = true; }
+            }
+        }
+        bit_live.erase(0);
+    }
     std::map<std::uint32_t, Lower> lowers;
     bool any_status = p.unit == 0, any_flags = false, any_q = false, any_status_low = false;
     for (std::uint32_t pc : pcs) {
         const std::uint32_t lo = word(p.code, pc), hi = word(p.code, pc + 4);
         Lower l;
-        if (!(hi & 0x80000000u)) l = lower(lo, pc, kMask, p.unit == 0);
+        if (!(hi & 0x80000000u)) l = lower(lo, pc, kMask, p.unit == 0, p.unit != 0 ? &bit_live : nullptr);
         if (ps2::vu::branch_in_delay_slot(p.code.data(), kMask, pc)) l.supported = false;
         any_status = any_status || l.reads_status;
         any_status_low = any_status_low || l.reads_status_low;
@@ -759,9 +902,49 @@ std::string generate(const Program &p0, std::string &name, const std::vector<Pro
             walk(walk, q0, 0);
         }
     }
+    // (vurecomp 15) registers written anywhere, registers read as shadows, and registers with a non-memcpy write (for the exit
+    // write-back set). Over-approximation is safe here: an extra entry shadow is one load, and the write-back set is separate.
+    std::set<int> written_regs, shadow_src_regs, nonmem_written;
+    if (p.unit != 0) {
+        for (std::uint32_t pc : pcs) {
+            const std::uint32_t lo = word(p.code, pc), hi = word(p.code, pc + 4);
+            if (!(hi & 0x80000000u)) {
+                const Upper mu = upper(hi, true, false);
+                for (int reg : mu.shadow_reads) shadow_src_regs.insert(reg);
+                if (mu.target > 0) { written_regs.insert(mu.target); nonmem_written.insert(mu.target); shadow_src_regs.insert(mu.target); }
+                shadow_src_regs.insert(static_cast<int>((hi >> 11) & 31u));
+                shadow_src_regs.insert(static_cast<int>((hi >> 16) & 31u));
+            }
+            const Lower &ml = lowers[pc];
+            if (ml.writes > 0) {
+                written_regs.insert(ml.writes);
+                // A full VU-memory load already leaves r.vf current, so it is not a write-back candidate on its own.
+                const unsigned dest = (lo >> 21) & 15u;
+                bool full_load = false;
+                if ((lo >> 25) == 0x00u && dest == 0xF) full_load = true;
+                if ((lo >> 25) == 0x40u) {
+                    const unsigned funct = lo & 63u;
+                    if (funct >= 0x3C) {
+                        const unsigned index = ((lo >> 6) & 31u) * 4u + (funct & 3u);
+                        if ((index == 0x34 || index == 0x36) && dest == 0xF) full_load = true;
+                    }
+                }
+                if (!full_load) nonmem_written.insert(ml.writes);
+            }
+            for (const auto &[reg, lanes] : ml.raw_reads) { (void)lanes; shadow_src_regs.insert(reg); }
+        }
+        shadow_src_regs.erase(0);
+        written_regs.erase(0);
+        nonmem_written.erase(0);
+    }
     std::set<int> shadowed;
     for (std::uint32_t pc : pcs)
         for (int reg : upper(word(p.code, pc + 4), true, p.unit == 0).shadow_reads) shadowed.insert(reg);
+    if (p.unit != 0) {
+        // (vurecomp 15) every register the new scheme keeps in a shadow needs one: all written registers plus all shadow-read sources.
+        for (int reg : written_regs) shadowed.insert(reg);
+        for (int reg : shadow_src_regs) shadowed.insert(reg);
+    }
     // The lazy clean-up of unit 1 (ps2/vu_ops.hpp, "done late"): an add, subtract or multiply leaves its result clamped but possibly
     // with a denormal in it, in the register as in its shadow. `a_in`/`a_out` say for every instruction pair which lanes of which
     // register hold such a result for certain (on every path); where a pair reads the bits of such a lane, and where the program
@@ -918,8 +1101,22 @@ std::string generate(const Program &p0, std::string &name, const std::vector<Pro
             if (lanes[reg]) text += std::format("{}({}, {}); ", daz ? "vflushd" : "vflush", raw(reg), lane_mask(lanes[reg]));
         return text;
     };
+    // (vurecomp 15) registers the exit paths must write back from their shadows: written by a non-memcpy op, and not bit-live
+    // (bit-live registers keep r.vf current already).
+    std::set<int> writeback_regs;
+    if (p.unit != 0)
+        for (int reg : nonmem_written)
+            if (!bit_live.count(reg)) writeback_regs.insert(reg);
     // What has to be flushed where a pair leaves for the interpreter or ends the program, and on the way from one pair to another.
-    const auto leave = [&](std::uint32_t pc) { return lazy ? flush(a_out[pc], pc) : std::string(); };
+    // (vurecomp 15) leaving first writes every dirty shadow back to r.vf (the local-dispatch block and the interpreter read r.vf),
+    // then the DAZ clean-up runs as before.
+    const auto leave = [&](std::uint32_t pc) {
+        std::string text;
+        if (p.unit != 0)
+            for (int reg : writeback_regs) text += std::format("vstore({}, {}); ", raw(reg), shadow(reg));
+        if (lazy) text += flush(a_out[pc], pc);
+        return text;
+    };
     const auto meet = [&](std::uint32_t from, std::uint32_t to) {
         if (!lazy || !in.count(to)) return std::string();
         Lanes lanes{};
@@ -960,7 +1157,7 @@ std::string generate(const Program &p0, std::string &name, const std::vector<Pro
         bool out_live = false;
         for (std::int64_t s : successors(pc)) out_live = out_live || s < 0 || !in.count(static_cast<std::uint32_t>(s)) || live_in[static_cast<std::uint32_t>(s)];
         // A program that reads the status keeps every flag site, as the sticky bits it leaves count them all.
-        const Upper u = upper(hi, any_status || any_status_low ? true : (any_flags && out_live), p.unit == 0, late_flags);
+        const Upper u = upper(hi, any_status || any_status_low ? true : (any_flags && out_live), p.unit == 0, late_flags, p.unit != 0 ? &bit_live : nullptr);
         const Lower &l = lowers[pc];
         std::string body;
         if (lazy) {
@@ -978,7 +1175,7 @@ std::string generate(const Program &p0, std::string &name, const std::vector<Pro
             }
         }
         if (hi & 0x80000000u) body += std::format("std::memcpy(&r.i, r.code + {}u, 4); ", pc);  // LOI: the game may rewrite it, read it now
-        else if (!l.supported) body += std::format("vu::interpret(1, {}u); return; ", pc);
+        else if (!l.supported) body += (p.unit != 0 ? leave(pc) : std::string()) + std::format("vu::interpret(1, {}u); return; ", pc);
         else {
             if (lazy && any_arith && !daz_in[pc]) replace_all(lcode, "vu::kick(1, ", "vkick_last(daz, 1, ");
             body += lcode;
@@ -1003,9 +1200,15 @@ std::string generate(const Program &p0, std::string &name, const std::vector<Pro
         }
         o += body;
         const int lower_write = (hi & 0x80000000u) || !l.supported ? -1 : l.writes;
-        if (lower_write >= 0 && shadowed.count(lower_write)) o += std::format("{} = vshadow({}); ", shadow(lower_write), raw(lower_write));
-        if (u.target >= 0 && u.target != lower_write && shadowed.count(u.target)) {
-            if (!u.normalized) o += std::format("{} = vshadow({}); ", shadow(u.target), raw(u.target));
+        if (lower_write >= 0 && shadowed.count(lower_write) && !l.shadow_set) o += std::format("{} = vshadow({}); ", shadow(lower_write), raw(lower_write));
+        if (u.target >= 0 && shadowed.count(u.target) && !u.shadow_set) {
+            if (u.target == lower_write && !l.shadow_set) {
+                // The lower sync above already read the merged r.vf, so there is nothing more to do.
+            } else if (!u.normalized && !u.stored) {
+                // (vurecomp 15) no per-op store: the shadow comes from uv through a scratch register, exactly as vshadow(r.vf) would read it.
+                if (u.mask == 0xF) o += std::format("{{ Reg128 vswb; vstore(vswb, uv); {} = vshadow(vswb); }} ", shadow(u.target));
+                else o += std::format("{{ Reg128 vswb; vstore(vswb, vsel({}, uv, {})); {} = vshadow(vswb); }} ", shadow(u.target), lane_mask(u.mask), shadow(u.target));
+            } else if (!u.normalized) o += std::format("{} = vshadow({}); ", shadow(u.target), raw(u.target));
             else if (u.mask == 0xF) o += std::format("{} = uv; ", shadow(u.target));
             else o += std::format("{0} = vsel({0}, uv, {1}); ", shadow(u.target), lane_mask(u.mask));
         }
@@ -1086,7 +1289,7 @@ namespace ps2::vurecomp {
 
 // Bump this when the generated code changes in a way the headers do not show (a change in this file): libraries made earlier
 // are then left alone and built again (vu_live.cpp).
-const char *const kGeneratorVersion = "vurecomp 13";
+const char *const kGeneratorVersion = "vurecomp 15";
 
 Result generate_files(std::vector<Input> inputs, const fs::path &out_dir, std::uint64_t live_stamp, std::size_t per_file, bool with_targets) {
     std::vector<Program> programs;

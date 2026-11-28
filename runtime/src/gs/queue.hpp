@@ -26,6 +26,8 @@ public:
     void start(std::size_t capacity);
     bool active() const { return capacity_ != 0; }
     bool empty() const { return head_.load(std::memory_order_acquire) == tail_.load(std::memory_order_acquire); }  // everything published is done (a message is popped after its work)
+    // r102: bytes published but not yet popped (backlog sample).
+    std::uint64_t pending_bytes() const { return head_.load(std::memory_order_acquire) - tail_.load(std::memory_order_acquire); }
     void post(Type type, std::uint32_t arg0, std::uint32_t arg1, const void *data, std::uint32_t bytes);
     // A batch on the producer side: posts after hold() are written at once but published together, at flush() (or when kBatchBytes
     // have gathered, or before the producer waits for space). Only the producer calls these; a ring nobody holds publishes every post.
@@ -76,6 +78,11 @@ Ring &outbox();
 bool active();
 bool vu_active();
 void post(Type type, std::uint32_t arg0, std::uint32_t arg1, const void *data, std::uint32_t bytes);
+
+// r102: print the VU ring's QStats counters (same line as wait_for_work's
+// [queue vu] print) from the [vuphase] print, so the counters are dumped
+// even when the saturated VU thread never sleeps.
+void dump_vu_stats();
 
 void wait(std::atomic<std::uint32_t> &value, std::uint32_t seen);
 void notify(std::atomic<std::uint32_t> &value);

@@ -99,6 +99,8 @@ bool present(const DisplayRegs &regs);
 void start_thread();
 void flush_and_wait();
 void post_present();
+void note_vu_wait(std::uint64_t ns);
+void note_present_forwarded(std::uint32_t post_ms);
 std::uint32_t present_frame();  // the emulation frame the picture that is being presented belongs to (drawing thread)
 Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_present, double budget_ms);
 double gpu_busy_ms();
