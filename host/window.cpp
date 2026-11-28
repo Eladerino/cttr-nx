@@ -2,6 +2,8 @@
 #include "big_stack_thread.hpp"
 
 #include "ps2/system.hpp"
+#include "ps2/memory.hpp"
+#include "texswap.hpp"
 #if defined(PS2_SOFT_TLS)
 #include "ps2/tls_var.hpp"
 #endif
@@ -516,6 +518,8 @@ void load_keys() {
     if (have) keymap::parse(text, config, problems);
     for (const std::string &p : problems) std::fprintf(stderr, "[keys] %s, %s\n", g_keys_path.c_str(), p.c_str());
     g_keys = config;
+    // the button prompts follow the face-button layout (texswap.hpp): at the start this only picks the pictures the disc reads get
+    ps2::texswap::set_layout(g_keys.button_layout, ps2::g_ram, ps2::kRamSize);
     if (!g_look_forced && config.look >= 0) g_look = config.look;
     g_keys.look = g_look;
     ps2::set_video_options(static_cast<std::uint32_t>(g_look));
@@ -771,8 +775,19 @@ void poll_port(int port) {
     std::uint8_t lx = 0x80, ly = 0x80, rx = 0x80, ry = 0x80;
     if (port == 0) read_keyboard(pressed, lx, ly, rx, ry);
     if (pad) {
+        // button_layout 1 (by position): the bottom button (B) is Cross, the right one (A) Circle, the left one (Y) Square, the top one (X) Triangle
+        const auto by_layout = [](std::uint16_t mask) -> std::uint16_t {
+            if (g_keys.button_layout != 1) return mask;
+            switch (mask) {
+            case kCross: return kCircle;
+            case kCircle: return kCross;
+            case kSquare: return kTriangle;
+            case kTriangle: return kSquare;
+            default: return mask;
+            }
+        };
         for (const PadBinding &b : kPadButtons)
-            if (b.button != SDL_CONTROLLER_BUTTON_BACK && SDL_GameControllerGetButton(pad, b.button)) pressed |= b.mask;
+            if (b.button != SDL_CONTROLLER_BUTTON_BACK && SDL_GameControllerGetButton(pad, b.button)) pressed |= by_layout(b.mask);
         // Select, then Start opens the quick menu, and the game must get neither. So the game gets this Select late: once it has been
         // held for 300 ms without Start, or as a short press when it is let go without Start. (Start first and then Select would
         // already have reached the game: the way is Select first.) A Select of the keyboard (Tab) is not held back.
@@ -930,6 +945,7 @@ void menu_paint(bool show_again = true) {
         v.vsync_next = g_vsync_next;
         v.deadzone = g_keys.stick_deadzone;
         v.invert = g_keys.right_invert;
+        v.button_layout = g_keys.button_layout;
         // The config.txt rows (class B: they take effect at the next start). The values are the store's, read
         // through the config layer on Switch and the process environment elsewhere — the same reads the
         // consumers make, so the panel shows what a restart would actually apply.
@@ -1231,6 +1247,14 @@ void menu_command(quickmenu::Command c, int step) {
     case Command::invert:
         g_keys.right_invert = (g_keys.right_invert + step + 4) % 4;
         rewrite_keys_file([](const std::string &t) { return keymap::with_right_invert(t, g_keys.right_invert); }, "right stick");
+        break;
+    case Command::button_layout:
+        g_keys.button_layout = g_keys.button_layout == 1 ? 0 : 1;
+        rewrite_keys_file([](const std::string &t) { return keymap::with_button_layout(t, g_keys.button_layout); }, "button layout");
+        // the prompts the game already holds are redrawn in its memory now; the ones it reads later come off the disc already right
+        ps2::texswap::set_layout(g_keys.button_layout, ps2::g_ram, ps2::kRamSize);
+        set_notice(g_keys.button_layout == 1 ? quickmenu::tr("Buttons by position: B is Cross, A is Circle", "Botones por posición: B es Cruz, A es Círculo")
+                                             : quickmenu::tr("Buttons by label: A is Cross, B is Circle", "Botones por letra: A es Cruz, B es Círculo"));
         break;
     // The config.txt rows (class B): the value changes in the store now and in the file when the menu
     // closes; the running game keeps this run's values, as the entries' "at the next start" says.

@@ -18,6 +18,7 @@ Folder `switch/cttr-ps2/` in the zip contains exactly:
 
 - `cttr-nx.nro`
 - `config.txt`
+- `prompts.bin` (from `assets/prompts/`; Switch button prompts, Kenney art, CC0)
 - `README.md` (from this `release/` folder)
 
 Nothing else. No `shaders/` folder at all.
@@ -35,6 +36,7 @@ Same folder, exactly:
 
 - `cttr-nx.nro`
 - `config.txt`
+- `prompts.bin`
 - `README.md`
 - `shaders/` with exactly these 10 production files:
   - `copy_read.dksh`

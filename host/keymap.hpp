@@ -40,6 +40,8 @@ struct Config {
     int vsync = -1;            // 1 on (the picture waits for the screen's refresh: no tearing), 0 off, -1 when the file has no line (off)
     int stick_deadzone = 0;    // 0 to 40 percent: a controller's stick closer to the middle than that counts as the middle (both sticks)
     int right_invert = 0;      // the controller's right stick turned round: 0 no, 1 left-right, 2 up-down, 3 both (the camera in most games)
+    int button_layout = 0;     // the face buttons: 0 by label (Cross on A, Circle on B, Square on X, Triangle on Y), 1 by position
+                               // (Cross on the bottom button B, Circle on A, Square on Y, Triangle on X). The button prompts follow it.
 };
 
 // The picture looks the F2 key goes through. The number is also the video option bits (ps2/video.hpp): bit 0 smooth edges, bit 1 soft, bit 2 sharp (look 4: cubic enlargement + light sharpening; look 5 = sharp + smooth edges).
@@ -59,6 +61,8 @@ std::string with_vsync(const std::string &file_text, int vsync);
 std::string with_stick_deadzone(const std::string &file_text, int percent);
 std::string with_right_invert(const std::string &file_text, int invert);
 const char *invert_word(int invert);  // "off", "x", "y", "both"
+std::string with_button_layout(const std::string &file_text, int layout);
+const char *button_layout_word(int layout);  // "labels", "positions"
 
 const char *action_name(int action);  // the word used in keys.ini
 

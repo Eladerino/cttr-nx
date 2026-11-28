@@ -7,6 +7,7 @@
 #include "../kernel.hpp"
 #ifdef PS2_GPU
 #include "gpu/gpu.hpp"
+#include "../texswap.hpp"
 #endif
 
 #include "ps2/hitch.hpp"
@@ -323,7 +324,51 @@ void transfer_pixel(std::uint32_t value) {
 std::uint8_t g_carry[4];
 std::size_t g_carried = 0;
 
+// texswap (the button prompts): the GS memory a transfer writes, as a conservative range of whole pages
+bool g_texswap_first = false;  // the next feed_image is the first data of a host-to-GS transfer
+std::size_t g_texswap_done = 0;  // bytes of the current host-to-GS transfer seen so far (the diagnostic's offsets)
+void texswap_range(const State &s, std::uint32_t &lo, std::uint32_t &hi) {
+    const std::uint32_t dbp = static_cast<std::uint32_t>(s.bitbltbuf >> 32) & 0x3FFFu;
+    const std::uint32_t dbw = static_cast<std::uint32_t>(s.bitbltbuf >> 48) & 0x3Fu;
+    const std::uint32_t psm = static_cast<std::uint32_t>(s.bitbltbuf >> 56) & 0x3Fu;
+    const std::uint32_t x = static_cast<std::uint32_t>(s.trxpos >> 32) & 0x7FFu, y = static_cast<std::uint32_t>(s.trxpos >> 48) & 0x7FFu;
+    const std::uint32_t w = std::max<std::uint32_t>(1, static_cast<std::uint32_t>(s.trxreg) & 0xFFFu);
+    const std::uint32_t h = std::max<std::uint32_t>(1, static_cast<std::uint32_t>(s.trxreg >> 32) & 0xFFFu);
+    if ((psm == PSMCT32 || psm == PSMCT24) && dbw && w * h <= 128u * 128u) {
+        // exact 256-byte blocks for 32-bit transfers (the prompt tiles are 16x16 CT32 uploads that share their page with
+        // other small textures, so a page-wide range would forget them at once)
+        lo = ~0u;
+        hi = 0;
+        for (std::uint32_t by = y / 8; by <= (y + h - 1) / 8; ++by)
+            for (std::uint32_t bx = x / 8; bx <= (x + w - 1) / 8; ++bx) {
+                const std::uint32_t a = page_address(dbp, dbw, bx * 8, by * 8, 64, 32) + static_cast<std::uint32_t>(kBlock32[by & 3][bx & 7]) * 256;
+                lo = std::min(lo, a);
+                hi = std::max(hi, a + 256);
+            }
+        return;
+    }
+    std::uint32_t pw = 64, ph = 32;
+    if (psm == PSMCT16 || psm == PSMCT16S || psm == PSMZ16 || psm == PSMZ16S) ph = 64;
+    else if (psm == PSMT8) pw = 128, ph = 64;
+    else if (psm == PSMT4) pw = 128, ph = 128;
+    lo = dbp * 256;
+    hi = page_address(dbp, dbw ? dbw : 1, x + w - 1, y + h - 1, pw, ph) + 8192;
+}
+
 void feed_image(const std::uint8_t *data, std::size_t bytes) {
+    static const bool texswap_diag = !os::env("PS2_TEXSWAP_DIAG").empty();
+    if (texswap_diag && texswap::active() && (g_state.trxdir & 3u) == 0) [[unlikely]] {
+        texswap::diag_chunk(g_state.bitbltbuf, g_state.trxpos, g_state.trxreg, g_texswap_done, data, bytes);
+        g_texswap_done += bytes;
+    }
+    if (g_texswap_first) [[unlikely]] {
+        g_texswap_first = false;
+        std::uint32_t lo, hi;
+        texswap_range(g_state, lo, hi);
+        const std::uint32_t psm = static_cast<std::uint32_t>(g_state.bitbltbuf >> 56) & 0x3Fu;
+        const std::uint64_t size = static_cast<std::uint64_t>(g_state.trxreg & 0xFFFu) * ((g_state.trxreg >> 32) & 0xFFFu) * bits_per_pixel(psm) / 8;
+        texswap::note_upload(g_state.bitbltbuf, g_state.trxpos, g_state.trxreg, lo, hi, size == bytes ? data : nullptr, bytes);
+    }
 #ifdef PS2_GPU
     if (gpu_on() && (g_state.trxdir & 3u) == 0) gpu::image_data(data, bytes);
 #endif
@@ -347,6 +392,33 @@ void feed_image(const std::uint8_t *data, std::size_t bytes) {
         else std::memcpy(&v, data + bit / 8, bits / 8);
         transfer_pixel(v);
     }
+}
+
+// After a layout change: send the swapped pictures the game keeps in GS memory again, with the new layout's pixels, through
+// the same path as the game's own transfers. Runs at a transfer boundary (a TRXDIR write), so no transfer of the game's is cut.
+void texswap_replay() {
+    State &s = g_state;
+    const std::uint64_t b = s.bitbltbuf, p = s.trxpos, r = s.trxreg, d = s.trxdir;
+    g_texswap_first = false;
+    texswap::for_each_replay([&](std::uint64_t bb, std::uint64_t pp, std::uint64_t rr, const std::uint8_t *px, std::size_t n) {
+        s.bitbltbuf = bb;
+        s.trxpos = pp;
+        s.trxreg = rr;
+        s.trxdir = 0;
+        g_transfer = Transfer{};
+        g_carried = 0;
+#ifdef PS2_GPU
+        if (gpu_on()) gpu::image_begin(s);
+#endif
+        g_transfer.active = true;
+        feed_image(px, n);
+    });
+    s.bitbltbuf = b;
+    s.trxpos = p;
+    s.trxreg = r;
+    s.trxdir = d;
+    g_transfer = Transfer{};
+    g_carried = 0;
 }
 
 void local_copy() {
@@ -893,6 +965,16 @@ void write(std::uint32_t reg, std::uint64_t value) {
         if (trace_display()) {
             std::fprintf(stderr, "[gs] trx dir %llu buf 0x%016llX pos 0x%016llX reg 0x%016llX\n", static_cast<unsigned long long>(value & 3u),
                          static_cast<unsigned long long>(s.bitbltbuf), static_cast<unsigned long long>(s.trxpos), static_cast<unsigned long long>(s.trxreg));
+        }
+        if (texswap::active()) [[unlikely]] {
+            if (texswap::replay_due()) texswap_replay();
+            g_texswap_first = (value & 3u) == 0;
+            g_texswap_done = 0;
+            if ((value & 3u) == 2) {  // a GS-to-GS copy overwrites its destination: records there go stale
+                std::uint32_t lo, hi;
+                texswap_range(s, lo, hi);
+                texswap::note_upload(s.bitbltbuf, s.trxpos, s.trxreg, lo, hi, nullptr, 0);
+            }
         }
         trace::transfer(s, value);
         s.trxdir = value;

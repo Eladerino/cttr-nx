@@ -174,7 +174,7 @@ constexpr Entry kDisplayPage[] = {{Command::widescreen, nullptr, nullptr, ""}, {
 constexpr Entry kGraphicsPage[] = {{Command::renderer, nullptr, nullptr, ""}, {Command::scale, nullptr, nullptr, ""},
                                    {Command::mipmaps, nullptr, nullptr, ""}, {Command::sharp_2d, nullptr, nullptr, ""},
                                    {Command::decode, nullptr, nullptr, ""}};
-constexpr Entry kControllerPage[] = {{Command::invert, nullptr, nullptr, ""}};
+constexpr Entry kControllerPage[] = {{Command::invert, nullptr, nullptr, ""}, {Command::button_layout, nullptr, nullptr, ""}};
 constexpr Entry kDeveloperPage[] = {{Command::gpu_stat, nullptr, nullptr, ""}, {Command::raster_skip, nullptr, nullptr, ""},
                                     {Command::dec_stat, nullptr, nullptr, ""}, {Command::vu_interp, nullptr, nullptr, ""},
                                     {Command::log_copy, nullptr, nullptr, ""}, {Command::none, "SESSION", "SESION", ""},
@@ -331,6 +331,10 @@ std::string entry_text(Command c, const Values &v, bool quit_armed) {
         const int n = v.invert >= 0 && v.invert <= 3 ? v.invert : 0;
         return tr("Invert right stick:  < ", "Invertir stick derecho:  < ") + std::string(spanish() ? kEs[n] : kEn[n]) + " >";
     }
+    case Command::button_layout:
+        return tr("Button layout:  < ", "Botones:  < ") +
+               std::string(v.button_layout == 1 ? tr("PlayStation positions (B = Cross)", "posiciones PlayStation (B = Cruz)")
+                                                : tr("Switch labels (A = Cross)", "letras de Switch (A = Cruz)")) + " >";
     case Command::reverb: return tr("Sound reverb:  < ", "Reverberación:  < ") + (v.reverb_on ? on : off) + " >" + next_start;
     case Command::widescreen: return tr("Widescreen:  < ", "Pantalla panorámica:  < ") + (v.widescreen_on ? on : off) + " >" + next_start;
     case Command::pace:
@@ -442,7 +446,7 @@ Command Menu::side() const {
     const Command c = page_row_command(page_index(), page_row_of_selectable(page_index(), selected_));
     switch (c) {
     case Command::look: case Command::scale: case Command::sharp_2d: case Command::fullscreen: case Command::vsync:
-    case Command::deadzone: case Command::invert:
+    case Command::deadzone: case Command::invert: case Command::button_layout:
     case Command::reverb: case Command::widescreen: case Command::pace: case Command::deinterlace:
     case Command::renderer: case Command::mipmaps: case Command::decode:
     case Command::gpu_stat: case Command::raster_skip: case Command::dec_stat: case Command::vu_interp: case Command::log_copy:

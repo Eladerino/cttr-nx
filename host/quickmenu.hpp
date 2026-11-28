@@ -21,6 +21,7 @@ inline const char *tr(const char *english, const char *spanish_text) { return sp
 enum class Command {
     none, resume, save, load, look, scale, sharp_2d, fullscreen, keys, quit,
     vsync, deadzone, invert,  // screen: wait for the refresh; controller: the sticks' dead zone, the right stick turned round
+    button_layout,  // controller: the face buttons by label or by position (the game's button prompts follow, at once)
     reverb, widescreen, pace, deinterlace,  // config.txt rows (game and display pages): they take effect at the next start
     renderer, mipmaps, decode,              // config.txt rows (graphics page): the same
     gpu_stat, raster_skip, dec_stat, vu_interp, log_copy,  // config.txt rows (developer page): the same
@@ -42,6 +43,7 @@ struct Values {
     bool vsync_now = false, vsync_next = false;  // this run's, and keys.ini's for the next start
     int deadzone = 0;        // percent
     int invert = 0;          // 0 no, 1 x, 2 y, 3 both
+    int button_layout = 0;   // 0 by label (Cross = A), 1 by position (Cross = B)
     // the config.txt rows (class B: the value in the file, for the next start; the window reads them per drawing)
     bool reverb_on = true;        // PS2_SPU2_REVERB: the sound's reverb
     bool widescreen_on = true;    // PS2_WIDESCREEN: the entry's --widescreen flag

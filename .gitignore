@@ -21,6 +21,8 @@ __pycache__/
 # Disc images and anything taken from a game never go into this repo.
 /isos/
 *.bin
+# ...except the button prompt file: Kenney's CC0 art and hashes of the tiles it replaces, no game data (scripts/prompts/).
+!/assets/prompts/prompts.bin
 *.cue
 *.img
 *.elf

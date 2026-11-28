@@ -2,6 +2,7 @@
 #include "ps2/hitch.hpp"
 #include "ps2/os.hpp"
 #include "load_stats.hpp"
+#include "texswap.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -164,6 +165,25 @@ bool open(const std::string &name, std::uint64_t size, Reader reader, Probe prob
                  static_cast<unsigned long long>(g_size / kSector), g_layer1);
     g_indexed = true;
     if (!os::env("PS2_DISC_CHECK").empty()) self_check();
+    // Texture swap (texswap.hpp): image payloads replaced by content as the game reads them, e.g. the Switch button prompts.
+    // PS2_TEXSWAP=<file> picks the swap file, PS2_TEXSWAP=0 turns it off; without a file nothing changes.
+    texswap::reset();
+    static bool texswap_loaded = false;
+    if (!texswap_loaded) {
+        texswap_loaded = true;
+        std::string swap = os::env("PS2_TEXSWAP");
+#if defined(PS2_CONFIG_FILE)  // Horizon: the swap file sits beside config.txt
+        if (swap.empty()) swap = "sdmc:/switch/cttr-ps2/prompts.bin";
+#endif
+        if (!swap.empty() && swap != "0") {
+            std::FILE *file = std::fopen(swap.c_str(), "rb");
+            const std::size_t n = texswap::load(file);
+            if (file) {
+                std::fclose(file);
+                std::fprintf(stderr, "[texswap] %s: %zu payloads\n", swap.c_str(), n);
+            }
+        }
+    }
     return true;
 }
 
@@ -181,6 +201,7 @@ bool read(std::uint32_t sector, std::uint32_t count, void *out) {
         if (ms > hitch::threshold_ms() / 3) std::fprintf(stderr, "[hitch] disc read of %u sectors at sector %u (%.1f MB) took %.1f ms\n", count, sector, want / 1048576.0, ms);
     }
     if (got < want) std::memset(static_cast<std::uint8_t *>(out) + got, 0, want - got);
+    if (g_indexed && texswap::active()) texswap::apply(static_cast<std::uint64_t>(sector) * kSector, out, want, g_reader);
     // A game on a two-layer disc reads the second layer with the same sector numbers, which simply continue: the layer
     // boundary is not a gap in the image. Say so once, and say it when a read comes back short (the rest is filled with
     // zeros, which would otherwise go unnoticed). PS2_TRACE_DISC=1 prints every read in layer 1 and past the 4 GiB line.
