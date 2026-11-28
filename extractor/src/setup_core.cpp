@@ -165,10 +165,14 @@ VerifyOutcome verify_iso(const std::string &path, VerifiedIso &out, VerifyFacts 
     facts.raw_sha_ok = sha256_hex(raw_elf.data(), raw_elf.size()) == kGameUs.raw_elf_sha256;
     if (facts.elf_crc != kGameUs.elf_crc || !facts.raw_sha_ok) return VerifyOutcome::kGateFailed;
 
-    // The three applies, exactly as the PC installer runs them: each
+    // The two applies, exactly as the PC installer runs them: each
     // section separately against the RAW ELF; the widescreen apply's
-    // ELF is the install's patched ELF, all three lists concatenate
-    // into the runtime list.
+    // ELF is the install's patched ELF, both lists concatenate into
+    // the runtime list. The PSP section is NOT applied here any more:
+    // the PSP content unlock moved to the CHEATS page (session-only cheat
+    // row, NOT install-time), so patches_run.txt
+    // carries widescreen + 60 FPS only. kPnachUs still carries the
+    // upstream PSP section text, unapplied.
     auto apply_section = [&](const char *section, std::vector<std::uint8_t> &elf_io,
                              std::string &list_out) {
         PnachFile parsed;
@@ -178,15 +182,13 @@ VerifyOutcome verify_iso(const std::string &path, VerifiedIso &out, VerifyFacts 
         list_out = applied.list_text;
         return true;
     };
-    std::string fps_list, psp_list;
+    std::string fps_list;
     out.patched_elf = raw_elf;
     if (!apply_section(kSectionWidescreen, out.patched_elf, out.patches_txt))
         return VerifyOutcome::kPatchFailed;
     std::vector<std::uint8_t> scratch = raw_elf;
     if (!apply_section(kSectionFps, scratch, fps_list)) return VerifyOutcome::kPatchFailed;
-    scratch = raw_elf;
-    if (!apply_section(kSectionPsp, scratch, psp_list)) return VerifyOutcome::kPatchFailed;
-    out.patches_run_txt = out.patches_txt + fps_list + psp_list;
+    out.patches_run_txt = out.patches_txt + fps_list;
 
     facts.patched_sha_ok =
         sha256_hex(out.patched_elf.data(), out.patched_elf.size()) == kGameUs.patched_elf_sha256;

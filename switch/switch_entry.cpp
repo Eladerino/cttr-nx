@@ -25,7 +25,118 @@
 #include <cstring>
 #endif
 
+#ifdef __SWITCH__
+#include <switch.h>  // the clock block below: PcvModuleId, ClkrstSession, clkrst*
+#endif
+
 int ps2_host_main(int argc, char **argv);
+
+#ifdef __SWITCH__
+
+// D4 GPU floor: the clocks this process runs at. [clocks] prints CPU / GPU / memory (EMC) at the start; PS2_GPU_MHZ /
+// PS2_EMC_MHZ / PS2_CPU_MHZ (config.txt, bridged above) ask clkrst for those rates, and a watchdog thread reads them every
+// PS2_CLOCK_WATCH_MS while a rate is held (default 20 ms), once a second otherwise; it prints any change (the system
+// can set a mode's clocks again on a performance-mode change) and asks again.
+// Without the keys only the startup line and the change log run.
+#include <thread>
+#include <chrono>
+#include <atomic>
+#include <string>
+namespace {
+struct ClockWant {
+    PcvModuleId module;
+    const char *name, *key;
+    std::atomic<u32> want_hz;
+    u32 last_hz;
+};
+ClockWant g_clocks[3] = {{PcvModuleId_CpuBus, "cpu", "PS2_CPU_MHZ", {0u}, 0u}, {PcvModuleId_GPU, "gpu", "PS2_GPU_MHZ", {0u}, 0u}, {PcvModuleId_EMC, "emc", "PS2_EMC_MHZ", {0u}, 0u}};
+bool g_clkrst_ok = false;
+u32 clock_read(PcvModuleId m) {
+    ClkrstSession s;
+    u32 hz = 0;
+    if (R_SUCCEEDED(clkrstOpenSession(&s, m, 3))) {
+        clkrstGetClockRate(&s, &hz);
+        clkrstCloseSession(&s);
+    }
+    return hz;
+}
+Result clock_set(PcvModuleId m, u32 hz) {
+    ClkrstSession s;
+    Result r = clkrstOpenSession(&s, m, 3);
+    if (R_SUCCEEDED(r)) {
+        r = clkrstSetClockRate(&s, hz);
+        clkrstCloseSession(&s);
+    }
+    return r;
+}
+void clocks_apply(const char *when) {
+    static std::uint64_t reapplied = 0, polls = 0;
+    ++polls;
+    for (ClockWant &c : g_clocks) {
+        const u32 now = clock_read(c.module);
+        const u32 want = c.want_hz.load(std::memory_order_relaxed);
+        const u32 diff = now > want ? now - want : want - now;
+        if (want && diff > 2000000u) {  // the table's rate can differ from the asked one by a fraction of a MHz (921 -> 921.6)
+            const Result r = clock_set(c.module, want);
+            ++reapplied;
+            if (reapplied <= 6 || reapplied % 1000 == 0)
+                std::fprintf(stderr, "[clocks] %s: %s %u MHz -> asked %u MHz (rc 0x%x), now %u MHz (re-applied %llu times in %llu polls)\n", when, c.name, now / 1000000u,
+                             want / 1000000u, (unsigned)r, clock_read(c.module) / 1000000u, static_cast<unsigned long long>(reapplied),
+                             static_cast<unsigned long long>(polls));
+        } else if (now != c.last_hz && c.last_hz) {
+            std::fprintf(stderr, "[clocks] %s: %s changed %u -> %u MHz\n", when, c.name, c.last_hz / 1000000u, now / 1000000u);
+        }
+        c.last_hz = clock_read(c.module);
+    }
+}
+}  // namespace
+void switch_clocks_start() {
+    const Result rc = clkrstInitialize();
+    if (R_FAILED(rc)) {
+        std::fprintf(stderr, "[clocks] clkrst unavailable (rc 0x%x): clocks not read or set\n", (unsigned)rc);
+        return;
+    }
+    g_clkrst_ok = true;
+    for (ClockWant &c : g_clocks) {
+        if (const char *v = std::getenv(c.key)) c.want_hz.store(static_cast<u32>(std::strtoul(v, nullptr, 10)) * 1000000u);
+        c.last_hz = clock_read(c.module);
+    }
+    // the quick menu's GPU clock row writes only PS2_GPU_MHZ: 460 and up bring memory to 1600 MHz (Nintendo's own 460.8 MHz mode does)
+    if (g_clocks[1].want_hz.load() >= 460000000u && !g_clocks[2].want_hz.load()) g_clocks[2].want_hz.store(1600000000u);
+    std::fprintf(stderr, "[clocks] start: cpu %u MHz, gpu %u MHz, emc %u MHz; asked cpu %u gpu %u emc %u (0 = leave)\n", g_clocks[0].last_hz / 1000000u,
+                 g_clocks[1].last_hz / 1000000u, g_clocks[2].last_hz / 1000000u, g_clocks[0].want_hz.load() / 1000000u, g_clocks[1].want_hz.load() / 1000000u,
+                 g_clocks[2].want_hz.load() / 1000000u);
+    clocks_apply("start");
+    // PS2_CLOCK_WATCH_MS (bridged; default 20): the system sets a performance mode's GPU rate again every few seconds (the
+    // 10 s watch found GPU back at 384 MHz every time), so a held rate needs a short poll, as sys-clk does.
+    // A held rate is polled every PS2_CLOCK_WATCH_MS (default 20); with nothing asked the watch only logs changes, once a second.
+    static const unsigned watch_ms = [] { const char *v = std::getenv("PS2_CLOCK_WATCH_MS"); const unsigned n = v ? static_cast<unsigned>(std::strtoul(v, nullptr, 10)) : 0u; return n ? n : 20u; }();
+    std::fprintf(stderr, "[clocks] watch every %u ms while a rate is held, 1000 ms otherwise\n", watch_ms);
+    static std::thread *watch = new std::thread([] {
+        for (;;) {
+            const bool held = g_clocks[0].want_hz.load() || g_clocks[1].want_hz.load() || g_clocks[2].want_hz.load();
+            std::this_thread::sleep_for(std::chrono::milliseconds(held ? watch_ms : 1000u));
+            clocks_apply("watch");
+        }
+    });
+    (void)watch;
+}
+// The quick menu's GPU clock row (host/window.cpp): hold this GPU rate from now on (0 = stop holding; the system's mode clock
+// comes back at its next reset). 460 and up also hold memory at 1600 MHz.
+extern "C" void switch_clocks_request(unsigned gpu_mhz) {
+    if (!g_clkrst_ok) return;
+    g_clocks[1].want_hz.store(gpu_mhz * 1000000u);
+    g_clocks[2].want_hz.store(gpu_mhz >= 460 ? 1600000000u : 0u);
+    std::fprintf(stderr, "[clocks] menu: gpu %s\n", gpu_mhz ? std::to_string(gpu_mhz).c_str() : "stock");
+}
+// The menu's read-back (Step 4, not in vuprof-tree): the GPU clock running now in MHz (0 = unknown:
+// clkrst unavailable or never started). Reads the watchdog's cached rate, not the hardware: no clkrst
+// session per call.
+extern "C" unsigned switch_clocks_gpu_now() {
+    if (!g_clkrst_ok) return 0;
+    return g_clocks[1].last_hz / 1000000u;
+}
+#endif
 
 int main(int, char **) {
     setenv("PS2_SDL_RENDERER", "1", 1);
@@ -58,7 +169,10 @@ int main(int, char **) {
     // set only when the config value is "1" (their readers test presence
     // alone, so any other value must leave the name unset); PS2_WIDESCREEN
     // is not an environment knob at all — it is read into `widescreen`
-    // above and acted on where the argument list is built. Knobs whose
+    // above and acted on where the argument list is built. PS2_GPU_MHZ, PS2_EMC_MHZ,
+    // PS2_CPU_MHZ and PS2_CLOCK_WATCH_MS are copied verbatim when non-empty:
+    // switch_clocks_start() below reads them with std::getenv, and the menu's GPU clock
+    // row writes PS2_GPU_MHZ. Knobs whose
     // readers use ps2::os::env (PS2_PACE, PS2_SPU2_REVERB, PS2_RASTER_SKIP,
     // PS2_DECODE_CACHE_STAT, PS2_NO_LOG_COPY) need no bridge: on this build
     // the config table is their environment.
@@ -87,12 +201,29 @@ int main(int, char **) {
                 if (std::strcmp(value, "1") == 0) setenv("PS2_NO_DEINTERLACE", "1", 1);
             } else if (const char *value = value_of("PS2_VU_INTERPRET")) {
                 if (std::strcmp(value, "1") == 0) setenv("PS2_VU_INTERPRET", "1", 1);
+            } else if (const char *value = value_of("PS2_VU_CHECK")) {
+                if (std::strcmp(value, "1") == 0) setenv("PS2_VU_CHECK", "1", 1);
+            } else if (const char *value = value_of("PS2_VU_TIMER")) {
+                if (std::strcmp(value, "1") == 0) setenv("PS2_VU_TIMER", "1", 1);
+            } else if (const char *value = value_of("PS2_VU_STAMP")) {
+                if (std::strcmp(value, "1") == 0) setenv("PS2_VU_STAMP", "1", 1);
             } else if (const char *value = value_of("PS2_WIDESCREEN")) {
                 widescreen = std::strcmp(value, "0") != 0;
+            } else if (const char *value = value_of("PS2_CLOCK_WATCH_MS")) {
+                if (*value) setenv("PS2_CLOCK_WATCH_MS", value, 1);
+            } else if (const char *value = value_of("PS2_GPU_MHZ")) {
+                if (*value) setenv("PS2_GPU_MHZ", value, 1);
+            } else if (const char *value = value_of("PS2_EMC_MHZ")) {
+                if (*value) setenv("PS2_EMC_MHZ", value, 1);
+            } else if (const char *value = value_of("PS2_CPU_MHZ")) {
+                if (*value) setenv("PS2_CPU_MHZ", value, 1);
             }
         }
         std::fclose(config);
     }
+#endif
+#ifdef __SWITCH__
+    switch_clocks_start();
 #endif
 
 

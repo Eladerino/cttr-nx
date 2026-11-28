@@ -49,6 +49,7 @@
 
 #include "keymap.hpp"
 #include "quickmenu.hpp"
+#include "cheats.hpp"  // session-only cheats (Step 5): the CHEATS page's mechanism + gate state
 #include "ps2/crash.hpp"
 #include "ps2/hitch.hpp"
 #include "ps2/os.hpp"
@@ -57,6 +58,12 @@
 #ifdef PS2_GPU
 #include "../runtime/src/gs/gpu/overlay.hpp"  // the quick menu's panel in the WebGPU present pass
 #endif
+// gpu::mode(): the renderer that actually initialised. Deliberately NOT under PS2_GPU: that guard is the
+// WebGPU *present pass*, which the Switch build does not use (switch_entry sets PS2_SDL_RENDERER=1, so
+// attach_gpu() returns false and the menu presents through SDL) — but the deko painter itself still runs,
+// and mode() is unconditional in gpu.hpp/gpu.cpp (no #ifdef PS2_GPU anywhere in gpu.cpp), so it reads here
+// on every build that links gpu.cpp.
+#include "../runtime/src/gs/gpu/gpu.hpp"
 
 namespace {
 
@@ -191,6 +198,11 @@ void destroy_metal_view() {
     SDL_Metal_DestroyView(g_metal_view);
     g_metal_view = nullptr;
 }
+#endif
+
+#ifdef __SWITCH__
+extern "C" void switch_clocks_request(unsigned gpu_mhz);  // switch/switch_entry.cpp: hold this GPU clock now (0 = give it back to the system)
+extern "C" unsigned switch_clocks_gpu_now();  // switch/switch_entry.cpp: the GPU clock running now in MHz (0 = unknown) [READ-BACK, Step 4]
 #endif
 
 bool attach_gpu() {
@@ -926,8 +938,6 @@ void menu_paint(bool show_again = true) {
         v.sharp_next = g_sharp_next;
         v.sharp_locked = g_sharp_locked;
         v.fullscreen = SDL_GetWindowFlags(g_window) & SDL_WINDOW_FULLSCREEN;
-        v.vsync_now = g_vsync_now;
-        v.vsync_next = g_vsync_next;
         v.deadzone = g_keys.stick_deadzone;
         v.invert = g_keys.right_invert;
         // The config.txt rows (class B: they take effect at the next start). The values are the store's, read
@@ -937,15 +947,45 @@ void menu_paint(bool show_again = true) {
         v.widescreen_on = ps2::os::env("PS2_WIDESCREEN") != "0";
         v.pace = ps2::os::env("PS2_PACE").empty() ? "30" : ps2::os::env("PS2_PACE");
         v.deinterlace_on = ps2::os::env("PS2_NO_DEINTERLACE") != "1";
-        v.renderer_gpu = ps2::os::env("PS2_GS") != "off";
+        v.renderer_gpu = ps2::os::env("PS2_GS") != "off";  // the Renderer row's chip: the config value, what the next start applies (not the renderer in force — that is v.session below)
         v.mipmaps_on = ps2::os::env("PS2_MIPMAP") != "0";
         v.decode_on = ps2::os::env("PS2_DECODE") != "0";
+        v.gpu_mhz = ps2::os::env("PS2_GPU_MHZ") == "0" ? std::string() : ps2::os::env("PS2_GPU_MHZ");
+#ifdef __SWITCH__
+        v.gpu_mhz_now = std::to_string(switch_clocks_gpu_now());  // READ-BACK (Step 4): the watchdog's cached rate, no clkrst session per call
+        if (v.gpu_mhz_now == "0") v.gpu_mhz_now.clear();
+#else
+        v.gpu_mhz_now.clear();
+#endif
         v.gpu_stat_on = std::atoi(ps2::os::env("PS2_GPU_STAT").c_str()) > 0;
         v.raster_skip_on = !ps2::os::env("PS2_RASTER_SKIP").empty();
         v.dec_stat_on = !ps2::os::env("PS2_DECODE_CACHE_STAT").empty();
         v.vu_interp_on = ps2::os::env("PS2_VU_INTERPRET") == "1";
-        v.log_copy_on = ps2::os::env("PS2_NO_LOG_COPY").empty();
-        v.session = std::string("Renderer in force: ") + (v.renderer_gpu ? "GPU" : "CPU software") + ", scale " + std::to_string(g_scale_now) + "x";
+        v.vu_check_on = ps2::os::env("PS2_VU_CHECK") == "1";
+        // The cheats page (Step 5, class C: session-only, default OFF, no config keys). The flags come from
+        // the cheat module's in-memory state; the warnings value comes from its cache-and-invalidate getter
+        // over the in-memory config table — no getter in this draw path touches the disk (design §7 gate 2).
+        v.cheat_warnings_on = cheat::warnings_on();
+        v.cheat_coins_hold_on = cheat::is_on(cheat::Id::coins_hold);
+        v.cheat_movies_on = cheat::is_on(cheat::Id::movies);
+        v.cheat_armed = g_menu.cheat_armed_cmd();
+        // SESSION: the renderer IN FORCE, from the backend that actually initialised — not from the
+        // config value. gpu::mode() is set by gpu::init() only on its success path (gpu.cpp: every failure
+        // returns first, leaving Mode::off), so a deko init fallback reads "CPU software" here, where the
+        // old PS2_GS != "off" derivation overstated it as "GPU" (and a hand-set PS2_GS="both" reads mirror
+        // only if init() accepted it — the deko backend refuses mirror, so it reads "CPU software" on
+        // Switch). Build string "0.1.0" (the Step 3 recommendation — the tree
+        // has no in-tree build identifier (no VERSION/__DATE__/commit anywhere in host/, switch/ or
+        // runtime/include; git has zero commits), so this literal is the approved string, printed
+        // verbatim in the SESSION line's parenthetical; the NACP "1.0.0" is a build-script stamp,
+        // identical for every build, and is NOT this. The line has no EN/ES variant: the renderer names
+        // and the version number need no translation, and entry_label() returns v.session unchanged in
+        // both languages.
+        const ps2::gs::gpu::Mode renderer_mode = ps2::gs::gpu::mode();
+        const char *renderer_name = renderer_mode == ps2::gs::gpu::Mode::primary   ? "GPU"
+                                    : renderer_mode == ps2::gs::gpu::Mode::mirror ? "GPU + CPU"
+                                                                                  : "CPU software";
+        v.session = std::string("Renderer in force: ") + renderer_name + ", scale " + std::to_string(g_scale_now) + "x (0.1.0)";
 #if defined(PS2_CONFIG_FILE)
         v.scale_locked = false;  // config.txt is the menu's own store here: the row edits it for the next start
         v.sharp_locked = false;  // (MENU-INPUT-SETTINGS.md §2.3: a class-B knob is never locked on Switch)
@@ -1056,7 +1096,7 @@ void menu_flush_config() {
 
 // One of the menu's config.txt on/off rows, flipped. `mode` says how the knob reads when the feature is on:
 // 0: any value but "0"; 1: only "1"; 2: any value at all (the reader tests presence); -1 and -2: the same
-// tests for the knobs that name the off switch instead (PS2_NO_DEINTERLACE, PS2_NO_LOG_COPY). Off is written
+// tests for the knobs that name the off switch instead (PS2_NO_DEINTERLACE). Off is written
 // as the empty value for presence knobs (their readers must not see the name at all), "0" for the rest.
 void menu_flip_config(const char *key, int mode) {
     const std::string cur = ps2::os::env(key);
@@ -1217,18 +1257,13 @@ void menu_command(quickmenu::Command c, int step) {
         std::fprintf(stderr, "[menu] 2D art %s for the next start (this run: %s)\n", keymap::sharp_2d_word(g_sharp_next), keymap::sharp_2d_word(g_sharp_now));
         break;
     case Command::fullscreen: toggle_fullscreen(); break;
-    case Command::vsync:
-        g_vsync_next = !g_vsync_next;
-        g_keys.vsync = g_vsync_next ? 1 : 0;
-        rewrite_keys_file([](const std::string &t) { return keymap::with_vsync(t, g_keys.vsync); }, "vertical sync");
-        set_notice(std::string(quickmenu::tr("Vertical sync: ", "Sincronización vertical: ")) + (g_vsync_next ? quickmenu::tr("on", "sí") : quickmenu::tr("off", "no")) +
-                   (g_vsync_next == g_vsync_now ? "" : quickmenu::tr(", used when the game starts the next time", ", al reiniciar el juego")));
-        break;
-    case Command::deadzone:
+    case Command::deadzone:  // Class A (immediate + write-through): g_keys updates at once and the pad
+        // path reads g_keys.stick_deadzone live every poll, so the running game feels the new dead zone at
+        // once; keys.ini is rewritten at once, so it survives the next start.
         g_keys.stick_deadzone = std::clamp(g_keys.stick_deadzone + 5 * step, 0, 40);
         rewrite_keys_file([](const std::string &t) { return keymap::with_stick_deadzone(t, g_keys.stick_deadzone); }, "stick dead zone");
         break;
-    case Command::invert:
+    case Command::invert:  // Class A, as deadzone above (live g_keys.right_invert + immediate keys.ini rewrite).
         g_keys.right_invert = (g_keys.right_invert + step + 4) % 4;
         rewrite_keys_file([](const std::string &t) { return keymap::with_right_invert(t, g_keys.right_invert); }, "right stick");
         break;
@@ -1241,11 +1276,66 @@ void menu_command(quickmenu::Command c, int step) {
     case Command::renderer: menu_set_config("PS2_GS", ps2::os::env("PS2_GS") == "off" ? "gpu" : "off"); break;
     case Command::mipmaps: menu_flip_config("PS2_MIPMAP", 0); break;
     case Command::decode: menu_flip_config("PS2_DECODE", 0); break;
+    case Command::gpu_clock: {
+        // Stock -> 460 -> 768 -> 921 -> Stock: kept in config.txt for the next start and applied at once (switch_entry.cpp clocks)
+        const std::string now = ps2::os::env("PS2_GPU_MHZ");
+        const std::string next = (now.empty() || now == "0") ? "460" : now == "460" ? "768" : now == "768" ? "921" : "0";
+        menu_set_config("PS2_GPU_MHZ", next);
+#ifdef __SWITCH__
+        switch_clocks_request(static_cast<unsigned>(std::atoi(next.c_str())));
+#endif
+    } break;
     case Command::gpu_stat: menu_flip_config("PS2_GPU_STAT", 1); break;
     case Command::raster_skip: menu_flip_config("PS2_RASTER_SKIP", 2); break;
     case Command::dec_stat: menu_flip_config("PS2_DECODE_CACHE_STAT", 2); break;
     case Command::vu_interp: menu_flip_config("PS2_VU_INTERPRET", 1); break;
-    case Command::log_copy: menu_flip_config("PS2_NO_LOG_COPY", -2); break;
+    case Command::vu_check: menu_flip_config("PS2_VU_CHECK", 1); break;
+    // The cheats page (Step 5, class C: session-only, default OFF, no config keys — host/cheats.hpp).
+    // No cheat case below calls menu_set_config() / menu_flip_config() except cheat_warnings, the page's
+    // ONLY persisted row (design §6.5); the toggles go straight to the cheat module, which owns the flags
+    // and the Patch entries. The progress rows reach here only on the second press (the first arms them).
+    case Command::cheat_warnings: {
+        const bool on = cheat::warnings_on();  // the displayed value (cached getter)
+        menu_set_config("PS2_CHEAT_WARNINGS", on ? "0" : "1");
+        cheat::invalidate_warnings();  // the cache drops, so the next draw reads the new value
+        if (on) {  // just turned off: the JSRF second warning, verbatim sentences (menu.c:796-798), as
+                   // a title notice (single line: the window title takes no line break) + a log line.
+            set_notice(std::string("The cheat warning will not be shown again. The confirmations on map jumps remain. ") +
+                       "You are on your own with progress-affecting cheats.");
+            std::fprintf(stderr, "[menu] cheat warnings off: the warning stays away; the confirmations on progress cheats remain\n");
+        }
+        break;
+    }
+    case Command::cheat_coins_hold: cheat::set(cheat::Id::coins_hold, !cheat::is_on(cheat::Id::coins_hold)); break;
+    case Command::cheat_movies: cheat::set(cheat::Id::movies, !cheat::is_on(cheat::Id::movies)); break;
+    case Command::cheat_coins_max:
+        cheat::set(cheat::Id::coins_max, true);
+        set_notice(std::string(quickmenu::tr("Coins set to 9,999,999", "Monedas puestas en 9.999.999")));
+        break;
+    case Command::cheat_crystals:
+        cheat::set(cheat::Id::crystals, true);
+        set_notice(std::string(quickmenu::tr("Power Crystals set to 142", "Cristales de poder puestos en 142")));
+        break;
+    case Command::cheat_tracks:
+        cheat::set(cheat::Id::tracks, true);
+        set_notice(std::string(quickmenu::tr("All 15 tracks marked complete", "Los 15 circuitos marcados como completados")));
+        break;
+    case Command::cheat_arenas:
+        cheat::set(cheat::Id::arenas, true);
+        set_notice(std::string(quickmenu::tr("All 4 arenas marked complete", "Las 4 arenas marcadas como completadas")));
+        break;
+    case Command::cheat_dieoramas:
+        cheat::set(cheat::Id::dieoramas, true);
+        set_notice(std::string(quickmenu::tr("All 34 Die-O-Ramas collected", "Los 34 Die-O-Ramas recogidos")));
+        break;
+    case Command::cheat_vehicles:
+        cheat::set(cheat::Id::vehicles, true);
+        set_notice(std::string(quickmenu::tr("All 8 vehicles unlocked", "Los 8 vehículos desbloqueados")));
+        break;
+    case Command::cheat_psp:
+        cheat::set(cheat::Id::psp, true);
+        set_notice(std::string(quickmenu::tr("PSP content unlocked", "Contenido de PSP desbloqueado")));
+        break;
     case Command::session: break;  // read-only: the developer page's answer to "what am I running"
     case Command::change_keys: g_key_note.clear(); break;  // (the menu has switched to its keys page)
     case Command::key_edit: g_key_note.clear(); break;     // (the highlighted line waits for a key now)
@@ -1263,6 +1353,7 @@ void menu_command(quickmenu::Command c, int step) {
         break;
     case Command::quit:
         std::fprintf(stderr, "[menu] Quit the game: the memory card is written, the game ends\n");
+        cheat::reset_all();  // session-only cheats end with the run (design §6.4b); the flags vanish with the process in any case
         ps2::flush_memory_card();  // right away, as when the window is closed
         ps2::halt("quit from the quick menu");
         close_menu("Quit the game");  // a game that waits for the menu must go on to see the halt
@@ -1288,6 +1379,19 @@ bool menu_pointer_select() {
     SDL_GetWindowSize(g_window, &ww, &wh);
     window_pixels(pw, ph);
     return g_menu.select_at(x * pw / std::max(ww, 1), y * ph / std::max(wh, 1));
+}
+
+// The CHEATS gate (Step 5, JSRF gate pattern): first entry to the CHEATS page in a session opens the
+// BEFORE YOU CHEAT modal — verbatim title/body/buttons from OVERLAY-STEP0-REPORT.md §3.1 — unless the
+// CHEAT WARNINGS preference is off or the warning was already accepted this session. "GO BACK" returns
+// to the page stepped from and re-arms the gate for the next attempt; "I UNDERSTAND" accepts it for
+// the session. Called after every page_step that can land on CHEATS (Tab, L1, R1 below).
+void maybe_cheat_gate() {
+    if (!g_menu.on_cheats_page()) return;
+    if (cheat::warned() || !cheat::warnings_on()) return;
+    g_menu.open_modal("BEFORE YOU CHEAT",
+                      "Cheats change the game's live state. Most are session-only and vanish when the game closes, but map jumps can move your story progress, and the game may offer to save it that way. Back up your save first, or use a separate save for cheat runs.",
+                      "A I UNDERSTAND", "B GO BACK");
 }
 
 // Keys, buttons and the mouse for the menu. True when the event was the menu's (while it is open every key and button is).
@@ -1321,6 +1425,56 @@ bool menu_event(const SDL_Event &e) {
         else close_menu(why);
     };
     if (g_menu.capturing()) return capture_event(e);
+    if (g_menu.modal_open()) {
+        // The gate modal owns the pad: D-pad/keys move between its two buttons, A activates the focused
+        // one, B goes back. Nothing else reaches the menu while it is up — the menu's own move/page_step/
+        // choose/side/select_at already refuse (the focus trap's other half), and the held-repeat tick
+        // early-outs too, so a held direction cannot queue a move for when the modal closes.
+        const auto gate_choose = [] {
+            switch (g_menu.modal_choose()) {
+            case quickmenu::ModalChoice::confirm:
+                cheat::set_warned(true);  // accepted for this session; the gate stays away until the next game start
+                menu_paint();
+                break;
+            case quickmenu::ModalChoice::cancel:
+                g_menu.return_to_previous_page();  // GO BACK: leave CHEATS, re-armed for the next attempt
+                menu_paint();
+                break;
+            case quickmenu::ModalChoice::none: break;
+            }
+        };
+        const auto gate_cancel = [] {
+            g_menu.modal_cancel();
+            g_menu.return_to_previous_page();  // GO BACK: leave CHEATS, re-armed for the next attempt
+            menu_paint();
+        };
+        switch (e.type) {
+        case SDL_KEYDOWN:
+            if (e.key.repeat) return true;
+            switch (e.key.keysym.scancode) {
+            case SDL_SCANCODE_LEFT: case SDL_SCANCODE_A: g_menu.modal_move(-1); menu_paint(); break;
+            case SDL_SCANCODE_RIGHT: case SDL_SCANCODE_D: g_menu.modal_move(1); menu_paint(); break;
+            case SDL_SCANCODE_RETURN: case SDL_SCANCODE_KP_ENTER: case SDL_SCANCODE_SPACE: gate_choose(); break;
+            case SDL_SCANCODE_ESCAPE: case SDL_SCANCODE_BACKSPACE: gate_cancel(); break;
+            default: break;  // every other key is swallowed: the pad belongs to the dialog
+            }
+            return true;
+        case SDL_KEYUP: return true;
+        case SDL_CONTROLLERBUTTONDOWN:
+            switch (e.cbutton.button) {
+            case SDL_CONTROLLER_BUTTON_DPAD_LEFT: g_menu.modal_move(-1); menu_paint(); break;
+            case SDL_CONTROLLER_BUTTON_DPAD_RIGHT: g_menu.modal_move(1); menu_paint(); break;
+            case SDL_CONTROLLER_BUTTON_A: gate_choose(); break;
+            case SDL_CONTROLLER_BUTTON_B: gate_cancel(); break;
+            default: break;  // every other button is swallowed: the pad belongs to the dialog
+            }
+            return true;
+        case SDL_CONTROLLERBUTTONUP: return true;
+        case SDL_CONTROLLERAXISMOTION: return true;
+        case SDL_MOUSEMOTION: case SDL_MOUSEBUTTONDOWN: case SDL_MOUSEBUTTONUP: case SDL_MOUSEWHEEL: return true;
+        default: break;  // anything else (window events, quit) falls through to the normal path below
+        }
+    }
     switch (e.type) {
     case SDL_KEYDOWN: {
         const SDL_Scancode k = e.key.keysym.scancode;
@@ -1336,6 +1490,7 @@ bool menu_event(const SDL_Event &e) {
         case SDL_SCANCODE_TAB:
             if (!e.key.repeat) {
                 g_menu.page_step(e.key.keysym.mod & KMOD_SHIFT ? -1 : 1);
+                maybe_cheat_gate();  // first CHEATS entry per session opens BEFORE YOU CHEAT
                 menu_paint();
             }
             break;
@@ -1370,8 +1525,8 @@ bool menu_event(const SDL_Event &e) {
         case SDL_CONTROLLER_BUTTON_DPAD_LEFT: side(-1); break;
         case SDL_CONTROLLER_BUTTON_DPAD_RIGHT: side(1); break;
         case SDL_CONTROLLER_BUTTON_A: menu_command(g_menu.choose(), 1); break;  // Cross (the bottom button)
-        case SDL_CONTROLLER_BUTTON_LEFTSHOULDER: g_menu.page_step(-1); menu_paint(); break;   // L1: the page before
-        case SDL_CONTROLLER_BUTTON_RIGHTSHOULDER: g_menu.page_step(1); menu_paint(); break;   // R1: the page after
+        case SDL_CONTROLLER_BUTTON_LEFTSHOULDER: g_menu.page_step(-1); maybe_cheat_gate(); menu_paint(); break;   // L1: the page before
+        case SDL_CONTROLLER_BUTTON_RIGHTSHOULDER: g_menu.page_step(1); maybe_cheat_gate(); menu_paint(); break;   // R1: the page after
         case SDL_CONTROLLER_BUTTON_B: back("Circle"); break;              // Circle (the right one)
         case SDL_CONTROLLER_BUTTON_GUIDE: close_menu("the Guide button"); break;
         case SDL_CONTROLLER_BUTTON_START: close_menu("Start"); break;
@@ -1459,8 +1614,8 @@ struct EventTimer {
 void menu_repeat_tick() {
     static int held_x = 0, held_y = 0;  // the direction now held (d-pad or left stick)
     static Uint32 since = 0, last = 0;  // when it was first seen held, and when the last repeat fired
-    if (!g_menu.is_open() || g_menu.capturing()) {
-        held_x = held_y = 0;
+    if (!g_menu.is_open() || g_menu.capturing() || g_menu.modal_open()) {
+        held_x = held_y = 0;  // a held direction during the gate modal queues nothing for when it closes
         return;
     }
     int x = 0, y = 0;
