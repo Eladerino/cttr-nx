@@ -40,6 +40,15 @@ built upon keeps its own licence and copyright.
   (downloaded at build time by the engine's fetch scripts, never
   committed; see `.gitignore`).
 
+## Bundled art
+
+- **Input Prompts** by Kenney (www.kenney.nl), Creative Commons Zero (CC0
+  1.0). The Nintendo Switch button pictures in `assets/prompts/prompts.bin`
+  are made from it (fitted and re-encoded by `scripts/prompts/build_swap.py`).
+  Licence text: `LICENSES/kenney-input-prompts-CC0.txt`. The file holds no
+  game data: only the new pictures and hashes that identify the tiles they
+  replace.
+
 ## Not covered by any licence here
 
 Crash Tag Team Racing, its code, data, artwork and music are (c)

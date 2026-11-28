@@ -22,6 +22,7 @@ enum class Command {
     none, resume, save, load, look, scale, sharp_2d, fullscreen, keys, quit,
     deadzone, invert,  // controller: the sticks' dead zone, the right stick turned round
                             // (deadzone and invert are class A: live g_keys + immediate keys.ini rewrite)
+    button_layout,  // controller: the face buttons by label or by position (the game's button prompts follow, at once)
     reverb, widescreen, pace, deinterlace,  // config.txt rows (game and display pages): they take effect at the next start
     renderer, mipmaps, decode,              // config.txt rows (graphics page): the same
     gpu_clock,     // graphics page (Switch): the GPU clock, applied at once and kept in config.txt (PS2_GPU_MHZ)
@@ -47,6 +48,7 @@ struct Values {
     bool fullscreen = false;
     int deadzone = 0;        // percent
     int invert = 0;          // 0 no, 1 x, 2 y, 3 both
+    int button_layout = 0;   // 0 by label (Cross = A), 1 by position (Cross = B)
     // the config.txt rows (class B: the value in the file, for the next start; the window reads them per drawing)
     bool reverb_on = true;        // PS2_SPU2_REVERB: the sound's reverb
     bool widescreen_on = true;    // PS2_WIDESCREEN: the entry's --widescreen flag

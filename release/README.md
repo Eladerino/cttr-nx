@@ -19,7 +19,7 @@ Current state, stated plainly: the game boots and plays on real hardware, throug
 ## Install
 
 1. Install the PC port on your computer and import your ISO, so you have its `engine/games/cttr_us/` folder.
-2. On your SD card, create `switch/cttr-ps2/` and copy `cttr-nx.nro`, `config.txt` and the shader files from this release into it.
+2. On your SD card, create `switch/cttr-ps2/` and copy `cttr-nx.nro`, `config.txt`, `prompts.bin` and the shader files from this release into it.
 3. Copy these files from the PC install's `engine/games/cttr_us/` into `switch/cttr-ps2/games/cttr_us/`, keeping the folder layout:
    - `disc.iso` (the image of your own disc)
    - `patched/SLUS_211.91`
@@ -44,6 +44,8 @@ Replace `cttr-nx.nro` with the new one, and copy over any shader files the relea
 This build draws with the deko3d GPU renderer. Adding `PS2_GS=off` to `config.txt` falls back to the engine's software renderer, which is much slower; it is there as a diagnostic, not a way to play.
 
 Controls follow the PC port's `keys.ini` in the game folder.
+
+`prompts.bin` turns the game's PlayStation button prompts into Nintendo Switch ones (art by Kenney, CC0). Quick menu (Minus + Plus) → Controller → Button layout switches between Switch labels (A = Cross, the default) and PlayStation positions (B = Cross), and the prompts change with it.
 
 ## Known state
 

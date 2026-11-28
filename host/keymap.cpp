@@ -183,6 +183,12 @@ std::string with_right_invert(const std::string &file_text, int invert) {
     return with_line(file_text, "rightinvert", std::string("right_invert = ") + invert_word(invert));
 }
 
+const char *button_layout_word(int layout) { return layout == 1 ? "positions" : "labels"; }
+
+std::string with_button_layout(const std::string &file_text, int layout) {
+    return with_line(file_text, "buttonlayout", std::string("button_layout = ") + button_layout_word(layout));
+}
+
 bool is_reserved(int input) {
     return input == SDL_SCANCODE_F1 || input == SDL_SCANCODE_F2 || input == SDL_SCANCODE_F5 || input == SDL_SCANCODE_F8 || input == SDL_SCANCODE_F9 || input == SDL_SCANCODE_F11;
 }
@@ -320,6 +326,13 @@ void parse(const std::string &text, Config &config, std::vector<std::string> &pr
             if (v == "xy") found = 3;
             if (found < 0) bad("right_invert is off, x, y or both, ignored");
             else config.right_invert = found;
+            continue;
+        }
+        if (name == "buttonlayout") {
+            const std::string v = squash(value);
+            if (v == "labels" || v == "0") config.button_layout = 0;
+            else if (v == "positions" || v == "1") config.button_layout = 1;
+            else bad("button_layout is labels or positions, ignored");
             continue;
         }
         if (name == "sharp2d") {

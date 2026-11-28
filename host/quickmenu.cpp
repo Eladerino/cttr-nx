@@ -186,7 +186,8 @@ constexpr Entry kGraphicsPage[] = {{Command::none, "RENDERER", "RENDERER", ""},
 // CONTROLLER rows are class A (immediate + write-through): menu_command() updates g_keys at once and
 // rewrites keys.ini at once, and the pad path reads g_keys live every poll, so the running game feels
 // the change at once. (The class-B config.txt rows, by contrast, take effect at the next start.)
-constexpr Entry kControllerPage[] = {{Command::deadzone, nullptr, nullptr, ""}, {Command::invert, nullptr, nullptr, ""}};
+constexpr Entry kControllerPage[] = {{Command::deadzone, nullptr, nullptr, ""}, {Command::invert, nullptr, nullptr, ""},
+                                     {Command::button_layout, nullptr, nullptr, ""}};
 constexpr Entry kDeveloperPage[] = {{Command::gpu_stat, nullptr, nullptr, ""}, {Command::raster_skip, nullptr, nullptr, ""},
                                     {Command::dec_stat, nullptr, nullptr, ""}, {Command::vu_interp, nullptr, nullptr, ""},
                                     {Command::vu_check, nullptr, nullptr, ""}, {Command::none, "SESSION", "SESION", ""},
@@ -724,6 +725,7 @@ std::string entry_label(Command c, const Values &v, bool quit_armed) {
     case Command::fullscreen: return tr("Full screen", "Pantalla completa");
     case Command::deadzone: return tr("Stick dead zone", "Zona muerta de sticks");
     case Command::invert: return tr("Invert right stick", "Invertir stick derecho");
+    case Command::button_layout: return tr("Button layout", "Botones");
     case Command::reverb: return tr("Sound reverb", "Reverberación");
     case Command::widescreen: return tr("Widescreen", "Pantalla panorámica");
     case Command::pace: return tr("Frame rate", "Fotogramas");
@@ -791,6 +793,8 @@ std::string entry_value(Command c, const Values &v) {
         const int n = v.invert >= 0 && v.invert <= 3 ? v.invert : 0;
         return "< " + std::string(spanish() ? kEs[n] : kEn[n]) + " >";
     }
+    case Command::button_layout:
+        return "< " + std::string(v.button_layout == 1 ? tr("PlayStation positions", "Posiciones PlayStation") : tr("Switch labels", "Letras de Switch")) + " >";
     case Command::reverb: return "< " + (v.reverb_on ? on : off) + " >";
     case Command::widescreen: return "< " + (v.widescreen_on ? on : off) + " >";
     case Command::pace: return "< " + std::string(v.pace == "60" ? tr("Double 60", "Dobles 60") : tr("Native 30", "Nativos 30")) + " >";
@@ -854,6 +858,9 @@ std::string help_text(Command c) {
     case Command::decode: return tr("Decode textures ahead of time.", "Decodifica las texturas por adelantado.");
     case Command::gpu_clock: return tr("GPU clock, applied at once and kept for the next start. Stock is the safe value. 460 and up also bring memory to 1600 MHz. The bracketed rate is the clock running now.", "Reloj de GPU, se aplica al momento y se guarda para el próximo inicio. De serie es el valor seguro. 460 y más también suben la memoria a 1600 MHz. Entre paréntesis, el reloj que corre ahora.");
     case Command::invert: return tr("Turn the right stick round.", "Invierte el stick derecho.");
+    case Command::button_layout:
+        return tr("Switch labels: A is Cross. PlayStation positions: B is Cross. The button prompts follow at once.",
+                  "Letras de Switch: A es Cruz. Posiciones PlayStation: B es Cruz. Los iconos de botones cambian al momento.");
     case Command::deadzone: return tr("How far a stick can drift before it counts as moved.", "Cuánto puede desviarse el stick antes de contar.");
     case Command::gpu_stat: return tr("Show the frame rate on screen.", "Muestra los fotogramas en pantalla.");
     case Command::raster_skip: return tr("Diagnostic: skips drawing, so the game turns invisible on purpose.", "Diagnóstico: salta el dibujo, así el juego se vuelve invisible a propósito.");
@@ -1129,7 +1136,7 @@ Command Menu::side() const {
     const Command c = page_row_command(page_index(), page_row_of_selectable(page_index(), selected_));
     switch (c) {
     case Command::look: case Command::scale: case Command::sharp_2d: case Command::fullscreen:
-    case Command::deadzone: case Command::invert:
+    case Command::deadzone: case Command::invert: case Command::button_layout:
     case Command::reverb: case Command::widescreen: case Command::pace: case Command::deinterlace:
     case Command::renderer: case Command::mipmaps: case Command::decode: case Command::gpu_clock:
     case Command::gpu_stat: case Command::raster_skip: case Command::dec_stat: case Command::vu_interp: case Command::vu_check:

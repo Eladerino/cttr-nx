@@ -39,7 +39,7 @@ Install the PC port on your computer and import your ISO with it. That produces 
 
 ### Install
 
-1. On your SD card, create `switch/cttr-ps2/` and copy `cttr-nx.nro`, `config.txt` and the shader files from the release into it.
+1. On your SD card, create `switch/cttr-ps2/` and copy `cttr-nx.nro`, `config.txt`, `prompts.bin` and the shader files from the release into it.
 2. Copy the prepared game files from the PC install's `engine/games/cttr_us/` into `switch/cttr-ps2/games/cttr_us/`, keeping the folder layout shown below.
 3. Launch `cttr-nx` as a full application.
 
@@ -49,6 +49,7 @@ Done right, that corner of the card looks like this:
 sdmc:/switch/cttr-ps2/
     cttr-nx.nro
     config.txt
+    prompts.bin
     (the release's shader files)
     games/
         cttr_us/
@@ -82,6 +83,20 @@ Replace `cttr-nx.nro` with the new one, and copy over any shader files the relea
 Current builds draw with the deko3d GPU renderer. Setting `PS2_GS=off` in `config.txt` falls back to the engine's software renderer, which is much slower; it is there as a diagnostic, not a way to play.
 
 Controls follow the PC port's `keys.ini` in the game folder.
+
+### Button prompts and layout
+
+With `prompts.bin` next to the NRO, the game's PlayStation button prompts show Nintendo Switch buttons instead (art: Kenney's
+*Input Prompts*, CC0). They are swapped as the game reads them from your disc image; the image itself is never changed. Without
+the file the original prompts stay. `PS2_TEXSWAP=0` in `config.txt` turns the swap off.
+
+Quick menu (Minus + Plus) → **Controller** → **Button layout** picks how the face buttons map, and the prompts follow at once:
+
+- **Switch labels** (default): A = Cross, B = Circle, X = Square, Y = Triangle. The game's own Back is Triangle, so menus say "BACK (Y)".
+- **PlayStation positions**: the buttons in the PS2 places: B (bottom) = Cross, A (right) = Circle, Y (left) = Square, X (top) = Triangle.
+
+The choice is kept in `keys.ini` as `button_layout = labels` or `positions`. `scripts/prompts/` rebuilds `prompts.bin` from the
+art and your own `FRONTEND.RCF`.
 
 ### Known state
 
@@ -132,6 +147,7 @@ If you build from source, the recompiler runs on your own PC against your own di
 - **Switch port (cttr-nx):** Nyxborn and Elad.
 - **[deko3d](https://github.com/devkitPro/deko3d) and [uam](https://github.com/devkitPro/uam)** by devkitPro and contributors, zlib licence: the GPU API and the GLSL to DKSH shader compiler the Switch GPU renderer is built on.
 - **libnx** by the Switch homebrew community, ISC licence: the homebrew library the Switch build is made with.
+- **Button prompt art:** [Input Prompts](https://kenney.nl/assets/input-prompts) by Kenney ([www.kenney.nl](https://www.kenney.nl)), CC0 1.0: the Nintendo Switch buttons in `assets/prompts/prompts.bin`. Licence text in [`LICENSES/kenney-input-prompts-CC0.txt`](LICENSES/kenney-input-prompts-CC0.txt).
 - The IPU code in `runtime/src/ipu/` carries its own notice in `runtime/src/ipu/NOTICE` (Play!, (c) Jean-Philip Desjardins and contributors).
 - **Game:** Crash Tag Team Racing (c) Activision / Radical Entertainment, who made the game.
 
