@@ -832,10 +832,37 @@ void transfer(const State &s, std::uint64_t dir) {
 // Campaign diagnostic (PS2_RASTER_SKIP): skip the CPU rasteriser's draw
 // work to split emulation cost from painting cost. The picture is wrong
 // with the skip on (nothing is drawn); only the frame rate is meaningful.
+// (still inside ps2::gs) -1 until the menu sets it: the environment decides. The menu's row writes it (set_raster_skip),
+// so the row is live.
+static std::atomic<int> g_raster_skip_set{-1};
 static bool raster_skip() {
     static const bool skip = !ps2::os::env("PS2_RASTER_SKIP").empty();
-    return skip;
+    const int set = g_raster_skip_set.load(std::memory_order_relaxed);
+    return set < 0 ? skip : set != 0;
 }
+void set_raster_skip(bool on) { g_raster_skip_set.store(on ? 1 : 0, std::memory_order_relaxed); }
+// PS2_NO_DEINTERLACE turns the weave off; the quick menu's deinterlace row overrides it while the game runs. Shared by the
+// software painter (below) and the GPU one (gpu.cpp).
+static std::atomic<int> g_weave_set{-1};
+bool weave_off() {
+    // the menu writes "1" for off and "0" for on into config.txt, so "0" (and empty) must mean the weave stays on
+    static const bool env = [] {
+        const std::string v = ps2::os::env("PS2_NO_DEINTERLACE");
+        return !v.empty() && v != "0";
+    }();
+    const int set = g_weave_set.load(std::memory_order_relaxed);
+    return set < 0 ? env : set != 0;
+}
+void set_deinterlace(bool on) { g_weave_set.store(on ? 0 : 1, std::memory_order_relaxed); }
+// PS2_MIPMAP=0 samples level 0 only; the quick menu's mipmaps row overrides it while the game runs. Read for every draw setup by
+// gpu.cpp (make_mip) and raster.cpp, so a flip shows from the next frame.
+static std::atomic<int> g_mipmap_set{-1};
+bool mipmap_off() {
+    static const bool env = [] { const std::string v = ps2::os::env("PS2_MIPMAP"); return !v.empty() && v[0] == '0'; }();
+    const int set = g_mipmap_set.load(std::memory_order_relaxed);
+    return set < 0 ? env : set != 0;
+}
+void set_mipmaps(bool on) { g_mipmap_set.store(on ? 0 : 1, std::memory_order_relaxed); }
 
 // Inlined into the PACKED run (write_packed_run): as a call of its own it cost the ship about 0.15 ms of the drawing thread a frame.
 [[gnu::always_inline]] static inline void kick(bool draw) {
@@ -1465,8 +1492,7 @@ bool copy_frame(const DisplayRegs &r, std::vector<std::uint32_t> &rgba, std::uin
         previous = rgba;
         return true;
     }
-    static const bool weave_off = std::getenv("PS2_NO_DEINTERLACE") != nullptr;
-    const bool blend = (r.smode2 & 3u) == 3u && !weave_off;
+    const bool blend = (r.smode2 & 3u) == 3u && !ps2::gs::weave_off();
     for (std::size_t i = 0; i < rgba.size(); ++i) {
         const std::uint32_t c = rgba[i];
         if (blend) rgba[i] = (c & previous[i]) + (((c ^ previous[i]) & 0xFEFEFEFEu) >> 1);

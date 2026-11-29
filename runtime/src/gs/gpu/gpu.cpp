@@ -48,6 +48,8 @@ extern const char kBlitShader[];
 
 namespace ps2::gs {
 void swizzle_tables(std::vector<std::uint32_t> &out);
+bool weave_off();  // gs.cpp: PS2_NO_DEINTERLACE, or the quick menu's deinterlace row
+bool mipmap_off();  // gs.cpp: PS2_MIPMAP=0, or the quick menu's mipmaps row
 }
 
 namespace ps2::gs::gpu {
@@ -7542,7 +7544,7 @@ std::uint32_t make_setup(const State &st, std::uint64_t attr, std::uint32_t *w) 
 // Returns the highest level a pixel can read: 0 when only the base texture is read.
 std::uint32_t make_mip(const State &st, std::uint64_t attr, std::uint32_t *m) {
     std::fill(m, m + kMipWords, 0u);
-    static const bool off = std::getenv("PS2_MIPMAP") && std::getenv("PS2_MIPMAP")[0] == '0';  // PS2_MIPMAP=0: level 0 and MMAG's filter, as before (an A/B aid)
+    const bool off = ps2::gs::mipmap_off();  // PS2_MIPMAP=0 or the menu's row: level 0 and MMAG's filter, as before (an A/B aid)
     if (!(attr & 0x10u) || off) return 0;
     const Context &c = st.ctx[(attr >> 9) & 1u];
     const std::uint32_t lcm = c.tex1 & 1u, mxl = std::min<std::uint32_t>(static_cast<std::uint32_t>(c.tex1 >> 2) & 7u, 6u), mmag = static_cast<std::uint32_t>(c.tex1 >> 5) & 1u;
@@ -9355,8 +9357,7 @@ bool present(const DisplaySource &src) {
     flush_all();
     if (log.on) log.lap(log.flush);
     const std::uint32_t current = field_base(g_field), previous = field_base(g_field + 1);
-    static const bool weave_off = std::getenv("PS2_NO_DEINTERLACE") != nullptr;
-    const bool blend = src.halved && g_have_previous && g_last_width == src.width && g_last_height == src.height && !weave_off;
+    const bool blend = src.halved && g_have_previous && g_last_width == src.width && g_last_height == src.height && !ps2::gs::weave_off();
     const std::uint32_t param = display_params(src, current);
     push_display(src, current, param);
     const float sw = static_cast<float>(g_surface_width), sh = static_cast<float>(g_surface_height);
@@ -9875,4 +9876,9 @@ bool display(const DisplaySource &src, std::vector<std::uint32_t> &rgba, std::ui
     return true;
 }
 
+}
+
+namespace ps2::gs::gpu {
+// The quick menu's decode-cache-stats row, live: the next 300-frame print follows it.
+void set_decode_stat(bool on) { g_dec_stat = on; }
 }

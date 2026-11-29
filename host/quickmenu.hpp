@@ -2,9 +2,10 @@
 
 // The quick menu (F1, or Select then Start / Guide on a controller): a panel drawn over the game picture in the window, while the game
 // waits. This file only knows the entries, the highlight and how the panel looks; host/window.cpp opens it, holds the game, feeds it the
-// keys and does what an entry asks for. The panel is a picture made here on the CPU (a built-in 5 x 8 pixel font, our own), which the
-// window lays over the game's picture: the WebGPU present pass (runtime/src/gs/gpu/overlay.hpp) or the SDL renderer. The game itself,
-// its saved pictures and its save states never see it.
+// keys and does what an entry asks for. The panel is a picture made here on the CPU at the window's own resolution, anti-aliased, with
+// text set in the console's own system font on Switch (a desktop font on other systems, the built-in 5 x 8 pixel font when none loads).
+// The window lays it over the game's picture: the deko3d or WebGPU present pass (runtime/src/gs/gpu/overlay.hpp) or the SDL renderer.
+// The game itself, its saved pictures and its save states never see it.
 
 #include <cstdint>
 #include <string>
@@ -34,7 +35,16 @@ enum class Command {
     session,       // the developer page's read-only line: what this run is
     change_keys,   // the main menu's entry that opens the keys page (the menu switches page by itself)
     key_edit,      // keys page: the highlighted line waits for a key (capturing() is true from now on)
-    key_defaults   // keys page: put back the default keys (asked once, like Quit)
+    key_defaults,  // keys page: put back the default keys (asked once, like Quit)
+    // rows added with the overhaul: fps_overlay and rumble are live (config.txt keeps them); prompts and audio_stretch take
+    // effect at the next start; menu_language applies at once
+    fps_overlay,    // PS2_FPS_OVERLAY: the frame rate in a corner of the screen while playing
+    rumble,         // PS2_RUMBLE: controller vibration (default on)
+    prompts,        // PS2_TEXSWAP: the Switch button prompts in the game's own menus (default on)
+    audio_stretch,  // PS2_AUDIO_STRETCH: when the game slows down, its sound is stretched (default) or played with gaps
+    menu_language,  // PS2_MENU_LANG: English or Spanish for this menu
+    update_check,   // info page: check for, download or apply an update (the label is the updater's state text)
+    update_later    // info page: put off an update that is ready to apply (shown only while one is)
 };
 
 // What the entries show; the window fills it in before each drawing.
@@ -72,6 +82,15 @@ struct Values {
     bool cheat_movies_on = false;      // unlock all movies (place-1 hold)
     Command cheat_armed = Command::none;  // the progress row armed for its second press (Quit-arm pattern)
     std::string session;          // the developer page's read-only line: the renderer in force and the scale
+    bool fps_on = false;          // PS2_FPS_OVERLAY
+    bool rumble_on = true;        // PS2_RUMBLE
+    bool prompts_on = true;       // PS2_TEXSWAP (anything but "0")
+    bool audio_stretch_on = true; // PS2_AUDIO_STRETCH (anything but "0")
+    std::string status;           // a short answer to the last change ("Coins set to 9,999,999"), shown in the footer; "" none
+    std::string update_label;     // the updater's row label ("Check for updates", "Download 0.2.0"); "" hides the row (no updater built in)
+    std::string update_text;      // its state ("Checking...", "Up to date", "Downloading 42%"), shown in the row's chip
+    std::string version;          // this build's version, for the info page
+    bool update_later_on = false; // an update is ready to apply: the Later row is shown
     // the keys page: one row per button (label and its keys, in the order of keys.ini) and a message line (what the last change did)
     struct KeyRow {
         std::string label, keys;
@@ -96,9 +115,13 @@ public:
     bool is_open() const { return open_; }
     void open();
     void close() { open_ = false; }
-    void move(int delta);                      // up (-1) and down (+1), round at the ends
+    // up (-1) and down (+1). A fresh press goes round at the ends; a held direction's repeats (repeat = true) stop at the
+    // first and last rows, so holding down runs to the bottom and stays there instead of cycling through the page.
+    void move(int delta, bool repeat = false);
     Command choose();                          // Enter, Cross, a click: what the highlighted entry does (Quit asks once: the first time it only arms itself)
-    Command side() const;                      // left and right: the entries that go through values (look, resolution), else none
+    // left and right: the entries that go through values (look, resolution), else none. An on/off row is set by the direction
+    // (left off, right on), so a press toward the state it already has does nothing.
+    Command side(int step = 1) const;
     bool quit_armed() const { return quit_armed_; }
     bool select_at(int x, int y);
     // --- the keys page (Change keys): the same panel, one line per button ---
@@ -122,16 +145,21 @@ public:
     Command cheat_armed_cmd() const { return cheat_armed_; }  // the progress row armed for its second press, or none
     void return_to_previous_page();  // GO BACK from the gate modal: back to the page stepped from
     void draw(int window_width, int window_height, const Values &values, Picture &out);
+    // True while a motion (the opening fade, the highlight gliding to a new row, a page change) has not settled: the window
+    // draws the panel again on its next pass until it has.
+    bool animating() const;
     // A small panel with one line of text at the top of the window (for a few seconds after the menu is closed: "Saved", "Loaded")
     static void draw_note(int window_width, int window_height, const std::string &text, Picture &out);
+    // The frame rate counter (the Show frame rate row): a small plate in the top left corner while the game runs
+    static void draw_fps(int window_width, int window_height, double fps, Picture &out);
 
 private:
     bool open_ = false;
     int selected_ = 0;
-    int selected_per_page_[6] = {};  // remembered focus row per tab page (game..cheats, polish #3); reset by open()
+    int selected_per_page_[7] = {};  // remembered focus row per tab page (game..cheats, polish #3); reset by open()
     bool quit_armed_ = false;  // Quit was chosen once; the next Enter ends the game, anything else takes it back
     Command cheat_armed_ = Command::none;  // a progress cheat row was chosen once; the next Enter fires it (Quit-arm pattern)
-    enum class Page { game, display, graphics, controller, developer, cheats, keys } page_ = Page::game;
+    enum class Page { game, display, graphics, controller, developer, info, cheats, keys } page_ = Page::game;
     Page prev_page_ = Page::game;  // the page stepped from (the gate modal's GO BACK target)
     Page keys_parent_ = Page::game;  // the page the keys page was opened from, for back()
     int main_selected_ = 0;    // the opening page's highlight while the keys page is shown
@@ -140,7 +168,7 @@ private:
     bool capturing_ = false;
     bool defaults_armed_ = false;  // "Put back the default keys" was chosen once
     void fit();                // scrolls the keys page so that the highlighted line is shown
-    int page_index() const { return static_cast<int>(page_); }  // the tab pages are 0..5 in enum order; keys is 6
+    int page_index() const { return static_cast<int>(page_); }  // the tab pages are 0..6 in enum order; keys is 7
     int count() const;         // lines that can be highlighted on the current page
     void draw_keys(int window_width, int window_height, const Values &values, Picture &out);
     // Centred modal widget (design report #18): the dialog state, and the draw call used by Menu::draw().
@@ -151,10 +179,18 @@ private:
         int rx = 0, ry = 0, rw = 0, rh = 0;  // last drawn rect, window px
     };
     Modal modal_;
-    void draw_modal(Picture &out, int s);
-    int rows_y_ = 0, footer_y_ = 0;
-    // where the last drawing put the entries, for the mouse
-    int entry_x_ = 0, entry_y_ = 0, entry_w_ = 0, entry_h_ = 0;
+    void draw_modal(Picture &out, float u, float px, float py, float pw, float ph);
+    // where the last drawing put the entries, for the mouse: one rectangle per highlightable line, in window pixels
+    struct Hit {
+        int x, y, w, h, index;
+    };
+    std::vector<Hit> hits_;
+    Values last_values_;  // the values of the last drawing (side() reads the on/off rows' state from them)
+    // motion: the highlight's drawn position glides toward its row; the panel fades in on open; a page change fades its rows in
+    double band_y_ = -1.0, band_target_ = 0.0;
+    double opened_at_ = 0.0, page_at_ = 0.0, drawn_at_ = 0.0;
+    int band_page_ = -1;
+    int scroll_ = 0;  // rows pane: the first content pixel shown, when a page is taller than its pane
 };
 
 }  // namespace quickmenu

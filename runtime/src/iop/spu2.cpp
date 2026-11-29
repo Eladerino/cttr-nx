@@ -859,6 +859,9 @@ void dump_audio(const char *) {
 
 namespace ps2::iop::spu2 {
 
+// The quick menu's reverb row, live: notes keyed on from now take the new setting (a voice keeps what it started with).
+void set_reverb(bool on) { g_reverb_off = !on; }
+
 void state(ps2::state::Stream &s) {
     s.tag("spu2");
     s.vec(g_ram);

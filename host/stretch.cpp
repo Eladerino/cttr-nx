@@ -237,7 +237,7 @@ void Tap::take(std::vector<std::int16_t> &out) {
     data_.clear();
 }
 
-SoundPipe::SoundPipe(const PipeConfig &config) : config_(config), marks_(512), pace_limit_ms_(config.pace_ms) {}
+SoundPipe::SoundPipe(const PipeConfig &config) : config_(config), marks_(512), pace_limit_ms_(config.pace_ms) { stretch_on_.store(config.stretch); }
 
 // ---- emulation thread
 
@@ -321,9 +321,10 @@ void SoundPipe::fade(std::int16_t *lr, std::size_t frames, bool in) {
 
 void SoundPipe::render(std::int16_t *out, std::size_t frames, double now, void (*overlay)(std::int16_t *, std::size_t)) {
     device_block_ms_.store(frames * 1000.0 / kRate, std::memory_order_relaxed);
+    const bool stretch = stretch_on_.load(std::memory_order_relaxed);
     if (flush_.exchange(false, std::memory_order_relaxed)) {
         stretcher_.flush();
-        if (config_.stretch && playing_) {
+        if (stretch && playing_) {
             starved_ = true;
             fade_in_ = true;
         }
@@ -336,7 +337,7 @@ void SoundPipe::render(std::int16_t *out, std::size_t frames, double now, void (
     std::size_t made = 0;
     double tempo = 1.0;
     bool capped = false;
-    if (!config_.stretch) {
+    if (!stretch) {
         made = stretcher_.pull(out, frames, 1.0);
     } else {
         if (starved_ && waiting_ms >= config_.restart_ms) {
@@ -369,7 +370,7 @@ void SoundPipe::render(std::int16_t *out, std::size_t frames, double now, void (
         fade_in_ = false;
     }
     if (made < frames) std::memset(out + made * 2, 0, (frames - made) * 4);
-    if (config_.stretch) {
+    if (stretch) {
         if (made == 0 && last_live_) {  // the sound just stopped (it ran dry or was cleared): let the last sample die away instead of a step to zero
             for (std::size_t i = 0; i < std::min(frames, kFade); ++i)
                 for (int ch = 0; ch < 2; ++ch) out[i * 2 + ch] = static_cast<std::int16_t>(std::lrintf(static_cast<float>(last_[ch]) * (1.0f - (static_cast<float>(i) + 1.0f) / kFade)));

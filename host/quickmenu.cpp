@@ -5,6 +5,32 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <chrono>
+#include <unordered_map>
+
+#ifdef __SWITCH__
+#include <switch.h>  // pl: the console's shared system font
+#endif
+
+// stb_truetype (public domain / MIT, Sean Barrett; LICENSES/stb-truetype.txt): turns the system font into anti-aliased letters.
+// Compiled into this one file only, with every function static, so nothing of it is visible to the rest of the program.
+#define STB_TRUETYPE_IMPLEMENTATION
+#define STBTT_STATIC
+#if defined(__clang__)
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wunused-function"
+#pragma clang diagnostic ignored "-Wcast-qual"
+#elif defined(__GNUC__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wunused-function"
+#pragma GCC diagnostic ignored "-Wcast-qual"
+#endif
+#include "third_party/stb_truetype.h"
+#if defined(__clang__)
+#pragma clang diagnostic pop
+#elif defined(__GNUC__)
+#pragma GCC diagnostic pop
+#endif
 
 namespace quickmenu {
 namespace {
@@ -139,7 +165,7 @@ const char *glyph_of(unsigned code) {
     return kFont['?' - 32];
 }
 
-// UTF-8 to Unicode, one letter at a time (the menu's strings only use one- and two-byte letters)
+// UTF-8 to Unicode, one letter at a time (the menu's strings use one-, two- and three-byte letters)
 std::vector<unsigned> letters(const std::string &s) {
     std::vector<unsigned> out;
     for (std::size_t i = 0; i < s.size(); ++i) {
@@ -147,6 +173,9 @@ std::vector<unsigned> letters(const std::string &s) {
         if (c >= 0xC0 && c < 0xE0 && i + 1 < s.size()) {
             out.push_back(((c & 0x1Fu) << 6) | (static_cast<unsigned char>(s[i + 1]) & 0x3Fu));
             ++i;
+        } else if (c >= 0xE0 && c < 0xF0 && i + 2 < s.size()) {
+            out.push_back(((c & 0x0Fu) << 12) | ((static_cast<unsigned char>(s[i + 1]) & 0x3Fu) << 6) | (static_cast<unsigned char>(s[i + 2]) & 0x3Fu));
+            i += 2;
         } else {
             out.push_back(c);
         }
@@ -154,118 +183,10 @@ std::vector<unsigned> letters(const std::string &s) {
     return out;
 }
 
-// the width of a line in letters (not bytes)
-int width_of(const std::string &s) { return static_cast<int>(letters(s).size()); }
-
-// The pages and their rows (MENU-DESIGN.md §3). A row with a head text instead of a command is a section head:
-// shown, never highlighted. The settings rows write the stores the design's inventory names — keys.ini rows are
-// the engine's own (look, scale, sharp, invert), config.txt rows go through the campaign config layer
-// and take effect at the next start. The keys page keeps its own machinery below; Change keys and Show keys are
-// not listed on the Switch pages (the pad layout is fixed), and Full screen is a host-window concept there.
-struct Entry {
-    Command cmd;
-    const char *head;      // a section head's text, or nullptr for an entry
-    const char *head_es;   // the same, in Spanish
-    const char *key;       // the program's key for the same thing, shown dim at the right end of the entry
-};
-constexpr Entry kGamePage[] = {{Command::resume, nullptr, nullptr, "F1"}, {Command::save, nullptr, nullptr, "F5"},
-                               {Command::load, nullptr, nullptr, "F8"},   {Command::none, "SOUND", "SONIDO", ""},
-                               {Command::reverb, nullptr, nullptr, ""},   {Command::quit, nullptr, nullptr, ""}};
-constexpr Entry kDisplayPage[] = {{Command::widescreen, nullptr, nullptr, ""},
-                                  {Command::look, nullptr, nullptr, "F2"},     {Command::pace, nullptr, nullptr, ""},
-                                  {Command::deinterlace, nullptr, nullptr, ""}};
-// GRAPHICS section heads (design depth §2): RENDERER covers renderer / scale / gpu_clock (the clock is a hardware
-// control, not picture-shaping, so it moves up from last to third); PICTURE covers mipmaps / sharp_2d / decode.
-// Heads reuse the existing Entry shape (Command::none + head/head_es), exactly like GAME's SOUND and DEVELOPER's SESSION.
-constexpr Entry kGraphicsPage[] = {{Command::none, "RENDERER", "RENDERER", ""},
-                                   {Command::renderer, nullptr, nullptr, ""}, {Command::scale, nullptr, nullptr, ""},
-                                   {Command::gpu_clock, nullptr, nullptr, ""},
-                                   {Command::none, "PICTURE", "PICTURE", ""},
-                                   {Command::mipmaps, nullptr, nullptr, ""}, {Command::sharp_2d, nullptr, nullptr, ""},
-                                   {Command::decode, nullptr, nullptr, ""}};
-// CONTROLLER rows are class A (immediate + write-through): menu_command() updates g_keys at once and
-// rewrites keys.ini at once, and the pad path reads g_keys live every poll, so the running game feels
-// the change at once. (The class-B config.txt rows, by contrast, take effect at the next start.)
-constexpr Entry kControllerPage[] = {{Command::deadzone, nullptr, nullptr, ""}, {Command::invert, nullptr, nullptr, ""},
-                                     {Command::button_layout, nullptr, nullptr, ""}};
-constexpr Entry kDeveloperPage[] = {{Command::gpu_stat, nullptr, nullptr, ""}, {Command::raster_skip, nullptr, nullptr, ""},
-                                    {Command::dec_stat, nullptr, nullptr, ""}, {Command::vu_interp, nullptr, nullptr, ""},
-                                    {Command::vu_check, nullptr, nullptr, ""}, {Command::none, "SESSION", "SESION", ""},
-                                    {Command::session, nullptr, nullptr, ""}};
-// CHEATS page (Step 5, last page after DEVELOPER; #22 added in stage-menu6): the 9 verified-address rows
-// (verification §3) plus the CHEAT WARNINGS row. WARNINGS is the page's only persisted row; SESSION CHEATS
-// are the hold/set rows; COMPLETION (PROGRESS) are the one-shot progress writes, each with its own
-// confirmation. 13 entries (3 heads), so the page bottom is 202 font px — the tallest page, which sets
-// body_h in draw(). Blocked rows are NOT here: #1-6 (flag addresses unknown), #7/#15 (excluded),
-// #17-21 (addresses unknown). #22 (PSP content unlock) is the last COMPLETION row: a CHEATS row,
-// NOT install-time — its install-time patches_run.txt line is removed (see
-// extractor/src/setup_core.cpp) and this one-shot row owns it now.
-constexpr Entry kCheatsPage[] = {{Command::none, "WARNINGS", "ADVERTENCIAS", ""},
-                                 {Command::cheat_warnings, nullptr, nullptr, ""},
-                                 {Command::none, "SESSION CHEATS", "TRUCOS DE SESION", ""},
-                                 {Command::cheat_coins_hold, nullptr, nullptr, ""},
-                                 {Command::cheat_coins_max, nullptr, nullptr, ""},
-                                 {Command::cheat_crystals, nullptr, nullptr, ""},
-                                 {Command::cheat_movies, nullptr, nullptr, ""},
-                                 {Command::none, "COMPLETION (PROGRESS)", "COMPLETADO (PROGRESO)", ""},
-                                 {Command::cheat_tracks, nullptr, nullptr, ""},
-                                 {Command::cheat_arenas, nullptr, nullptr, ""},
-                                 {Command::cheat_dieoramas, nullptr, nullptr, ""},
-                                 {Command::cheat_vehicles, nullptr, nullptr, ""},
-                                 {Command::cheat_psp, nullptr, nullptr, ""}};
-struct PageTable {
-    const char *tab;
-    const Entry *rows;
-    int count;
-};
-constexpr PageTable kPages[] = {{"GAME", kGamePage, static_cast<int>(sizeof(kGamePage) / sizeof(kGamePage[0]))},
-                                {"DISPLAY", kDisplayPage, static_cast<int>(sizeof(kDisplayPage) / sizeof(kDisplayPage[0]))},
-                                {"GRAPHICS", kGraphicsPage, static_cast<int>(sizeof(kGraphicsPage) / sizeof(kGraphicsPage[0]))},
-                                {"CONTROLLER", kControllerPage, static_cast<int>(sizeof(kControllerPage) / sizeof(kControllerPage[0]))},
-                                {"DEVELOPER", kDeveloperPage, static_cast<int>(sizeof(kDeveloperPage) / sizeof(kDeveloperPage[0]))},
-                                {"CHEATS", kCheatsPage, static_cast<int>(sizeof(kCheatsPage) / sizeof(kCheatsPage[0]))}};
-constexpr int kPageCount = static_cast<int>(sizeof(kPages) / sizeof(kPages[0]));
-
-const char *page_tab(int page) { return kPages[page].tab; }
-int page_row_count(int page) { return kPages[page].count; }
-bool page_row_is_head(int page, int row) { return kPages[page].rows[row].head != nullptr; }
-const char *page_row_head(int page, int row) { return spanish() ? kPages[page].rows[row].head_es : kPages[page].rows[row].head; }
-Command page_row_command(int page, int row) { return kPages[page].rows[row].cmd; }
-const char *page_row_key(int page, int row) { return kPages[page].rows[row].key; }
-int page_selectable_count(int page) {
-    int n = 0;
-    for (int r = 0; r < kPages[page].count; ++r)
-        if (!kPages[page].rows[r].head) ++n;
-    return n;
-}
-int page_row_of_selectable(int page, int sel) {
-    int seen = -1;
-    for (int r = 0; r < kPages[page].count; ++r)
-        if (!kPages[page].rows[r].head && ++seen == sel) return r;
-    return 0;
-}
-int page_selectable_of_row(int page, int row) {
-    int seen = -1;
-    for (int r = 0; r <= row; ++r)
-        if (!kPages[page].rows[r].head) ++seen;
-    return seen;
-}
-constexpr int kVisibleRows = 11;  // lines of the keys page shown at once; the page scrolls
-constexpr int kKeysPageChars = 58;
 
 constexpr std::uint32_t rgba(int r, int g, int b, int a) {
     return static_cast<std::uint32_t>(r) | static_cast<std::uint32_t>(g) << 8 | static_cast<std::uint32_t>(b) << 16 | static_cast<std::uint32_t>(a) << 24;
 }
-// the v2 Pit Lane skin (OVERLAY-SKIN-SPEC.md §1.1): charcoal / orange / amber. Panel keeps alpha 238: it floats over the live game picture.
-constexpr std::uint32_t kPanel = rgba(20, 24, 29, 238), kPanel2 = rgba(28, 35, 43, 255), kFrame = rgba(255, 122, 26, 255),
-                        kFrameDark = rgba(179, 79, 10, 255), kTitle = rgba(242, 245, 247, 255), kAccent = rgba(255, 122, 26, 255),
-                        kAmber = rgba(255, 179, 71, 255), kText = rgba(215, 222, 229, 255), kBar = rgba(49, 66, 77, 255),
-                        kBarTop = rgba(58, 77, 90, 255), kBarBottom = rgba(42, 56, 68, 255),  // Direction A: the band gradient (mock #3A4D5A -> #2A3844)
-                        kBarText = rgba(242, 245, 247, 255), kDim = rgba(144, 159, 170, 255), kMuted = rgba(120, 131, 141, 255),
-                        kHintText = rgba(185, 197, 206, 255), kEdge = rgba(49, 66, 77, 255), kTabBg = rgba(35, 43, 51, 255),
-                        kTabHole = rgba(11, 13, 16, 255), kTabHoleEdge = rgba(74, 90, 102, 255), kChipBg = rgba(42, 51, 61, 255),
-                        kBadgeBg = rgba(74, 46, 18, 255), kWumpaRed = rgba(227, 62, 43, 255), kWumpaLight = rgba(255, 138, 112, 255),
-                        kWumpaDark = rgba(183, 42, 27, 255), kLeaf = rgba(88, 185, 71, 255), kClear = rgba(0, 0, 0, 0);
 
 // --- Wumpa selection marker: loaded at runtime from the user's own game files ---
 // No bundled art: the marker is the game's own hud_wpn_icon_wumpa.png, read out of the
@@ -547,173 +468,613 @@ const std::uint32_t *wumpa_icon() {
     return st.ok ? st.icon : nullptr;
 }
 
+
+// ---------------------------------------------------------------------------------------------------------------------------
+// The look (the JSRF overlay's structure in CTTR's colours): a charcoal panel floating over the game; the title with its second
+// word in racing orange; a stepped three-band stripe (orange, amber, red) under it; the pages as left-packed plates, the active
+// one orange with dark ink and the Wumpa riding its left edge; the body as two layered panes, the rows on the left and the
+// focused row's own words on the right; section heads in small orange capitals over a rule with a short orange lead; values in
+// dark chips with amber text; on/off rows as a word and a switch; a footer of button chips. Everything is drawn here, nothing
+// is bundled art: the Wumpa comes off the player's own disc (above) and the font is the console's.
+
+constexpr std::uint32_t kPanelBase = rgba(16, 20, 25, 255), kRowsFace = rgba(9, 12, 16, 210), kHelpFace = rgba(27, 34, 42, 200),
+                        kEdge = rgba(46, 58, 69, 255), kEdgeSoft = rgba(46, 58, 69, 150), kOrange = rgba(255, 122, 26, 255),
+                        kOrangeDeep = rgba(150, 64, 8, 255), kAmber = rgba(255, 190, 80, 255), kRed = rgba(227, 62, 43, 255),
+                        kGreen = rgba(112, 206, 74, 255), kText = rgba(236, 240, 243, 255), kTitle = rgba(247, 248, 249, 255),
+                        kHelpBody = rgba(196, 206, 212, 255), kHelpName = rgba(255, 160, 96, 255), kMuted = rgba(148, 163, 173, 255),
+                        kFoot = rgba(152, 164, 174, 255), kTabText = rgba(152, 165, 176, 255), kTabFace = rgba(27, 35, 43, 255),
+                        kInk = rgba(22, 16, 10, 255), kSelBand = rgba(36, 50, 63, 255), kSelShadow = rgba(3, 5, 8, 190),
+                        kRule = rgba(70, 40, 20, 255), kChipFace = rgba(7, 10, 13, 255), kChipEdge = rgba(72, 86, 96, 255),
+                        kOffWord = rgba(122, 133, 143, 255), kTrackOff = rgba(44, 54, 64, 255), kKeyFace = rgba(33, 42, 50, 255),
+                        kKeyText = rgba(226, 231, 235, 255), kBorderGlow = rgba(255, 122, 26, 80), kWhite = rgba(250, 252, 255, 255),
+                        kDim = rgba(0, 0, 0, 150), kWumpaRed = rgba(227, 62, 43, 255), kWumpaLight = rgba(255, 138, 112, 255),
+                        kWumpaDark = rgba(183, 42, 27, 255), kLeaf = rgba(88, 185, 71, 255);
+
+double now_seconds() {
+    using clock = std::chrono::steady_clock;
+    static const clock::time_point start = clock::now();
+    return std::chrono::duration<double>(clock::now() - start).count();
+}
+
+// --- the font: the console's shared system font on Switch, a desktop font elsewhere, else the pixel font above ---
+struct Glyph {
+    std::vector<unsigned char> alpha;
+    int w = 0, h = 0, xoff = 0, yoff = 0;
+    float advance = 0;
+};
+
+class Font {
+public:
+    static Font &get() {
+        static Font font;
+        return font;
+    }
+    bool ok() const { return ok_; }
+    // the scale for a size given as the height of capitals plus descenders (the "point size" a design speaks of)
+    float scale(float size) const { return stbtt_ScaleForPixelHeight(&info_, size); }
+    float ascent(float size) const { return ascent_ * scale(size); }
+    float cap(float size) const { return cap_ * scale(size); }
+    float advance(unsigned cp, unsigned next, float size) const {
+        const float s = scale(size);
+        int adv = 0, lsb = 0;
+        stbtt_GetCodepointHMetrics(&info_, static_cast<int>(cp), &adv, &lsb);
+        float a = adv * s;
+        if (next) a += stbtt_GetCodepointKernAdvance(&info_, static_cast<int>(cp), static_cast<int>(next)) * s;
+        return a;
+    }
+    const Glyph &glyph(unsigned cp, float size) {
+        const unsigned q = static_cast<unsigned>(std::lround(size * 4.0f));
+        const std::uint64_t key = (static_cast<std::uint64_t>(cp) << 16) | q;
+        auto it = cache_.find(key);
+        if (it != cache_.end()) return it->second;
+        Glyph g;
+        const float s = scale(size);
+        int w = 0, h = 0, xo = 0, yo = 0;
+        unsigned char *bm = stbtt_GetCodepointBitmap(&info_, s, s, static_cast<int>(cp), &w, &h, &xo, &yo);
+        if (bm) {
+            g.alpha.assign(bm, bm + static_cast<std::size_t>(w) * h);
+            stbtt_FreeBitmap(bm, nullptr);
+        }
+        g.w = w, g.h = h, g.xoff = xo, g.yoff = yo;
+        if (cache_.size() > 4000) cache_.clear();  // a bound, never reached by the menu's few sizes
+        return cache_.emplace(key, std::move(g)).first->second;
+    }
+    bool has(unsigned cp) const { return ok_ && stbtt_FindGlyphIndex(&info_, static_cast<int>(cp)) != 0; }
+
+private:
+    Font() {
+        const unsigned char *data = nullptr;
+#ifdef __SWITCH__
+        // the system's own font, kept in shared memory by the console (the same recipe as the JSRF and SwitchWaker overlays)
+        if (R_SUCCEEDED(plInitialize(PlServiceType_User))) {
+            PlFontData font;
+            if (R_SUCCEEDED(plGetSharedFontByType(&font, PlSharedFontType_Standard))) data = static_cast<const unsigned char *>(font.address);
+        }
+#endif
+        if (!data) {
+            std::vector<std::string> paths;
+            if (const char *env = std::getenv("PS2_MENU_FONT")) paths.emplace_back(env);
+            for (const char *p : {"C:/Windows/Fonts/segoeui.ttf", "C:/Windows/Fonts/arial.ttf", "/System/Library/Fonts/Supplemental/Arial.ttf",
+                                  "/Library/Fonts/Arial.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+                                  "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf", "/usr/share/fonts/TTF/DejaVuSans.ttf"})
+                paths.emplace_back(p);
+            for (const std::string &p : paths) {
+                std::FILE *f = std::fopen(p.c_str(), "rb");
+                if (!f) continue;
+                std::fseek(f, 0, SEEK_END);
+                const long n = std::ftell(f);
+                std::fseek(f, 0, SEEK_SET);
+                if (n > 0 && n < 64L * 1024 * 1024) {
+                    owned_.resize(static_cast<std::size_t>(n));
+                    if (std::fread(owned_.data(), 1, owned_.size(), f) == owned_.size()) data = owned_.data();
+                }
+                std::fclose(f);
+                if (data) break;
+            }
+        }
+        if (data && stbtt_InitFont(&info_, data, stbtt_GetFontOffsetForIndex(data, 0))) {
+            int asc = 0, desc = 0, gap = 0;
+            stbtt_GetFontVMetrics(&info_, &asc, &desc, &gap);
+            ascent_ = static_cast<float>(asc);
+            int x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+            cap_ = stbtt_GetCodepointBox(&info_, 'H', &x0, &y0, &x1, &y1) ? static_cast<float>(y1) : ascent_ * 0.72f;
+            ok_ = true;
+        }
+        std::fprintf(stderr, "[menu] font: %s\n", ok_ ? (owned_.empty() ? "the system's shared font" : "a desktop font") : "none loads; the built-in pixel font");
+    }
+    stbtt_fontinfo info_{};
+    std::vector<unsigned char> owned_;
+    bool ok_ = false;
+    float ascent_ = 0, cap_ = 0;
+    std::unordered_map<std::uint64_t, Glyph> cache_;
+};
+
+// --- the canvas: straight-alpha RGBA, everything composited "over" with anti-aliased edges, a clip and a global fade ---
 struct Canvas {
     Picture &p;
-    void fill(int x, int y, int w, int h, std::uint32_t color) {
-        const int x0 = std::max(0, x), y0 = std::max(0, y), x1 = std::min(p.width, x + w), y1 = std::min(p.height, y + h);
-        for (int j = y0; j < y1; ++j) std::fill(p.rgba.begin() + j * p.width + x0, p.rgba.begin() + j * p.width + x1, color);
+    float u = 1.0f;       // the layout unit: 1 at 720 lines, 1.5 at 1080
+    float fade = 1.0f;    // every colour's alpha is multiplied by this (the opening fade, a page's rows fading in)
+    int cx0 = 0, cy0 = 0, cx1 = 0, cy1 = 0;  // the clip, in picture pixels
+
+    Canvas(Picture &pic, float unit) : p(pic), u(unit) { reset_clip(); }
+    void reset_clip() { cx0 = 0, cy0 = 0, cx1 = p.width, cy1 = p.height; }
+    void clip(float x, float y, float w, float h) {
+        cx0 = std::max(0, static_cast<int>(std::floor(x))), cy0 = std::max(0, static_cast<int>(std::floor(y)));
+        cx1 = std::min(p.width, static_cast<int>(std::ceil(x + w))), cy1 = std::min(p.height, static_cast<int>(std::ceil(y + h)));
     }
-    // the panel's frame: thick pixels in purple, with the corners cut off like an old console menu
-    void frame_box(int s) {
-        const int f = s;  // E12: 2 window px at s = 2, matching the mock's 2 px border
-        fill(0, 0, p.width, f, kFrame);
-        fill(0, p.height - f, p.width, f, kFrame);
-        fill(0, 0, f, p.height, kFrame);
-        fill(p.width - f, 0, f, p.height, kFrame);
-        for (const int cx : {0, p.width - f})
-            for (const int cy : {0, p.height - f}) fill(cx, cy, f, f, kClear);
-    }
-    // the highlighted line: a flat band (E7). No gradient, no arrow, anywhere (MENU-DESIGN.md §5).
-    void bar(int x, int y, int w, int h, int s) {
-        (void)s;
-        fill(x, y, w, h, kBar);
-    }
-    // a stadium capsule: the end-cap circle equation, one 1-px row at a time, so the
-    // silhouette is exact to (x, y, w, h) — disc() + fill() cannot hit an even height
-    // exactly (a r=14 disc spans 29 rows, one stray row below the band), so the rows
-    // are computed directly from the same circle equation. Each row spans the middle
-    // fill plus the two cap circles at pixel-centre distance; with two colours the
-    // rows interpolate top -> bottom (the band's stepped gradient). h must be even
-    // (callers use 20/24/28); w must exceed h. All capsule colours are opaque.
-    void capsule(int x, int y, int w, int h, std::uint32_t top, std::uint32_t bottom) {
-        const int r = h / 2;
-        for (int j = 0; j < h; ++j) {
-            const double dy = (j + 0.5) - r;
-            const double s = std::sqrt(std::max(0.0, static_cast<double>(r * r) - dy * dy));
-            const int x0 = std::min(x + r, static_cast<int>(std::ceil(x + r - s - 0.5)));
-            const int x1 = std::max(x + w - r, static_cast<int>(std::floor(x + w - r + s - 0.5)) + 1);
-            const int t = h > 1 ? j : 0, d = h > 1 ? h - 1 : 1;
-            const auto mix = [&](int a, int b) { return (a * (d - t) + b * t) / d; };
-            const std::uint32_t col = static_cast<std::uint32_t>(mix(static_cast<int>(top & 0xFFu), static_cast<int>(bottom & 0xFFu))) |
-                                      static_cast<std::uint32_t>(mix(static_cast<int>((top >> 8) & 0xFFu), static_cast<int>((bottom >> 8) & 0xFFu))) << 8 |
-                                      static_cast<std::uint32_t>(mix(static_cast<int>((top >> 16) & 0xFFu), static_cast<int>((bottom >> 16) & 0xFFu))) << 16 |
-                                      static_cast<std::uint32_t>(255) << 24;
-            fill(x0, y + j, x1 - x0, 1, col);
-        }
-    }
-    void capsule(int x, int y, int w, int h, std::uint32_t color) { capsule(x, y, w, h, color, color); }
-    // a dashed line, alternating dark and orange (the keys page's separators)
-    void dashes(int x, int y, int w, int s) {
-        const int t = std::max(1, s / 2), d = 3 * s;
-        for (int i = 0; x + i * d < x + w; ++i) fill(x + i * d, y, std::min(d, x + w - (x + i * d)), t, (i % 2) ? kEdge : kFrame);
-    }
-    // a filled disc, window-px centre and radius (lamps, tab holes)
-    void disc(int cx, int cy, int r, std::uint32_t color) {
-        for (int dy = -r; dy <= r; ++dy) {
-            const int dx = static_cast<int>(std::sqrt(static_cast<double>(r * r - dy * dy)));
-            fill(cx - dx, cy + dy, 2 * dx + 1, 1, color);
-        }
-    }
-    // a filled ellipse, window-px centre and radii (the drawn Wumpa fallback)
-    void ellipse(int cx, int cy, int rx, int ry, std::uint32_t color) {
-        for (int dy = -ry; dy <= ry; ++dy) {
-            const double f = std::sqrt(1.0 - static_cast<double>(dy * dy) / static_cast<double>(ry * ry));
-            const int dx = static_cast<int>(rx * f);
-            fill(cx - dx, cy + dy, 2 * dx + 1, 1, color);
-        }
-    }
-    // a filled convex polygon, scanline fill. Points are window-px (x, y) pairs (the drawn Wumpa fallback's leaf).
-    void poly(const int (*pts)[2], int n, std::uint32_t color) {
-        int ymin = pts[0][1], ymax = pts[0][1];
-        for (int i = 1; i < n; ++i) { ymin = std::min(ymin, pts[i][1]); ymax = std::max(ymax, pts[i][1]); }
-        for (int y = ymin; y <= ymax; ++y) {
-            int xmin = 0, xmax = 0;
-            bool hit = false;
-            for (int i = 0; i < n; ++i) {
-                const int j = (i + 1) % n;
-                const int y0 = pts[i][1], y1 = pts[j][1];
-                if ((y0 <= y && y < y1) || (y1 <= y && y < y0)) {
-                    const int x = pts[i][0] + (pts[j][0] - pts[i][0]) * (y - y0) / (y1 - y0);
-                    if (!hit) { xmin = xmax = x; hit = true; }
-                    xmin = std::min(xmin, x); xmax = std::max(xmax, x);
-                }
-            }
-            if (hit) fill(xmin, y, xmax - xmin + 1, 1, color);
-        }
-    }
-    // a dashed outline, 2 window px thick, 3 font px on / 3 font px off, gaps left unpainted (§1.5)
-    void dash_rect(int x, int y, int w, int h, int s, std::uint32_t color) {
-        const int d = 3 * s, t = 2;
-        for (int i = 0, xx = x; xx < x + w; ++i, xx += d) {  // top and bottom edges
-            if (i % 2) continue;
-            const int seg = std::min(d, x + w - xx);
-            fill(xx, y, seg, t, color);
-            fill(xx, y + h - t, seg, t, color);
-        }
-        for (int i = 0, yy = y; yy < y + h; ++i, yy += d) {  // left and right edges
-            if (i % 2) continue;
-            const int seg = std::min(d, y + h - yy);
-            fill(x, yy, t, seg, color);
-            fill(x + w - t, yy, t, seg, color);
-        }
-    }
-    // a 1:1 RGBA blit with per-pixel src-over blending (straight alpha, 8-bit
-    // alpha already), clipped to the Picture like fill() — the real Wumpa marker
-    // art (stage-menu6). Fully transparent source pixels leave the destination
-    // untouched, so the panel behind the marker shows through the icon's corners.
-    void blit(int dx, int dy, const std::uint32_t *icon, int iw, int ih) {
-        const int x0 = std::max(0, dx), y0 = std::max(0, dy);
-        const int x1 = std::min(p.width, dx + iw), y1 = std::min(p.height, dy + ih);
-        for (int j = y0; j < y1; ++j) {
-            for (int i = x0; i < x1; ++i) {
-                const std::uint32_t s = icon[static_cast<std::size_t>(j - dy) * static_cast<std::size_t>(iw) + static_cast<std::size_t>(i - dx)];
-                const int sa = static_cast<int>((s >> 24) & 0xFF);
-                if (sa == 0) continue;
-                const std::size_t at = static_cast<std::size_t>(j) * static_cast<std::size_t>(p.width) + static_cast<std::size_t>(i);
-                if (sa == 255) { p.rgba[at] = s; continue; }
-                const std::uint32_t d = p.rgba[at];
-                const int da = static_cast<int>((d >> 24) & 0xFF);
-                const auto blend = [](int sc, int dc, int a) { return (sc * a + dc * (255 - a)) / 255; };
-                const int r = blend(static_cast<int>(s & 0xFF), static_cast<int>(d & 0xFF), sa);
-                const int g = blend(static_cast<int>((s >> 8) & 0xFF), static_cast<int>((d >> 8) & 0xFF), sa);
-                const int b = blend(static_cast<int>((s >> 16) & 0xFF), static_cast<int>((d >> 16) & 0xFF), sa);
-                const int a = sa + da * (255 - sa) / 255;
-                p.rgba[at] = static_cast<std::uint32_t>(r) | static_cast<std::uint32_t>(g) << 8 |
-                             static_cast<std::uint32_t>(b) << 16 | static_cast<std::uint32_t>(a) << 24;
-            }
-        }
-    }
-    // the Wumpa selection marker (21 x 21 at the drawn fruit's box, top-left
-    // (x + s, y + 2 * s); the menu runs at s = 2, so no resampling). The icon is loaded
-    // at runtime from the user's own disc (see wumpa_icon() above) and blitted 1:1.
-    // When the load fails — no disc on the host, the entry/texture is not found, the
-    // decode fails — the marker is the drawn fruit from MENU-DESIGN.md §5 (red fruit
-    // with a leaf; its colours are the skin's own, unlike the game's orange icon).
-    // The start lights keep kWumpaRed/kLeaf as lamp colours either way.
-    void wumpa(int x, int y, int s) {
-        if (const std::uint32_t *icon = wumpa_icon()) {
-            blit(x + s, y + 2 * s, icon, kWumpaIconW, kWumpaIconH);
+
+    void blend(int x, int y, std::uint32_t c, float cov) {
+        if (x < cx0 || y < cy0 || x >= cx1 || y >= cy1) return;
+        const int a = static_cast<int>(static_cast<float>(c >> 24) * cov * fade + 0.5f);
+        if (a <= 0) return;
+        std::uint32_t &d = p.rgba[static_cast<std::size_t>(y) * p.width + x];
+        if (a >= 255) {
+            d = c | 0xFF000000u;
             return;
         }
-        const int cx = x + 6 * s, cy = y + 6 * s;
-        ellipse(cx, cy + s, 5 * s, 5 * s, kWumpaRed);
-        ellipse(cx + 2 * s, cy + 2 * s, 3 * s, 2 * s, kWumpaDark);
-        ellipse(cx - 2 * s, cy - 2 * s, 2 * s, s, kWumpaLight);
-        const int leaf[][2] = {{cx + 2 * s, cy - 6 * s}, {cx + 6 * s, cy - 7 * s}, {cx + 5 * s, cy - 3 * s}, {cx + s, cy - 4 * s}};
+        const int da = static_cast<int>(d >> 24), keep = da * (255 - a) / 255, oa = a + keep;
+        if (oa <= 0) return;
+        const auto ch = [&](int shift) {
+            return ((static_cast<int>((c >> shift) & 0xFF) * a + static_cast<int>((d >> shift) & 0xFF) * keep) / oa) & 0xFF;
+        };
+        d = static_cast<std::uint32_t>(ch(0)) | static_cast<std::uint32_t>(ch(8)) << 8 | static_cast<std::uint32_t>(ch(16)) << 16 |
+            static_cast<std::uint32_t>(oa) << 24;
+    }
+    static float clamp01(float v) { return v < 0 ? 0 : v > 1 ? 1 : v; }
+    // a rounded rectangle (r = 0: square), filled; edges and corners anti-aliased by their signed distance
+    void rrect(float x, float y, float w, float h, float r, std::uint32_t c) {
+        if (w <= 0 || h <= 0) return;
+        r = std::min(r, std::min(w, h) * 0.5f);
+        const int y0 = static_cast<int>(std::floor(y)), y1 = static_cast<int>(std::ceil(y + h));
+        const int x0 = static_cast<int>(std::floor(x)), x1 = static_cast<int>(std::ceil(x + w));
+        const float hx = w * 0.5f, hy = h * 0.5f, mx = x + hx, my = y + hy;
+        for (int j = std::max(y0, cy0); j < std::min(y1, cy1); ++j) {
+            const float py = j + 0.5f;
+            const bool middle = py - 0.5f >= y + r && py + 0.5f <= y + h - r;
+            const float vcov = clamp01(std::min(py + 0.5f - y, y + h - (py - 0.5f)));
+            for (int i = std::max(x0, cx0); i < std::min(x1, cx1); ++i) {
+                const float px = i + 0.5f;
+                float cov;
+                if (middle || r <= 0.0f) {
+                    cov = clamp01(std::min(px + 0.5f - x, x + w - (px - 0.5f))) * (r <= 0.0f ? vcov : 1.0f);
+                } else {
+                    const float qx = std::fabs(px - mx) - (hx - r), qy = std::fabs(py - my) - (hy - r);
+                    const float ox = std::max(qx, 0.0f), oy = std::max(qy, 0.0f);
+                    const float d = std::sqrt(ox * ox + oy * oy) + std::min(std::max(qx, qy), 0.0f) - r;
+                    cov = clamp01(0.5f - d);
+                }
+                if (cov > 0) blend(i, j, c, cov);
+            }
+        }
+    }
+    // the outline of a rounded rectangle, t pixels thick, inside its bounds
+    void rrect_line(float x, float y, float w, float h, float r, float t, std::uint32_t c) {
+        if (w <= 0 || h <= 0) return;
+        r = std::min(r, std::min(w, h) * 0.5f);
+        const float hx = w * 0.5f, hy = h * 0.5f, mx = x + hx, my = y + hy;
+        const auto sd = [&](float px, float py, float shrink) {
+            const float rr = std::max(0.0f, r - shrink);
+            const float qx = std::fabs(px - mx) - (hx - shrink - rr), qy = std::fabs(py - my) - (hy - shrink - rr);
+            const float ox = std::max(qx, 0.0f), oy = std::max(qy, 0.0f);
+            return std::sqrt(ox * ox + oy * oy) + std::min(std::max(qx, qy), 0.0f) - rr;
+        };
+        const int y0 = static_cast<int>(std::floor(y)), y1 = static_cast<int>(std::ceil(y + h));
+        const int x0 = static_cast<int>(std::floor(x)), x1 = static_cast<int>(std::ceil(x + w));
+        const float band = std::max(r, t) + 1.0f;
+        const int skip_to = static_cast<int>(std::ceil(x + w - band));
+        for (int j = std::max(y0, cy0); j < std::min(y1, cy1); ++j) {
+            const float py = j + 0.5f;
+            const bool edge_row = py < y + band || py > y + h - band;
+            for (int i = std::max(x0, cx0); i < std::min(x1, cx1); ++i) {
+                const float px = i + 0.5f;
+                if (!edge_row && px > x + band && i < skip_to) {
+                    i = skip_to - 1;  // skip the inside of the row
+                    continue;
+                }
+                const float cov = clamp01(0.5f - sd(px, py, 0.0f)) - clamp01(0.5f - sd(px, py, t));
+                if (cov > 0) blend(i, j, c, cov);
+            }
+        }
+    }
+    void circle(float cx, float cy, float r, std::uint32_t c) {
+        const int y0 = static_cast<int>(std::floor(cy - r - 1)), y1 = static_cast<int>(std::ceil(cy + r + 1));
+        const int x0 = static_cast<int>(std::floor(cx - r - 1)), x1 = static_cast<int>(std::ceil(cx + r + 1));
+        for (int j = y0; j < y1; ++j)
+            for (int i = x0; i < x1; ++i) {
+                const float dx = i + 0.5f - cx, dy = j + 0.5f - cy;
+                const float cov = clamp01(r + 0.5f - std::sqrt(dx * dx + dy * dy));
+                if (cov > 0) blend(i, j, c, cov);
+            }
+    }
+    void ellipse(float cx, float cy, float rx, float ry, std::uint32_t c) {
+        const int y0 = static_cast<int>(std::floor(cy - ry - 1)), y1 = static_cast<int>(std::ceil(cy + ry + 1));
+        const int x0 = static_cast<int>(std::floor(cx - rx - 1)), x1 = static_cast<int>(std::ceil(cx + rx + 1));
+        for (int j = y0; j < y1; ++j)
+            for (int i = x0; i < x1; ++i) {
+                const float dx = (i + 0.5f - cx) / rx, dy = (j + 0.5f - cy) / ry;
+                const float cov = clamp01((1.0f - std::sqrt(dx * dx + dy * dy)) * std::min(rx, ry) + 0.5f);
+                if (cov > 0) blend(i, j, c, cov);
+            }
+    }
+    // a filled convex polygon, 4 x 4 samples a pixel
+    void poly(const float (*pts)[2], int n, std::uint32_t c) {
+        float minx = pts[0][0], maxx = minx, miny = pts[0][1], maxy = miny;
+        for (int k = 1; k < n; ++k) {
+            minx = std::min(minx, pts[k][0]), maxx = std::max(maxx, pts[k][0]);
+            miny = std::min(miny, pts[k][1]), maxy = std::max(maxy, pts[k][1]);
+        }
+        // orientation, so "inside" is the same side of every edge
+        float area = 0;
+        for (int k = 0; k < n; ++k) {
+            const int m = (k + 1) % n;
+            area += pts[k][0] * pts[m][1] - pts[m][0] * pts[k][1];
+        }
+        const float sgn = area >= 0 ? 1.0f : -1.0f;
+        const auto inside = [&](float x, float y) {
+            for (int k = 0; k < n; ++k) {
+                const int m = (k + 1) % n;
+                if (sgn * ((pts[m][0] - pts[k][0]) * (y - pts[k][1]) - (pts[m][1] - pts[k][1]) * (x - pts[k][0])) < 0) return false;
+            }
+            return true;
+        };
+        for (int j = static_cast<int>(std::floor(miny)); j < static_cast<int>(std::ceil(maxy)); ++j)
+            for (int i = static_cast<int>(std::floor(minx)); i < static_cast<int>(std::ceil(maxx)); ++i) {
+                int hits = 0;
+                for (int sy = 0; sy < 4; ++sy)
+                    for (int sx = 0; sx < 4; ++sx) hits += inside(i + (sx + 0.5f) / 4.0f, j + (sy + 0.5f) / 4.0f);
+                if (hits) blend(i, j, c, hits / 16.0f);
+            }
+    }
+    void tri_right(float x, float y, float s, std::uint32_t c) {  // a small triangle pointing right, its box x..x+s, centred on y
+        const float pts[3][2] = {{x, y - s}, {x + s, y}, {x, y + s}};
+        poly(pts, 3, c);
+    }
+    void tri_left(float x, float y, float s, std::uint32_t c) {
+        const float pts[3][2] = {{x + s, y - s}, {x, y}, {x + s, y + s}};
+        poly(pts, 3, c);
+    }
+    // an RGBA picture (straight alpha) scaled to w x h with bilinear filtering
+    void image(float x, float y, float w, float h, const std::uint32_t *src, int sw, int sh) {
+        const int x0 = static_cast<int>(std::floor(x)), y0 = static_cast<int>(std::floor(y));
+        const int x1 = static_cast<int>(std::ceil(x + w)), y1 = static_cast<int>(std::ceil(y + h));
+        for (int j = y0; j < y1; ++j)
+            for (int i = x0; i < x1; ++i) {
+                const float fu = (i + 0.5f - x) / w * sw - 0.5f, fv = (j + 0.5f - y) / h * sh - 0.5f;
+                if (fu < -0.5f || fv < -0.5f || fu > sw - 0.5f || fv > sh - 0.5f) continue;
+                const int iu = static_cast<int>(std::floor(fu)), iv = static_cast<int>(std::floor(fv));
+                const float au = fu - iu, av = fv - iv;
+                float acc[4] = {0, 0, 0, 0};
+                for (int k = 0; k < 4; ++k) {
+                    const int su = std::clamp(iu + (k & 1), 0, sw - 1), sv = std::clamp(iv + (k >> 1), 0, sh - 1);
+                    const float wgt = ((k & 1) ? au : 1 - au) * ((k >> 1) ? av : 1 - av);
+                    const std::uint32_t s = src[static_cast<std::size_t>(sv) * sw + su];
+                    const float sa = static_cast<float>(s >> 24) / 255.0f * wgt;
+                    acc[0] += (s & 0xFF) * sa, acc[1] += ((s >> 8) & 0xFF) * sa, acc[2] += ((s >> 16) & 0xFF) * sa, acc[3] += sa;
+                }
+                if (acc[3] <= 0.004f) continue;
+                const std::uint32_t c = rgba(static_cast<int>(acc[0] / acc[3]), static_cast<int>(acc[1] / acc[3]), static_cast<int>(acc[2] / acc[3]), 255);
+                blend(i, j, c, std::min(1.0f, acc[3]));
+            }
+    }
+
+    // --- text. Sizes are pixel sizes at u = 1 times u; x is the left edge, `cy` the line's vertical centre (capitals centred).
+    float size_px(float size) const { return size * u; }
+    float text_w(const std::string &s, float size, float spacing = 0) const {
+        const std::vector<unsigned> cps = letters(s);
+        if (cps.empty()) return 0;
+        Font &f = Font::get();
+        const float px = size_px(size), sp = spacing * u;
+        if (!f.ok()) {
+            const int k = bitmap_scale(px);
+            return static_cast<float>(cps.size()) * (6 * k + sp) - sp - k;
+        }
+        float w = 0;
+        for (std::size_t i = 0; i < cps.size(); ++i) w += f.advance(cps[i], i + 1 < cps.size() ? cps[i + 1] : 0, px) + (i + 1 < cps.size() ? sp : 0);
+        return w;
+    }
+    static int bitmap_scale(float px) { return std::max(1, static_cast<int>(std::lround(px / 9.0f))); }
+    float cap_h(float size) const {
+        Font &f = Font::get();
+        return f.ok() ? f.cap(size_px(size)) : 7.0f * bitmap_scale(size_px(size));
+    }
+    // draws one line; returns its width. bold: the letters drawn twice, a little apart (the system font has one weight)
+    float text(float x, float cy, const std::string &s, float size, std::uint32_t c, float spacing = 0, bool bold = false) {
+        const std::vector<unsigned> cps = letters(s);
+        Font &f = Font::get();
+        const float px = size_px(size), sp = spacing * u;
+        if (!f.ok()) {
+            const int k = bitmap_scale(px);
+            const int top = static_cast<int>(std::lround(cy - 3.5f * k));
+            float pen = x;
+            for (unsigned cp : cps) {
+                const char *g = glyph_of(cp);
+                for (int row = 0; row < 8; ++row)
+                    for (int col = 0; col < 5; ++col)
+                        if (g[row * 6 + col] == '#')
+                            for (int yy = 0; yy < k; ++yy)
+                                for (int xx = 0; xx < k * (bold ? 2 : 1) - (bold ? k - 1 : 0); ++xx)
+                                    blend(static_cast<int>(pen) + col * k + xx, top + row * k + yy, c, 1.0f);
+                pen += 6 * k + sp;
+            }
+            return pen - x - sp - k;
+        }
+        const float base = std::round(cy + f.cap(px) * 0.5f);
+        float pen = x;
+        for (std::size_t i = 0; i < cps.size(); ++i) {
+            const Glyph &g = f.glyph(cps[i], px);
+            const int gx = static_cast<int>(std::lround(pen)) + g.xoff, gy = static_cast<int>(base) + g.yoff;
+            for (int pass = 0; pass < (bold ? 2 : 1); ++pass) {
+                const int ox = pass;  // the second pass one pixel to the right
+                for (int yy = 0; yy < g.h; ++yy) {
+                    const int py = gy + yy;
+                    if (py < cy0 || py >= cy1) continue;
+                    const unsigned char *row = g.alpha.data() + static_cast<std::size_t>(yy) * g.w;
+                    for (int xx = 0; xx < g.w; ++xx)
+                        if (row[xx]) blend(gx + xx + ox, py, c, (bold && pass ? 0.75f : 1.0f) * static_cast<float>(row[xx]) / 255.0f);
+                }
+            }
+            pen += f.advance(cps[i], i + 1 < cps.size() ? cps[i + 1] : 0, px) + sp;
+        }
+        return pen - x - (cps.empty() ? 0 : sp) + (bold ? 1 : 0);
+    }
+    // the longest start of `s` (whole words) that fits `max_w`, for wrapping
+    std::vector<std::string> wrap(const std::string &s, float size, float max_w) const {
+        std::vector<std::string> lines;
+        std::string cur;
+        std::size_t i = 0;
+        while (i <= s.size()) {
+            const std::size_t sp = s.find(' ', i);
+            const std::string word = s.substr(i, sp == std::string::npos ? std::string::npos : sp - i);
+            const std::string trial = cur.empty() ? word : cur + " " + word;
+            if (!cur.empty() && text_w(trial, size) > max_w) {
+                lines.push_back(cur);
+                cur = word;
+            } else {
+                cur = trial;
+            }
+            if (sp == std::string::npos) break;
+            i = sp + 1;
+        }
+        if (!cur.empty()) lines.push_back(cur);
+        return lines;
+    }
+    // a line cut to fit, with an ellipsis
+    std::string fit(const std::string &s, float size, float max_w) const {
+        if (text_w(s, size) <= max_w) return s;
+        std::vector<unsigned> cps = letters(s);
+        std::string out;
+        while (!cps.empty()) {
+            cps.pop_back();
+            out.clear();
+            for (unsigned cp : cps) {
+                if (cp < 0x80) out += static_cast<char>(cp);
+                else if (cp < 0x800) out += static_cast<char>(0xC0 | (cp >> 6)), out += static_cast<char>(0x80 | (cp & 0x3F));
+                else out += static_cast<char>(0xE0 | (cp >> 12)), out += static_cast<char>(0x80 | ((cp >> 6) & 0x3F)), out += static_cast<char>(0x80 | (cp & 0x3F));
+            }
+            if (text_w(out + "...", size) <= max_w) return out + "...";
+        }
+        return "...";
+    }
+
+    // --- the pieces the menu is built from ---
+    // a soft shadow under a rounded rectangle: a few widening layers of faint black
+    void shadow(float x, float y, float w, float h, float r, float spread) {
+        const int layers = 6;
+        for (int k = layers; k >= 1; --k) {
+            const float g = spread * k / layers;
+            rrect(x - g, y - g + spread * 0.35f, w + 2 * g, h + 2 * g, r + g, rgba(0, 0, 0, 16));
+        }
+    }
+    // the Wumpa marker: the game's own icon off the disc when it loads, else a drawn fruit
+    void wumpa(float cx, float cy, float size) {
+        if (const std::uint32_t *icon = wumpa_icon()) {
+            image(cx - size * 0.5f, cy - size * 0.5f, size, size, icon, kWumpaIconW, kWumpaIconH);
+            return;
+        }
+        const float r = size * 0.38f;
+        circle(cx, cy + r * 0.1f, r, kWumpaRed);
+        ellipse(cx + r * 0.35f, cy + r * 0.4f, r * 0.55f, r * 0.4f, kWumpaDark);
+        ellipse(cx - r * 0.35f, cy - r * 0.3f, r * 0.35f, r * 0.22f, kWumpaLight);
+        const float leaf[4][2] = {{cx + r * 0.3f, cy - r * 1.1f}, {cx + r * 1.1f, cy - r * 1.35f}, {cx + r * 0.95f, cy - r * 0.6f}, {cx + r * 0.15f, cy - r * 0.75f}};
         poly(leaf, 4, kLeaf);
     }
-    // letters with a shadow one font pixel down and right, so they read over any game picture
-    void text_shadow(int x, int y, int s, const std::string &line, std::uint32_t color) {
-        const int o = std::max(1, s / 2);
-        text(x + o, y + o, s, line, kTabHole);  // kTabHole is the text-shadow colour (§1.1)
-        text(x, y, s, line, color);
-    }
-    // one letter is 5 x 8 pixels of the font, each `s` x `s` screen pixels; a letter is 6 font pixels wide with its gap
-    void text(int x, int y, int s, const std::string &line, std::uint32_t color) {
-        for (unsigned c : letters(line)) {
-            const char *glyph = glyph_of(c);
-            for (int row = 0; row < 8; ++row)
-                for (int col = 0; col < 5; ++col)
-                    if (glyph[row * 6 + col] == '#') fill(x + col * s, y + row * s, s, s, color);
-            x += 6 * s;
+    // a Switch button: a round face with its letter (A B X Y +), or a shoulder pill (L R ZL ZR), or the d-pad cross
+    float button(float x, float cy, const std::string &name) {
+        const float d = 22.0f * u;
+        if (name == "DPAD") {
+            const float cx = x + d * 0.5f, a = 3.6f * u, l = 9.0f * u;
+            circle(cx, cy, d * 0.5f, kKeyFace);
+            rrect(cx - a, cy - l, 2 * a, 2 * l, 1.5f * u, kKeyText);
+            rrect(cx - l, cy - a, 2 * l, 2 * a, 1.5f * u, kKeyText);
+            circle(cx, cy, 1.6f * u, kKeyFace);
+            return d;
         }
+        if (name.size() == 1 && name != "L" && name != "R") {
+            circle(x + d * 0.5f, cy, d * 0.5f, kKeyFace);
+            if (name == "+" || name == "-") {
+                const float a = 1.4f * u, l = 5.5f * u;
+                rrect(x + d * 0.5f - l, cy - a, 2 * l, 2 * a, a, kKeyText);
+                if (name == "+") rrect(x + d * 0.5f - a, cy - l, 2 * a, 2 * l, a, kKeyText);
+            } else {
+                const float tw = text_w(name, 13.5f);
+                text(x + (d - tw) * 0.5f, cy, name, 13.5f, kKeyText, 0, true);
+            }
+            return d;
+        }
+        const float tw = text_w(name, 12.5f, 0.5f), w = std::max(d + 6.0f * u, tw + 14.0f * u), h = 20.0f * u;
+        rrect(x, cy - h * 0.5f, w, h, 6.0f * u, kKeyFace);
+        text(x + (w - tw) * 0.5f, cy, name, 12.5f, kKeyText, 0.5f, true);
+        return w;
     }
 };
 
-// The skin splits each row into a label, an optional value chip and an optional RESTART badge (§1.8 / E9).
-// entry_text() used to return one combined string ("Renderer:  < GPU >  at the next start"); the label part
-// lives here now, the value part in entry_value(), and the badge in has_restart_badge(). No row, key or value
-// semantics change: the same strings, the same next/now comparisons, only the layout differs.
+// ---------------------------------------------------------------------------------------------------------------------------
+// The pages and their rows. A row with a head text instead of a command is a section head: shown, never highlighted. On
+// Switch the rows only the desktop renderer reads are left out (the deko3d painter bakes the 1x scale and the sharp 2D filter
+// into its shaders and presents through the 2D engine, so Resolution, Text and menus, Picture look and Deinterlacing would
+// change nothing there), and the keyboard keys are not shown.
+#if defined(__SWITCH__) || defined(QM_PREVIEW_CONSOLE)  // (the second: a desktop preview of the Switch pages)
+constexpr bool kConsole = true;
+#else
+constexpr bool kConsole = false;
+#endif
+
+struct Entry {
+    Command cmd;
+    const char *head;     // a section head's text, or nullptr for an entry
+    const char *head_es;  // the same, in Spanish
+    const char *key;      // the desktop program's key for the same thing, shown as a small keycap (not on Switch)
+    int where;            // 0 everywhere, 1 desktop only, 2 Switch only
+};
+constexpr Entry kGamePage[] = {{Command::none, "PLAY", "PARTIDA", "", 0},
+                               {Command::resume, nullptr, nullptr, "F1", 0},
+                               {Command::save, nullptr, nullptr, "F5", 0},
+                               {Command::load, nullptr, nullptr, "F8", 0},
+                               {Command::quit, nullptr, nullptr, "", 0},
+                               {Command::none, "SOUND", "SONIDO", "", 0},
+                               {Command::reverb, nullptr, nullptr, "", 0},
+                               {Command::audio_stretch, nullptr, nullptr, "", 0},
+                               {Command::none, "MENU", "MENÚ", "", 0},
+                               {Command::menu_language, nullptr, nullptr, "", 0}};
+constexpr Entry kDisplayPage[] = {{Command::none, "SCREEN", "PANTALLA", "", 0},
+                                  {Command::widescreen, nullptr, nullptr, "", 0},
+                                  {Command::fullscreen, nullptr, nullptr, "F11", 1},
+                                  {Command::pace, nullptr, nullptr, "", 0},
+                                  {Command::fps_overlay, nullptr, nullptr, "", 0},
+                                  {Command::none, "PICTURE", "IMAGEN", "", 1},
+                                  {Command::look, nullptr, nullptr, "F2", 1},
+                                  {Command::deinterlace, nullptr, nullptr, "", 1}};
+constexpr Entry kGraphicsPage[] = {{Command::none, "HARDWARE", "HARDWARE", "", 2},
+                                   {Command::gpu_clock, nullptr, nullptr, "", 2},
+                                   {Command::none, "RESOLUTION", "RESOLUCIÓN", "", 1},
+                                   {Command::scale, nullptr, nullptr, "", 1},
+                                   {Command::sharp_2d, nullptr, nullptr, "", 1},
+                                   {Command::none, "TEXTURES", "TEXTURAS", "", 0},
+                                   {Command::mipmaps, nullptr, nullptr, "", 0},
+                                   {Command::decode, nullptr, nullptr, "", 0}};
+// CONTROLLER rows are live: menu_command() updates g_keys and rewrites keys.ini at once, and the pad path reads g_keys every
+// poll. Vibration is live too (config.txt keeps it); the button prompts are read from the disc as the game starts.
+constexpr Entry kControllerPage[] = {{Command::none, "STICKS", "STICKS", "", 0},
+                                     {Command::deadzone, nullptr, nullptr, "", 0},
+                                     {Command::invert, nullptr, nullptr, "", 0},
+                                     {Command::none, "BUTTONS", "BOTONES", "", 0},
+                                     {Command::button_layout, nullptr, nullptr, "", 0},
+                                     {Command::prompts, nullptr, nullptr, "", 2},
+                                     {Command::rumble, nullptr, nullptr, "", 0},
+                                     {Command::change_keys, nullptr, nullptr, "", 1}};
+constexpr Entry kDeveloperPage[] = {{Command::none, "RENDERER", "RENDERIZADOR", "", 0},
+                                    {Command::renderer, nullptr, nullptr, "", 0},
+                                    {Command::none, "DIAGNOSTICS", "DIAGNÓSTICO", "", 0},
+                                    {Command::gpu_stat, nullptr, nullptr, "", 0},
+                                    {Command::raster_skip, nullptr, nullptr, "", 0},
+                                    {Command::dec_stat, nullptr, nullptr, "", 0},
+                                    {Command::none, "VU1", "VU1", "", 0},
+                                    {Command::vu_interp, nullptr, nullptr, "", 0},
+                                    {Command::vu_check, nullptr, nullptr, "", 0}};
+constexpr Entry kInfoPage[] = {{Command::none, "THIS BUILD", "ESTA VERSIÓN", "", 0},
+                               {Command::session, nullptr, nullptr, "", 0},
+                               {Command::none, "UPDATES", "ACTUALIZACIONES", "", 0},
+                               {Command::update_check, nullptr, nullptr, "", 0},
+                               {Command::update_later, nullptr, nullptr, "", 0}};
+// CHEATS: WARNINGS is the page's only persisted row; SESSION CHEATS are the hold/set rows; COMPLETION (PROGRESS) are the
+// one-shot progress writes, each with its own confirmation. #22 (PSP content unlock) is a cheat row, not an install-time patch.
+constexpr Entry kCheatsPage[] = {{Command::none, "WARNINGS", "ADVERTENCIAS", "", 0},
+                                 {Command::cheat_warnings, nullptr, nullptr, "", 0},
+                                 {Command::none, "SESSION CHEATS", "TRUCOS DE SESIÓN", "", 0},
+                                 {Command::cheat_coins_hold, nullptr, nullptr, "", 0},
+                                 {Command::cheat_coins_max, nullptr, nullptr, "", 0},
+                                 {Command::cheat_crystals, nullptr, nullptr, "", 0},
+                                 {Command::cheat_movies, nullptr, nullptr, "", 0},
+                                 {Command::none, "COMPLETION (PROGRESS)", "COMPLETADO (PROGRESO)", "", 0},
+                                 {Command::cheat_tracks, nullptr, nullptr, "", 0},
+                                 {Command::cheat_arenas, nullptr, nullptr, "", 0},
+                                 {Command::cheat_dieoramas, nullptr, nullptr, "", 0},
+                                 {Command::cheat_vehicles, nullptr, nullptr, "", 0},
+                                 {Command::cheat_psp, nullptr, nullptr, "", 0}};
+struct PageTable {
+    const char *tab, *tab_es;
+    const Entry *rows;
+    int count;
+};
+#define QM_PAGE(t, es, a) {t, es, a, static_cast<int>(sizeof(a) / sizeof(a[0]))}
+constexpr PageTable kPages[] = {QM_PAGE("GAME", "JUEGO", kGamePage),           QM_PAGE("DISPLAY", "PANTALLA", kDisplayPage),
+                                QM_PAGE("GRAPHICS", "GRÁFICOS", kGraphicsPage), QM_PAGE("CONTROLLER", "MANDO", kControllerPage),
+                                QM_PAGE("DEVELOPER", "DESARROLLO", kDeveloperPage), QM_PAGE("INFO", "INFO", kInfoPage),
+                                QM_PAGE("CHEATS", "TRUCOS", kCheatsPage)};
+#undef QM_PAGE
+constexpr int kPageCount = static_cast<int>(sizeof(kPages) / sizeof(kPages[0]));
+
+const char *page_tab(int page) { return spanish() ? kPages[page].tab_es : kPages[page].tab; }
+
+// The rows a page shows now: the platform's own, and the update rows only while the updater has something to say.
+std::vector<Entry> page_rows(int page, const Values &v) {
+    std::vector<Entry> out;
+    const PageTable &t = kPages[page];
+    for (int r = 0; r < t.count; ++r) {
+        const Entry &e = t.rows[r];
+        if (e.where == 1 && kConsole) continue;
+        if (e.where == 2 && !kConsole) continue;
+        if (e.cmd == Command::update_check && v.update_label.empty()) continue;
+        if (e.cmd == Command::update_later && (v.update_label.empty() || !v.update_later_on)) continue;
+        out.push_back(e);
+    }
+    // a head with nothing under it before the next head (or the end) goes too
+    std::vector<Entry> kept;
+    for (std::size_t i = 0; i < out.size(); ++i) {
+        if (out[i].head && (i + 1 == out.size() || out[i + 1].head)) continue;
+        kept.push_back(out[i]);
+    }
+    return kept;
+}
+bool selectable(const Entry &e) { return !e.head && e.cmd != Command::session; }
+std::vector<int> selectable_rows(const std::vector<Entry> &rows) {
+    std::vector<int> out;
+    for (int i = 0; i < static_cast<int>(rows.size()); ++i)
+        if (selectable(rows[i])) out.push_back(i);
+    return out;
+}
+
+constexpr int kVisibleRows = 11;  // lines of the keys page shown at once; the page scrolls
+
+enum class Kind { toggle, choice, action, info };
+Kind kind_of(Command c) {
+    switch (c) {
+    case Command::reverb: case Command::widescreen: case Command::deinterlace: case Command::mipmaps: case Command::decode:
+    case Command::gpu_stat: case Command::raster_skip: case Command::dec_stat: case Command::vu_interp: case Command::vu_check:
+    case Command::cheat_warnings: case Command::cheat_coins_hold: case Command::cheat_movies: case Command::fps_overlay:
+    case Command::rumble: case Command::prompts: case Command::audio_stretch: case Command::fullscreen:
+        return Kind::toggle;
+    case Command::look: case Command::scale: case Command::sharp_2d: case Command::deadzone: case Command::invert:
+    case Command::button_layout: case Command::pace: case Command::renderer: case Command::gpu_clock: case Command::menu_language:
+        return Kind::choice;
+    case Command::session: return Kind::info;
+    default: return Kind::action;
+    }
+}
+bool toggle_on(Command c, const Values &v) {
+    switch (c) {
+    case Command::reverb: return v.reverb_on;
+    case Command::widescreen: return v.widescreen_on;
+    case Command::deinterlace: return v.deinterlace_on;
+    case Command::mipmaps: return v.mipmaps_on;
+    case Command::decode: return v.decode_on;
+    case Command::gpu_stat: return v.gpu_stat_on;
+    case Command::raster_skip: return v.raster_skip_on;
+    case Command::dec_stat: return v.dec_stat_on;
+    case Command::vu_interp: return v.vu_interp_on;
+    case Command::vu_check: return v.vu_check_on;
+    case Command::cheat_warnings: return v.cheat_warnings_on;
+    case Command::cheat_coins_hold: return v.cheat_coins_hold_on;
+    case Command::cheat_movies: return v.cheat_movies_on;
+    case Command::fps_overlay: return v.fps_on;
+    case Command::rumble: return v.rumble_on;
+    case Command::prompts: return v.prompts_on;
+    case Command::audio_stretch: return v.audio_stretch_on;
+    case Command::fullscreen: return v.fullscreen;
+    default: return false;
+    }
+}
+
 std::string entry_label(Command c, const Values &v, bool quit_armed) {
     switch (c) {
     case Command::resume: return tr("Resume", "Continuar");
@@ -727,110 +1088,80 @@ std::string entry_label(Command c, const Values &v, bool quit_armed) {
     case Command::invert: return tr("Invert right stick", "Invertir stick derecho");
     case Command::button_layout: return tr("Button layout", "Botones");
     case Command::reverb: return tr("Sound reverb", "Reverberación");
+    case Command::audio_stretch: return tr("Smooth sound in slowdowns", "Sonido suave al ralentizarse");
+    case Command::menu_language: return tr("Menu language", "Idioma del menú");
     case Command::widescreen: return tr("Widescreen", "Pantalla panorámica");
     case Command::pace: return tr("Frame rate", "Fotogramas");
+    case Command::fps_overlay: return tr("Show frame rate", "Mostrar fotogramas");
     case Command::deinterlace: return tr("Deinterlacing", "Desentrelazado");
     case Command::renderer: return tr("Renderer", "Renderizador");
     case Command::mipmaps: return tr("Mipmaps", "Mipmaps");
     case Command::decode: return tr("Texture decode", "Decodificar texturas");
     case Command::gpu_clock: return tr("GPU clock", "Reloj de GPU");
-    case Command::gpu_stat: return tr("Frame-rate readout", "Medidor de fotogramas");
+    case Command::prompts: return tr("Switch button prompts", "Iconos de botones de Switch");
+    case Command::rumble: return tr("Vibration", "Vibración");
+    case Command::gpu_stat: return tr("Draw statistics log", "Registro de estadísticas de dibujo");
     case Command::raster_skip: return tr("Raster skip", "Saltar rasterizado");
     case Command::dec_stat: return tr("Decode cache stats", "Estadísticas de la caché");
     case Command::vu_interp: return tr("VU1 interpreter fallback", "VU1 por intérprete");
     case Command::vu_check: return tr("VU check", "Comprobación VU");
-    // Cheats page (Step 5): the progress rows show their armed question while armed (Quit-arm pattern —
-    // the first press arms, the second fires); every other row shows its plain label.
     case Command::cheat_warnings: return tr("Cheat warnings", "Avisos de trucos");
     case Command::cheat_coins_hold: return tr("Infinite coins", "Monedas infinitas");
     case Command::cheat_coins_max: return tr("Max coins", "Monedas al máximo");
     case Command::cheat_crystals: return tr("All Power Crystals", "Todos los cristales de poder");
     case Command::cheat_movies: return tr("Unlock all movies", "Todas las películas");
-    case Command::cheat_tracks:
-        return v.cheat_armed == c ? tr("Really unlock all tracks?  Cross again", "¿Completar los circuitos?  X otra vez")
-                                  : tr("All tracks completed", "Circuitos completados");
-    case Command::cheat_arenas:
-        return v.cheat_armed == c ? tr("Really unlock all arenas?  Cross again", "¿Completar las arenas?  X otra vez")
-                                  : tr("All arenas completed", "Arenas completadas");
-    case Command::cheat_dieoramas:
-        return v.cheat_armed == c ? tr("Really collect all Die-O-Ramas?  Cross again", "¿Recoger los Die-O-Ramas?  X otra vez")
-                                  : tr("All Die-O-Ramas collected", "Die-O-Ramas recogidos");
-    case Command::cheat_vehicles:
-        return v.cheat_armed == c ? tr("Really unlock all vehicles?  Cross again", "¿Desbloquear los vehículos?  X otra vez")
-                                  : tr("All vehicles unlocked", "Vehículos desbloqueados");
-    case Command::cheat_psp:
-        return v.cheat_armed == c ? tr("Really unlock PSP content?  Cross again", "¿Desbloquear el contenido de PSP?  X otra vez")
-                                  : tr("PSP content unlock", "Contenido de PSP");
-    case Command::session: return v.session;
+    case Command::cheat_tracks: return v.cheat_armed == c ? tr("Unlock all tracks?", "¿Completar los circuitos?") : tr("All tracks completed", "Circuitos completados");
+    case Command::cheat_arenas: return v.cheat_armed == c ? tr("Unlock all arenas?", "¿Completar las arenas?") : tr("All arenas completed", "Arenas completadas");
+    case Command::cheat_dieoramas: return v.cheat_armed == c ? tr("Collect all Die-O-Ramas?", "¿Recoger los Die-O-Ramas?") : tr("All Die-O-Ramas collected", "Die-O-Ramas recogidos");
+    case Command::cheat_vehicles: return v.cheat_armed == c ? tr("Unlock all vehicles?", "¿Desbloquear los vehículos?") : tr("All vehicles unlocked", "Vehículos desbloqueados");
+    case Command::cheat_psp: return v.cheat_armed == c ? tr("Unlock PSP content?", "¿Desbloquear el contenido de PSP?") : tr("PSP content unlock", "Contenido de PSP");
+    case Command::session: return tr("Running now", "En marcha");
+    case Command::update_check: return v.update_label;
+    case Command::update_later: return tr("Later", "Más tarde");
     case Command::keys: return tr("Show keys", "Ver teclas");
     case Command::change_keys: return tr("Change keys", "Cambiar teclas");
-    case Command::quit: return quit_armed ? tr("Really quit?  Cross again", "¿Salir de verdad?  X otra vez") : tr("Quit the game", "Salir del juego");
+    case Command::quit: return quit_armed ? tr("Quit the game?", "¿Salir del juego?") : tr("Quit the game", "Salir del juego");
     default: return "";
     }
 }
 
 std::string entry_value(Command c, const Values &v) {
-    const std::string on = tr("on", "sí"), off = tr("off", "no");
     switch (c) {
-    case Command::look: return "< " + v.look + " >";
-    case Command::scale: {
-        const std::string now = std::to_string(v.scale_now) + "x";
-        if (v.scale_locked) return now + tr(" (set by PS2_SCALE)", " (fijada por PS2_SCALE)");
-        return "< " + std::to_string(v.scale_next) + "x >";
-    }
+    case Command::look: return v.look;
+    case Command::scale:
+        if (v.scale_locked) return std::to_string(v.scale_now) + "x (PS2_SCALE)";
+        return std::to_string(v.scale_next) + "x";
     case Command::sharp_2d: {
-        static const char *const kNames[] = {"soft", "sharp", "sharpest"};
-        static const char *const kNamesEs[] = {"suave", "nítido", "muy nítido"};
+        static const char *const kNames[] = {"Soft", "Sharp", "Sharpest"};
+        static const char *const kNamesEs[] = {"Suave", "Nítido", "Muy nítido"};
         const auto name = [](int n) { return (spanish() ? kNamesEs : kNames)[n >= 0 && n <= 2 ? n : 1]; };
-        if (v.sharp_locked) return std::string(name(v.sharp_now)) + tr(" (set by PS2_SHARP_2D)", " (fijado por PS2_SHARP_2D)");
-        return "< " + std::string(name(v.sharp_next)) + " >";
+        if (v.sharp_locked) return std::string(name(v.sharp_now)) + " (PS2_SHARP_2D)";
+        return name(v.sharp_next);
     }
-    case Command::fullscreen: return v.fullscreen ? on : off;
-    case Command::deadzone: return "< " + std::to_string(v.deadzone) + "% >";
+    case Command::deadzone: return std::to_string(v.deadzone) + "%";
     case Command::invert: {
-        static const char *const kEn[] = {"off", "left-right", "up-down", "both"};
-        static const char *const kEs[] = {"no", "horizontal", "vertical", "ambos"};
+        static const char *const kEn[] = {"Off", "Left-right", "Up-down", "Both"};
+        static const char *const kEs[] = {"No", "Horizontal", "Vertical", "Ambos"};
         const int n = v.invert >= 0 && v.invert <= 3 ? v.invert : 0;
-        return "< " + std::string(spanish() ? kEs[n] : kEn[n]) + " >";
+        return spanish() ? kEs[n] : kEn[n];
     }
-    case Command::button_layout:
-        return "< " + std::string(v.button_layout == 1 ? tr("PlayStation positions", "Posiciones PlayStation") : tr("Switch labels", "Letras de Switch")) + " >";
-    case Command::reverb: return "< " + (v.reverb_on ? on : off) + " >";
-    case Command::widescreen: return "< " + (v.widescreen_on ? on : off) + " >";
-    case Command::pace: return "< " + std::string(v.pace == "60" ? tr("Double 60", "Dobles 60") : tr("Native 30", "Nativos 30")) + " >";
-    case Command::deinterlace: return "< " + (v.deinterlace_on ? on : off) + " >";
-    case Command::renderer: return "< " + std::string(v.renderer_gpu ? "GPU" : tr("CPU software", "CPU por programa")) + " >";
-    case Command::mipmaps: return "< " + (v.mipmaps_on ? on : off) + " >";
-    case Command::decode: return "< " + (v.decode_on ? on : off) + " >";
-    case Command::gpu_clock: {
-        const std::string want = v.gpu_mhz.empty() ? std::string(tr("Stock", "De serie")) : v.gpu_mhz + " MHz";
-        if (!v.gpu_mhz_now.empty() && v.gpu_mhz_now != v.gpu_mhz) return "< " + want + " > (" + tr("now ", "ahora ") + v.gpu_mhz_now + " MHz)";
-        return "< " + want + " >";
-    }
-    case Command::gpu_stat: return "< " + (v.gpu_stat_on ? on : off) + " >";
-    case Command::raster_skip: return "< " + (v.raster_skip_on ? on : off) + " >";
-    case Command::dec_stat: return "< " + (v.dec_stat_on ? on : off) + " >";
-    case Command::vu_interp: return "< " + (v.vu_interp_on ? on : off) + " >";
-    case Command::vu_check: return "< " + (v.vu_check_on ? on : off) + " >";
-    // Cheats page (Step 5): the two hold rows and the warnings row are CHECK rows with a value chip; the
-    // one-shot rows are BUTTON rows with no chip (their action fires on choose()).
-    case Command::cheat_warnings: return "< " + (v.cheat_warnings_on ? on : off) + " >";
-    case Command::cheat_coins_hold: return "< " + (v.cheat_coins_hold_on ? on : off) + " >";
-    case Command::cheat_movies: return "< " + (v.cheat_movies_on ? on : off) + " >";
+    case Command::button_layout: return v.button_layout == 1 ? tr("PlayStation positions", "Posiciones PlayStation") : tr("Switch labels", "Letras de Switch");
+    case Command::pace: return v.pace == "60" ? tr("Double 60", "Dobles 60") : tr("Native 30", "Nativos 30");
+    case Command::renderer: return v.renderer_gpu ? "GPU" : tr("CPU software", "CPU por programa");
+    case Command::gpu_clock: return v.gpu_mhz.empty() ? std::string(tr("Stock", "De serie")) : v.gpu_mhz + " MHz";
+    case Command::menu_language: return spanish() ? "Español" : "English";
+    case Command::update_check: return v.update_text;
+    case Command::session: return v.session + (v.version.empty() ? "" : std::string(tr(". Version ", ". Versión ")) + v.version);
     default: return "";
     }
 }
 
-// True for every class-B row (takes effect at the next start) and for scale / sharp_2d only while next != now.
-// (gpu_clock is class B for persistence but applies at once, so it has no badge.)
-// No cheat row has a badge: the warnings row is a live preference (it takes effect at the next page entry,
-// not the next start) and every cheat toggle is session-only and live, never next-start.
-// The badge replaces the old "  at the next start" / "  al reiniciar" suffix; the help panel's warn line uses the same predicate.
+// True for the rows that take effect at the next start (and for scale / sharp_2d only while next differs from now).
+// gpu_clock is kept for the next start but applies at once, so it has no tag. No cheat row has one.
 bool has_restart_badge(Command c, const Values &v) {
     switch (c) {
-    case Command::reverb: case Command::widescreen: case Command::pace: case Command::deinterlace:
-    case Command::renderer: case Command::mipmaps: case Command::decode:
-    case Command::gpu_stat: case Command::raster_skip: case Command::dec_stat: case Command::vu_interp: case Command::vu_check:
+    case Command::widescreen: case Command::renderer: case Command::decode: case Command::prompts:
+    case Command::gpu_stat: case Command::vu_interp: case Command::vu_check:
         return true;
     case Command::scale: return !v.scale_locked && v.scale_next != v.scale_now;
     case Command::sharp_2d: return !v.sharp_locked && v.sharp_next != v.sharp_now;
@@ -838,127 +1169,70 @@ bool has_restart_badge(Command c, const Values &v) {
     }
 }
 
-// Help text for the help panel (spec §5; EN definitive, ES draft as written). One entry per Command; the SESSION row
-// is special-cased in draw() (its body is Values::session, E10) and has no entry here.
+// The help pane's words for each row (EN definitive, ES draft). Plain language: what changes, what the value does, and any
+// cost or restart.
 std::string help_text(Command c) {
     switch (c) {
     case Command::resume: return tr("Back to the game. Nothing is changed.", "Vuelve al juego. No se cambia nada.");
-    case Command::save: return tr("Save the game now. One slot.", "Guarda la partida ahora. Un hueco.");
-    case Command::load: return tr("Load the quick save. Unsaved progress is lost.", "Carga el guardado rápido. Se pierde lo no guardado.");
-    case Command::reverb: return tr("Echo in the game's sound. Off sounds drier, with no echo in big rooms.", "Eco en el sonido del juego. Sin él suena más seco, sin eco en las salas grandes.");
-    case Command::quit: return tr("Quit the game. Press again to confirm.", "Salir del juego. Pulsa otra vez para confirmar.");
-    case Command::widescreen: return tr("Wide screen picture. Off shows the game in 4:3 with bars at the sides.", "Imagen panorámica. Sin ella el juego se ve en 4:3, con barras a los lados.");
+    case Command::save: return tr("Saves a snapshot of this exact moment to the one quick save slot, replacing what was there.", "Guarda una instantánea de este momento en el único hueco de guardado rápido, sustituyendo lo que había.");
+    case Command::load: return tr("Goes back to the quick save. Anything since then that the game has not saved is lost.", "Vuelve al guardado rápido. Se pierde lo que el juego no haya guardado desde entonces.");
+    case Command::quit: return tr("Writes the memory card and closes the game. Press A twice to confirm.", "Escribe la tarjeta de memoria y cierra el juego. Pulsa A dos veces para confirmar.");
+    case Command::reverb: return tr("The echo the game adds to its sound. Off sounds drier, with no echo in big rooms.", "El eco que el juego añade al sonido. Sin él suena más seco, sin eco en las salas grandes.");
+    case Command::audio_stretch: return tr("When the game runs below full speed, its sound is slowed to match at the same pitch. Off plays it as it comes, with short gaps instead.", "Cuando el juego va por debajo de su velocidad, el sonido se ralentiza al mismo tono. Sin esto suena tal cual, con pequeños cortes.");
+    case Command::menu_language: return tr("The language of this menu. The game's own text does not change.", "El idioma de este menú. Los textos del juego no cambian.");
+    case Command::widescreen: return tr("The 16:9 picture. Off shows the game in 4:3 with bars at the sides.", "La imagen 16:9. Sin ella el juego se ve en 4:3, con barras a los lados.");
+    case Command::fullscreen: return tr("Fills the screen with the window.", "La ventana ocupa toda la pantalla.");
     case Command::look: return tr("How the picture is smoothed. Applies at once.", "Cómo se suaviza la imagen. Se aplica al momento.");
-    case Command::pace: return tr("Native 30 is the safe speed. Double 60 needs twice the work.", "Nativos 30 es la velocidad segura. Dobles 60 necesita el doble de trabajo.");
-    case Command::deinterlace: return tr("Smooths interlaced pictures.", "Suaviza las imágenes entrelazadas.");
-    case Command::renderer: return tr("GPU draws with the deko painter. CPU software is the compatibility fallback: complete, and much slower.", "La GPU dibuja con el pintor deko. CPU por programa es la alternativa de compatibilidad: completa, y mucho más lenta.");
-    case Command::scale: return tr("Inner resolution. 1x is the safe value.", "Resolución interna. 1x es el valor seguro.");
-    case Command::mipmaps: return tr("Smaller copies of textures for far away.", "Copias pequeñas de las texturas para lo lejano.");
-    case Command::sharp_2d: return tr("How sharp text and menus look.", "Cómo de nítidos se ven los textos y menús.");
-    case Command::decode: return tr("Decode textures ahead of time.", "Decodifica las texturas por adelantado.");
-    case Command::gpu_clock: return tr("GPU clock, applied at once and kept for the next start. Stock is the safe value. 460 and up also bring memory to 1600 MHz. The bracketed rate is the clock running now.", "Reloj de GPU, se aplica al momento y se guarda para el próximo inicio. De serie es el valor seguro. 460 y más también suben la memoria a 1600 MHz. Entre paréntesis, el reloj que corre ahora.");
-    case Command::invert: return tr("Turn the right stick round.", "Invierte el stick derecho.");
-    case Command::button_layout:
-        return tr("Switch labels: A is Cross. PlayStation positions: B is Cross. The button prompts follow at once.",
-                  "Letras de Switch: A es Cruz. Posiciones PlayStation: B es Cruz. Los iconos de botones cambian al momento.");
-    case Command::deadzone: return tr("How far a stick can drift before it counts as moved.", "Cuánto puede desviarse el stick antes de contar.");
-    case Command::gpu_stat: return tr("Show the frame rate on screen.", "Muestra los fotogramas en pantalla.");
+    case Command::pace: return tr("Native 30 is the game's own speed and the safe choice. Double 60 runs the game twice as often and needs twice the work.", "Nativos 30 es la velocidad del juego y la opción segura. Dobles 60 lo ejecuta el doble de veces y necesita el doble de trabajo.");
+    case Command::fps_overlay: return tr("Shows the frame rate in the top left corner while you play. Applies at once.", "Muestra los fotogramas en la esquina superior izquierda mientras juegas. Se aplica al momento.");
+    case Command::deinterlace: return tr("Smooths interlaced pictures by blending their two fields.", "Suaviza las imágenes entrelazadas mezclando sus dos campos.");
+    case Command::renderer: return tr("GPU draws with the deko3d painter. CPU software is the compatibility fallback: complete, and much slower.", "La GPU dibuja con el pintor deko3d. CPU por programa es la alternativa de compatibilidad: completa, y mucho más lenta.");
+    case Command::scale: return tr("The inner resolution. 1x is the safe value; each step costs a lot of GPU time.", "La resolución interna. 1x es el valor seguro; cada paso cuesta mucho tiempo de GPU.");
+    case Command::mipmaps: return tr("Smaller copies of textures for things far away, which keeps distant ground from shimmering.", "Copias pequeñas de las texturas para lo lejano, para que el suelo a lo lejos no parpadee.");
+    case Command::sharp_2d: return tr("How sharp text and menus look when the picture is enlarged.", "Cómo de nítidos se ven los textos y menús al ampliar la imagen.");
+    case Command::decode: return tr("Decodes textures ahead of time on the GPU. Off is for testing.", "Decodifica las texturas por adelantado en la GPU. Apagado es para pruebas.");
+    case Command::gpu_clock: return tr("The GPU clock, applied at once and kept for the next start. Stock leaves it to the console. 460 and 768 also raise memory to 1600 MHz.", "El reloj de la GPU, se aplica al momento y se guarda para el próximo inicio. De serie lo deja a la consola. 460 y 768 también suben la memoria a 1600 MHz.");
+    case Command::invert: return tr("Turns the right stick round, left-right, up-down or both.", "Invierte el stick derecho: horizontal, vertical o ambos.");
+    case Command::button_layout: return tr("Switch labels: A is Cross. PlayStation positions: B is Cross. The game's button prompts follow at once.", "Letras de Switch: A es Cruz. Posiciones PlayStation: B es Cruz. Los iconos de botones del juego cambian al momento.");
+    case Command::prompts: return tr("Shows Switch buttons in the game's own menus. Off brings back the PlayStation ones.", "Muestra botones de Switch en los menús del juego. Sin esto vuelven los de PlayStation.");
+    case Command::rumble: return tr("Controller vibration when the game asks for it. Applies at once.", "La vibración del mando cuando el juego la pide. Se aplica al momento.");
+    case Command::deadzone: return tr("How far a stick can drift from the middle before it counts as moved. Raise it if the car or the menu creeps on its own.", "Cuánto puede desviarse un stick antes de contar como movido. Súbelo si el coche o el menú se mueven solos.");
+    case Command::change_keys: return tr("Choose the keys and buttons for each of the controller's buttons.", "Elige las teclas y botones para cada botón del mando.");
+    case Command::gpu_stat: return tr("Writes a census of what the GPU draws to the log every few seconds. For testing; nothing is shown on screen.", "Escribe en el registro un recuento de lo que dibuja la GPU cada pocos segundos. Para pruebas; no se muestra nada en pantalla.");
     case Command::raster_skip: return tr("Diagnostic: skips drawing, so the game turns invisible on purpose.", "Diagnóstico: salta el dibujo, así el juego se vuelve invisible a propósito.");
-    case Command::dec_stat: return tr("Show how the texture decode cache is doing.", "Muestra cómo va la caché de decodificación.");
-    case Command::vu_interp: return tr("Run VU1 on the interpreter. Slow, for testing.", "Ejecuta VU1 con el intérprete. Lento, para pruebas.");
-    case Command::vu_check: return tr("Check compiled VU1 programs against the interpreter, every 64th sampled program. Slow, for testing.", "Comprueba los programas VU1 compilados contra el intérprete, cada 64 programas. Lento, para pruebas.");
-    // Cheats page (Step 5; EN definitive, ES draft as written). Session-only is marked here per row, as well
-    // as in the section heads and the gate modal text. The progress rows say plainly that they write progress
-    // the game can save and that turning them off does not undo it. (#8 vs #9: turning Infinite coins off
-    // after Max coins leaves the max in place until it is spent — the hold only holds while it is on.)
-    case Command::cheat_warnings: return tr("Show the warning when the Cheats page is opened: back up your save, or use a separate save for cheat runs. Turn it off and the warning stays away; the confirmations on progress cheats remain either way.", "Muestra el aviso al abrir la página de trucos: haz una copia de tu partida o usa otra partida para jugar con trucos. Si lo apagas, el aviso no vuelve; las confirmaciones de los trucos de progreso siguen ahí.");
-    case Command::cheat_coins_hold: return tr("Coins are held at 65,535 while this is on. This session only. Turning this off after Max coins leaves the max in place until it is spent.", "Las monedas se quedan en 65.535 mientras está activado. Solo esta sesión. Si lo apagas después de Monedas al máximo, el máximo se queda hasta gastarlo.");
-    case Command::cheat_coins_max: return tr("Set coins to 9,999,999, once. This session only; spending them afterwards is normal.", "Pon las monedas en 9.999.999, una vez. Solo esta sesión; gastarlas después es normal.");
-    case Command::cheat_crystals: return tr("Set Power Crystals to 142, once. This session only.", "Pon los cristales de poder en 142, una vez. Solo esta sesión.");
+    case Command::dec_stat: return tr("Writes how the texture decode cache is doing to the log.", "Escribe en el registro cómo va la caché de decodificación.");
+    case Command::vu_interp: return tr("Runs VU1 on the interpreter. Slow, for testing.", "Ejecuta VU1 con el intérprete. Lento, para pruebas.");
+    case Command::vu_check: return tr("Checks compiled VU1 programs against the interpreter, one in every 64. Slow, for testing.", "Comprueba los programas VU1 compilados contra el intérprete, uno de cada 64. Lento, para pruebas.");
+    case Command::update_check: return tr("Looks for a newer version of CTTR-NX and installs it when you say so. Your saves stay where they are.", "Busca una versión más nueva de CTTR-NX y la instala cuando lo digas. Tus partidas se quedan donde están.");
+    case Command::update_later: return tr("Keeps the downloaded update for later. It is offered again the next time the game starts.", "Guarda la actualización descargada para más tarde. Se ofrece otra vez al iniciar el juego.");
+    case Command::cheat_warnings: return tr("Shows a warning when the Cheats page is opened: back up your save, or use a separate save for cheat runs. The confirmations on progress cheats stay either way.", "Muestra un aviso al abrir la página de trucos: haz una copia de tu partida o usa otra partida para jugar con trucos. Las confirmaciones de los trucos de progreso siguen igual.");
+    case Command::cheat_coins_hold: return tr("Coins stay at 65,535 while this is on. This session only. Turning it off after Max coins leaves the max in place until it is spent.", "Las monedas se quedan en 65.535 mientras está activado. Solo esta sesión. Si lo apagas después de Monedas al máximo, el máximo se queda hasta gastarlo.");
+    case Command::cheat_coins_max: return tr("Sets coins to 9,999,999, once. This session only; spending them afterwards is normal.", "Pone las monedas en 9.999.999, una vez. Solo esta sesión; gastarlas después es normal.");
+    case Command::cheat_crystals: return tr("Sets Power Crystals to 142, once. This session only.", "Pone los cristales de poder en 142, una vez. Solo esta sesión.");
     case Command::cheat_movies: return tr("All cutscenes unlocked while this is on. This session only.", "Todas las escenas desbloqueadas mientras está activado. Solo esta sesión.");
-    case Command::cheat_tracks: return tr("Marks all 15 tracks complete. This writes progress the game can save; turning this off does not undo it.", "Marca los 15 circuitos como completados. Esto escribe progreso que el juego puede guardar; apagarlo no lo deshace.");
-    case Command::cheat_arenas: return tr("Marks all 4 arenas complete. This writes progress the game can save; turning this off does not undo it.", "Marca las 4 arenas como completadas. Esto escribe progreso que el juego puede guardar; apagarlo no lo deshace.");
-    case Command::cheat_dieoramas: return tr("Collects all 34 Die-O-Ramas. This writes progress the game can save; turning this off does not undo it.", "Recoge los 34 Die-O-Ramas. Esto escribe progreso que el juego puede guardar; apagarlo no lo deshace.");
-    case Command::cheat_vehicles: return tr("Unlocks all 8 vehicles. This writes progress the game can save; turning this off does not undo it.", "Desbloquea los 8 vehículos. Esto escribe progreso que el juego puede guardar; apagarlo no lo deshace.");
-    case Command::cheat_psp: return tr("Unlocks the PSP cars, battle arenas and co-op. This writes progress the game can save; turning this off does not undo it.", "Desbloquea los coches, arenas y modo cooperativo de PSP. Esto escribe progreso que el juego puede guardar; apagarlo no lo deshace.");
+    case Command::cheat_tracks: return tr("Marks all 15 tracks complete. This writes progress the game can save, and it cannot be undone.", "Marca los 15 circuitos como completados. Esto escribe progreso que el juego puede guardar y no se puede deshacer.");
+    case Command::cheat_arenas: return tr("Marks all 4 arenas complete. This writes progress the game can save, and it cannot be undone.", "Marca las 4 arenas como completadas. Esto escribe progreso que el juego puede guardar y no se puede deshacer.");
+    case Command::cheat_dieoramas: return tr("Collects all 34 Die-O-Ramas. This writes progress the game can save, and it cannot be undone.", "Recoge los 34 Die-O-Ramas. Esto escribe progreso que el juego puede guardar y no se puede deshacer.");
+    case Command::cheat_vehicles: return tr("Unlocks all 8 vehicles. This writes progress the game can save, and it cannot be undone.", "Desbloquea los 8 vehículos. Esto escribe progreso que el juego puede guardar y no se puede deshacer.");
+    case Command::cheat_psp: return tr("Unlocks the PSP cars, battle arenas and co-op. This writes progress the game can save, and it cannot be undone.", "Desbloquea los coches, arenas y modo cooperativo de PSP. Esto escribe progreso que el juego puede guardar y no se puede deshacer.");
     default: return "";
     }
 }
 
-// Word-wrap for the help panel: split on spaces, break lines at max_chars characters (E10).
-std::vector<std::string> wrap(const std::string &text, int max_chars) {
-    std::vector<std::string> lines;
-    std::string cur;
-    std::size_t i = 0;
-    while (i < text.size()) {
-        const std::size_t sp = text.find(' ', i);
-        const std::string word = text.substr(i, sp == std::string::npos ? sp : sp - i);
-        if (!cur.empty() && width_of(cur) + 1 + width_of(word) > max_chars) { lines.push_back(cur); cur.clear(); }
-        if (!cur.empty()) cur += ' ';
-        cur += word;
-        if (sp == std::string::npos) break;
-        i = sp + 1;
-    }
-    if (!cur.empty()) lines.push_back(cur);
-    return lines;
-}
-
-// Upper-case a label for the help heading (E10). The font has Á É Ñ in capitals but not Í Ó Ú Ü, so those
-// fold to plain I O U instead of rendering as the '?' fallback glyph (G5).
-std::string upper_label(const std::string &s) {
-    std::string out;
-    for (unsigned code : letters(s)) {
-        unsigned up = code;
-        if (code >= 'a' && code <= 'z') up = code - 'a' + 'A';
-        else if (code == 0xE1) up = 0xC1;        // á -> Á (in the font)
-        else if (code == 0xE9) up = 0xC9;        // é -> É (in the font)
-        else if (code == 0xED) up = 'I';         // í -> I (no Í glyph)
-        else if (code == 0xF3) up = 'O';         // ó -> O (no Ó glyph)
-        else if (code == 0xFA) up = 'U';         // ú -> U (no Ú glyph)
-        else if (code == 0xFC) up = 'U';         // ü -> U (no Ü glyph)
-        else if (code == 0xF1) up = 0xD1;        // ñ -> Ñ (in the font)
-        if (up < 0x80) out += static_cast<char>(up);
-        else { out += static_cast<char>(0xC0 | (up >> 6)); out += static_cast<char>(0x80 | (up & 0x3F)); }
-    }
-    return out;
-}
-
-// Font-px offset of a row's top within the rows panel's content area, counting the half-row of air before
-// every section head except a head in the first row (E8). draw() and select_at() share it so the mouse
-// hit-test tracks the drawn rows exactly. (bar_h is 14 font px, matching draw(); top padding is 6.)
-int row_top_offset(int page, int row) {
-    int off = 6 + row * 14;
-    for (int h = 1; h <= row; ++h)
-        if (page_row_is_head(page, h)) off += 7;
-    return off;
-}
-
-// Font-px height of the rows/help body, fixed at the tallest page (CHEATS, bottom 202) so `s` is 2 on every page (draw()).
-constexpr int kBodyH = 202;
-
-// Direction A: the rows are vertically centred in the body — the content block (first row top 6 to last row
-// bottom) sits symmetric in kBodyH. draw() adds this to every row_top_offset(); select_at() needs no change
-// (entry_y_ carries it, so the relative hit-test is unchanged).
-int page_centre_offset(int page) {
-    const int rows = page_row_count(page);
-    const int content_h = row_top_offset(page, rows - 1) + 14 - 6;
-    return (kBodyH - content_h) / 2 - 6;
-}
-
-// Direction A: the page intro at the foot of the help panel (OVERLAY-HELP-TEXT.md, EN definitive + ES draft).
 const char *page_intro(int page) {
     switch (page) {
-    case 0: return tr("Session and save: continue, save, load, and quit.", "Sesión y partida: continuar, guardar, cargar y salir.");
-    case 1: return tr("Screen and signal: how the game looks on your TV.", "Pantalla y señal: cómo se ve el juego en tu televisor.");
-    case 2: return tr("Engine and picture quality: how the game is drawn.", "Motor y calidad de imagen: cómo se dibuja el juego.");
-    case 3: return tr("Pad: how the right stick responds.", "Mando: cómo responde el stick derecho.");
-    case 4: return tr("Development tools: for testing only. Everything off by default.", "Herramientas de desarrollo: solo para pruebas. Todo apagado por defecto.");
-    default: return tr("Cheats: session-only changes to the game's live state. Back up your save first.", "Trucos: cambios solo para esta sesión en el estado del juego. Haz una copia de tu partida primero.");
+    case 0: return tr("Play, save and sound.", "Partida, guardado y sonido.");
+    case 1: return tr("How the game fills your screen.", "Cómo ocupa el juego tu pantalla.");
+    case 2: return tr("How the game is drawn.", "Cómo se dibuja el juego.");
+    case 3: return tr("Sticks, buttons and vibration.", "Sticks, botones y vibración.");
+    case 4: return tr("Tools for testing. Everything here is off by default.", "Herramientas para pruebas. Todo está apagado por defecto.");
+    case 5: return tr("What is running, and updates.", "Qué está en marcha, y actualizaciones.");
+    default: return tr("Session-only changes to the game. Back up your save first.", "Cambios solo para esta sesión. Haz una copia de tu partida primero.");
     }
 }
 
-// The progress rows (Step 5): one-shot writes the game can save. They keep their own confirmations even
-// when CHEAT WARNINGS is off (JSRF map-jump rule, adapted): choose() arms on first press, fires on second.
+// The progress rows: one-shot writes the game can save. They keep their own confirmation even when CHEAT WARNINGS is off:
+// choose() arms on the first press and fires on the second.
 bool is_progress_cheat(Command c) {
     switch (c) {
     case Command::cheat_tracks: case Command::cheat_arenas: case Command::cheat_dieoramas: case Command::cheat_vehicles: case Command::cheat_psp:
@@ -967,12 +1241,41 @@ bool is_progress_cheat(Command c) {
     }
 }
 
+// Capitals for heads and plates. The system font has every capital; the pixel font lacks Í Ó Ú Ü, which fold to I O U there.
+std::string upper(const std::string &s) {
+    const bool full = Font::get().ok();
+    std::string out;
+    for (unsigned code : letters(s)) {
+        unsigned up = code;
+        if (code >= 'a' && code <= 'z') up = code - 'a' + 'A';
+        else if (code == 0xE1) up = 0xC1;
+        else if (code == 0xE9) up = 0xC9;
+        else if (code == 0xED) up = full ? 0xCD : 'I';
+        else if (code == 0xF3) up = full ? 0xD3 : 'O';
+        else if (code == 0xFA) up = full ? 0xDA : 'U';
+        else if (code == 0xFC) up = full ? 0xDC : 'U';
+        else if (code == 0xF1) up = 0xD1;
+        else if (!full && (code == 0xCD || code == 0xD3 || code == 0xDA || code == 0xDC)) up = code == 0xCD ? 'I' : code == 0xD3 ? 'O' : 'U';
+        if (up < 0x80) out += static_cast<char>(up);
+        else { out += static_cast<char>(0xC0 | (up >> 6)); out += static_cast<char>(0x80 | (up & 0x3F)); }
+    }
+    return out;
+}
+
+float ease_out(float t) {
+    t = t < 0 ? 0 : t > 1 ? 1 : t;
+    return 1.0f - (1.0f - t) * (1.0f - t) * (1.0f - t);
+}
+
 }  // namespace
 
 void set_language(const std::string &code) { g_spanish = code.size() >= 2 && (code[0] == 'e' || code[0] == 'E') && (code[1] == 's' || code[1] == 'S'); }
 bool spanish() { return g_spanish; }
 
-int Menu::count() const { return page_ == Page::keys ? key_rows_ + 2 : page_selectable_count(page_index()); }
+int Menu::count() const {
+    if (page_ == Page::keys) return key_rows_ + 2;
+    return static_cast<int>(selectable_rows(page_rows(page_index(), last_values_)).size());
+}
 
 void Menu::fit() {
     const int shown = std::min(key_rows_, kVisibleRows);
@@ -989,6 +1292,7 @@ bool Menu::back() {
     selected_ = main_selected_;
     capturing_ = false;
     defaults_armed_ = false;
+    page_at_ = now_seconds();
     return true;
 }
 
@@ -1004,14 +1308,20 @@ void Menu::open() {
     top_ = 0;
     selected_ = 0;  // always starts on Resume, so a second press of the key that opened it gives the game back
     for (int &saved : selected_per_page_) saved = 0;  // a fresh open starts every page at its first row
+    opened_at_ = page_at_ = now_seconds();
+    band_y_ = -1.0;
+    scroll_ = 0;
 }
 
-void Menu::move(int delta) {
+void Menu::move(int delta, bool repeat) {
     if (modal_.open) return;  // focus trap: the modal owns the pad while it is open
+    const int n = count();
+    if (n <= 0) return;
+    // a held direction stops at the ends; only a fresh press goes round
+    if (repeat && ((delta > 0 && selected_ >= n - 1) || (delta < 0 && selected_ <= 0))) return;
     quit_armed_ = false;
     cheat_armed_ = Command::none;  // moving disarms a progress row, like it disarms Quit
     defaults_armed_ = false;
-    const int n = count();
     selected_ = (selected_ + delta % n + n) % n;
     if (page_ == Page::keys) fit();
 }
@@ -1020,12 +1330,14 @@ void Menu::page_step(int delta) {
     if (page_ == Page::keys) return;
     if (modal_.open) return;  // focus trap: the modal owns the pad while it is open
     quit_armed_ = false;
-    cheat_armed_ = Command::none;  // changing page disarms a progress row, like it disarms Quit
+    cheat_armed_ = Command::none;
     defaults_armed_ = false;
     prev_page_ = page_;  // the page stepped from (the gate modal's GO BACK target)
-    selected_per_page_[page_index()] = selected_;  // remember where this page was left (polish #3)
+    selected_per_page_[page_index()] = selected_;  // remember where this page was left
     page_ = static_cast<Page>((page_index() + delta % kPageCount + kPageCount) % kPageCount);
-    selected_ = std::clamp(selected_per_page_[page_index()], 0, count() - 1);  // restore where the new page was left
+    selected_ = std::clamp(selected_per_page_[page_index()], 0, std::max(0, count() - 1));
+    page_at_ = now_seconds();
+    scroll_ = 0;
 }
 
 // GO BACK from the gate modal: back to the page stepped from, with the same focus save/restore as page_step().
@@ -1038,7 +1350,9 @@ void Menu::return_to_previous_page() {
     prev_page_ = page_;
     selected_per_page_[page_index()] = selected_;
     page_ = back_to;
-    selected_ = std::clamp(selected_per_page_[page_index()], 0, count() - 1);
+    selected_ = std::clamp(selected_per_page_[page_index()], 0, std::max(0, count() - 1));
+    page_at_ = now_seconds();
+    scroll_ = 0;
 }
 
 Command Menu::choose() {
@@ -1059,7 +1373,10 @@ Command Menu::choose() {
         back();
         return Command::none;
     }
-    const Command c = page_row_command(page_index(), page_row_of_selectable(page_index(), selected_));
+    const std::vector<Entry> rows = page_rows(page_index(), last_values_);
+    const std::vector<int> sel = selectable_rows(rows);
+    if (sel.empty()) return Command::none;
+    const Command c = rows[sel[std::clamp(selected_, 0, static_cast<int>(sel.size()) - 1)]].cmd;
     if (c == Command::change_keys) {
         main_selected_ = selected_;
         keys_parent_ = page_;
@@ -1068,10 +1385,11 @@ Command Menu::choose() {
         top_ = 0;
         capturing_ = false;
         defaults_armed_ = false;
+        page_at_ = now_seconds();
         return c;
     }
-    if (is_progress_cheat(c)) {  // Step 5: a progress row asks once (Quit-arm pattern) — first press arms,
-        if (cheat_armed_ != c) {  // second press fires; moving or changing page disarms (move/page_step).
+    if (is_progress_cheat(c)) {  // a progress row asks once: the first press arms, the second fires
+        if (cheat_armed_ != c) {
             cheat_armed_ = c;
             return Command::none;
         }
@@ -1084,21 +1402,18 @@ Command Menu::choose() {
     return Command::none;
 }
 
-// --- centred modal widget (design report #18) ---
-// The widget carries no content of its own: open_modal() takes the title, body and button labels, so the cheats
-// worker opens it with the "BEFORE YOU CHEAT" text and nothing cheat-shaped lives in this file. Focus starts on
-// the confirm button; modal_move() toggles it; modal_choose() (A) activates the focused button and closes;
-// modal_cancel() (B) closes with cancel. The caller in window.cpp must route pad input to these while the modal
-// is open — move/page_step/choose/side/select_at already refuse while it is open, so a missed route cannot move
-// the menu underneath; that routing plus these guards together are the focus trap.
+// --- centred modal widget ---
+// The widget carries no content of its own: open_modal() takes the title, body and button labels. Focus starts on the
+// confirm button; modal_move() toggles it; modal_choose() (A) activates the focused button and closes; modal_cancel() (B)
+// closes with cancel. move/page_step/choose/side/select_at refuse while it is open: that and window.cpp's routing are the trap.
 void Menu::open_modal(const std::string &title, const std::string &body, const std::string &confirm_label, const std::string &cancel_label) {
     modal_.open = true;
     modal_.title = title;
     modal_.body = body;
     modal_.confirm_label = confirm_label;
     modal_.cancel_label = cancel_label;
-    modal_.focus = 0;  // focus starts on the confirm button
-    modal_.rw = 0;     // rect invalid until drawn
+    modal_.focus = 0;
+    modal_.rw = 0;  // rect invalid until drawn
 }
 
 void Menu::close_modal() { modal_.open = false; }
@@ -1122,396 +1437,515 @@ ModalChoice Menu::modal_cancel() {
 }
 
 bool Menu::modal_rect(int &x, int &y, int &w, int &h) const {
-    if (!modal_.open || modal_.rw <= 0) return false;  // valid only after a draw with the modal open
-    x = modal_.rx;
-    y = modal_.ry;
-    w = modal_.rw;
-    h = modal_.rh;
+    if (!modal_.open || modal_.rw <= 0) return false;
+    x = modal_.rx, y = modal_.ry, w = modal_.rw, h = modal_.rh;
     return true;
 }
 
-Command Menu::side() const {
-    if (modal_.open) return Command::none;  // focus trap: the modal owns the pad while it is open
+Command Menu::side(int step) const {
+    if (modal_.open) return Command::none;
     if (page_ == Page::keys) return Command::none;
-    const Command c = page_row_command(page_index(), page_row_of_selectable(page_index(), selected_));
-    switch (c) {
-    case Command::look: case Command::scale: case Command::sharp_2d: case Command::fullscreen:
-    case Command::deadzone: case Command::invert: case Command::button_layout:
-    case Command::reverb: case Command::widescreen: case Command::pace: case Command::deinterlace:
-    case Command::renderer: case Command::mipmaps: case Command::decode: case Command::gpu_clock:
-    case Command::gpu_stat: case Command::raster_skip: case Command::dec_stat: case Command::vu_interp: case Command::vu_check:
-    case Command::cheat_warnings: case Command::cheat_coins_hold: case Command::cheat_movies:  // cheats page CHECK rows cycle; the one-shot rows are choose()-only
+    const std::vector<Entry> rows = page_rows(page_index(), last_values_);
+    const std::vector<int> sel = selectable_rows(rows);
+    if (sel.empty()) return Command::none;
+    const Command c = rows[sel[std::clamp(selected_, 0, static_cast<int>(sel.size()) - 1)]].cmd;
+    switch (kind_of(c)) {
+    case Kind::choice: return c;
+    case Kind::toggle: {
+        const bool on = toggle_on(c, last_values_);
+        if ((step < 0 && !on) || (step > 0 && on)) return Command::none;  // already there: left is off, right is on
         return c;
+    }
     default: return Command::none;
     }
 }
 
 bool Menu::select_at(int x, int y) {
-    if (modal_.open) return false;  // focus trap: clicks under the modal select nothing
-    if (page_ == Page::keys) {
-        if (capturing_ || entry_h_ <= 0 || x < entry_x_ || x >= entry_x_ + entry_w_) return false;
-        int now = -1;
-        if (y >= rows_y_ && y < rows_y_ + keys_shown_ * entry_h_) now = top_ + (y - rows_y_) / entry_h_;
-        else if (y >= footer_y_ && y < footer_y_ + 2 * entry_h_) now = key_rows_ + (y - footer_y_) / entry_h_;
-        if (now < 0) return false;
-        if (now != selected_) defaults_armed_ = false;
-        selected_ = now;
-        return true;
-    }
-    const int page = page_index(), rows = page_row_count(page);
-    if (entry_h_ <= 0 || x < entry_x_ || x >= entry_x_ + entry_w_ || y < entry_y_) return false;
-    const int rel = y - entry_y_;
-    for (int r = 0; r < rows; ++r) {
-        const int top = row_top_offset(page, r) * entry_h_ / 14;  // offsets are font px; entry_h_ is bar_h * s
-        if (rel < top || rel >= top + entry_h_) continue;
-        if (page_row_is_head(page, r)) return false;
-        const int now = page_selectable_of_row(page, r);
-        if (now != selected_) quit_armed_ = false;
-        selected_ = now;
+    if (modal_.open) return false;
+    if (page_ == Page::keys && capturing_) return false;
+    for (const Hit &h : hits_) {
+        if (x < h.x || y < h.y || x >= h.x + h.w || y >= h.y + h.h) continue;
+        if (h.index != selected_) quit_armed_ = false, defaults_armed_ = false;
+        selected_ = h.index;
         return true;
     }
     return false;
 }
 
-void Menu::draw_keys(int window_width, int window_height, const Values &values, Picture &out) {
-    const std::string kTitleText = tr("Change keys - the game waits", "Cambiar teclas - el juego espera"),
-                      kHint = tr("Enter / click: change a key     Esc / Circle: back", "Enter / clic: cambiar una tecla     Esc / Círculo: volver"),
-                      kFixed = tr("Not usable: F1 F2 F5 F8 F9 F11 (the program's)", "No se pueden usar: F1 F2 F5 F8 F9 F11 (del programa)"),
-                      kCapture = tr("Press a key or mouse button... (Esc: cancel)", "Pulsa una tecla o botón del ratón... (Esc: cancelar)");
-    key_rows_ = static_cast<int>(values.key_rows.size());
-    fit();
-    const int n = key_rows_, shown = std::min(n, kVisibleRows);
-    keys_shown_ = shown;
-    const int pad = 8, bar_h = 12, bar_pad = 5, label_chars = 18, keys_chars = 30;
-    const int units_w = 2 * pad + 2 * bar_pad + kKeysPageChars * 6;
-    const int units_h = pad + 8 + 12 + shown * bar_h + 3 + 2 * bar_h + 11 + 12 + 12 + 8 + pad;
-    const int s = std::clamp(std::min(window_height * 4 / 5 / units_h, window_width * 23 / 25 / units_w), 1, 6);
-    out.width = units_w * s;
-    out.height = units_h * s;
-    out.x = std::max(0, (window_width - out.width) / 2);
-    out.y = std::max(0, (window_height - out.height) / 2);
-    out.rgba.assign(static_cast<std::size_t>(out.width) * out.height, kPanel);
-    Canvas c{out};
-    c.frame_box(s);
-    const auto fit_text = [](const std::string &t, std::size_t max) { return t.size() <= max ? t : t.substr(0, max - 3) + "..."; };
-    const int text_x = (pad + bar_pad) * s, inner_w = out.width - 2 * pad * s;
-    int y = pad * s;
-    c.text_shadow(text_x, y, s, kTitleText, kBarText);
-    if (n > shown) {
-        const std::string where = std::to_string(top_ + 1) + "-" + std::to_string(top_ + shown) + tr(" of ", " de ") + std::to_string(n);
-        c.text(out.width - text_x - width_of(where) * 6 * s + s, y, s, where, kTitle);
-    }
-    y += 8 * s + 6 * s;
-    c.dashes(pad * s, y, inner_w, s);
-    y += 6 * s;
-    entry_x_ = out.x + pad * s;
-    entry_w_ = inner_w;
-    entry_h_ = bar_h * s;
-    rows_y_ = out.y + y;
-    const auto line = [&](int index, const std::string &left, const std::string &right) {
-        const bool lit = index == selected_;
-        if (lit) c.bar(pad * s, y, inner_w, bar_h * s, s);
-        if (lit) {
-            c.text_shadow(text_x, y + 2 * s, s, left, kBarText);
-            if (!right.empty()) c.text_shadow(text_x + (label_chars + 1) * 6 * s, y + 2 * s, s, fit_text(right, keys_chars), kBarText);
-        } else {
-            c.text(text_x, y + 2 * s, s, left, kText);
-            if (!right.empty()) c.text(text_x + (label_chars + 1) * 6 * s, y + 2 * s, s, fit_text(right, keys_chars), kText);
-        }
-        y += bar_h * s;
-    };
-    for (int r = 0; r < shown; ++r) {
-        const int index = top_ + r;
-        const Values::KeyRow &row = values.key_rows[index];
-        if (index == selected_ && capturing_) line(index, kCapture, "");
-        else line(index, row.label, row.keys);
-    }
-    y += 3 * s;
-    footer_y_ = out.y + y;
-    line(n, defaults_armed_ ? tr("Really put back the default keys?  Enter / Cross again", "¿Volver a las teclas de fábrica?  Enter / X otra vez")
-                            : tr("Put back the default keys", "Volver a las teclas de fábrica"),
-         "");
-    line(n + 1, tr("Back", "Volver"), "");
-    y += 5 * s;
-    c.dashes(pad * s, y, inner_w, s);
-    y += 6 * s;
-    c.text(text_x, y, s, fit_text(values.key_note, kKeysPageChars), kTitle);
-    y += 12 * s;
-    c.text(text_x, y, s, kHint, kDim);
-    y += 12 * s;
-    c.text(text_x, y, s, kFixed, kDim);
+bool Menu::animating() const {
+    if (!open_) return false;
+    const double t = now_seconds();
+    if (t - opened_at_ < 0.2 || t - page_at_ < 0.18) return true;
+    return band_y_ >= 0 && std::fabs(band_y_ - band_target_) > 0.5;
 }
 
-void Menu::draw_modal(Picture &out, int s) {
-    Canvas c{out};
-    const int units_w = out.width / s;
-    const int modal_w = units_w * 64 / 100;  // JSRF: 64% of the panel width
-    const int inner_chars = (modal_w - 2 - 2 * 6) / 6;  // 1-font-px border + 6-font-px pads each side
-    const std::vector<std::string> lines = wrap(modal_.body, inner_chars);
-    const int modal_h = 1 + 6 + 4 + 8 + 6 + 10 * static_cast<int>(lines.size()) + 6 + 10 + 8 + 1;
-    const int mx = (out.width - modal_w * s) / 2, my = (out.height - modal_h * s) / 2;
-    modal_.rx = out.x + mx;
-    modal_.ry = out.y + my;
-    modal_.rw = modal_w * s;
-    modal_.rh = modal_h * s;
-    // Border: 1-font-px (s window px) kFrame ring; fill kPanel. No blend (renderer limits); the buttons below are capsules (Direction A).
-    c.fill(mx, my, modal_w * s, modal_h * s, kFrame);
-    c.fill(mx + s, my + s, modal_w * s - 2 * s, modal_h * s - 2 * s, kPanel);
-    const int sx = mx + s, sw = modal_w * s - 2 * s;
-    int y = my + s;
-    // Caution stripe: two 3-font-px rows of 6-font-px amber/dark segments, the second row offset 3 font px so the
-    // bands read diagonal (stepped fill rects; the poly() diagonal is the same pattern unstepped).
-    const auto seg = [&](int x, int yy, int w, std::uint32_t col) {
-        const int x0 = std::max(x, sx), x1 = std::min(x + w, sx + sw);
-        if (x1 > x0) c.fill(x0, yy, x1 - x0, 3 * s, col);
-    };
-    for (int base = sx; base < sx + sw; base += 12 * s) {
-        seg(base, y, 6 * s, kAmber);
-        seg(base + 6 * s, y, 6 * s, kTabHole);
-        seg(base, y + 3 * s, 3 * s, kTabHole);
-        seg(base + 3 * s, y + 3 * s, 6 * s, kAmber);
-        seg(base + 9 * s, y + 3 * s, 3 * s, kTabHole);
-    }
-    y += 6 * s + 4 * s;
-    // Title, centred, kTitle at 1x.
-    c.text(mx + (modal_w * s - width_of(modal_.title) * 6 * s) / 2, y, s, modal_.title, kTitle);
-    y += 8 * s + 6 * s;
-    // Body, wrapped, kHintText.
-    const int ix = mx + (1 + 6) * s;
-    for (const std::string &line : lines) {
-        c.text(ix, y, s, line, kHintText);
-        y += 10 * s;
-    }
-    y += 6 * s;
-    // Two buttons, centred as a pair: focused = kAccent fill + kPanel text; other = kTabBg fill + kHintText text
-    // with a 1 px kEdge border. Labels are drawn verbatim as the caller supplied them.
-    const int bw0 = (width_of(modal_.confirm_label) * 6 + 2 * 5) * s;
-    const int bw1 = (width_of(modal_.cancel_label) * 6 + 2 * 5) * s;
-    const int gap = 6 * s;
-    int bx = mx + (modal_w * s - bw0 - gap - bw1) / 2;
-    const auto button = [&](int w, const std::string &label, bool focused) {
-        if (focused) {
-            c.capsule(bx, y, w, 10 * s, kAccent);
-            c.text(bx + 5 * s, y + s, s, label, kPanel);
-        } else {
-            c.capsule(bx, y, w, 10 * s, kEdge);
-            c.capsule(bx + 1, y + 1, w - 2, 10 * s - 2, kTabBg);
-            c.text(bx + 5 * s, y + s, s, label, kHintText);
-        }
-        bx += w + gap;
-    };
-    button(bw0, modal_.confirm_label, modal_.focus == 0);
-    button(bw1, modal_.cancel_label, modal_.focus == 1);
+namespace {
+// The panel's frame, shared by every page: where it sits in the picture and the motion of its opening.
+struct Frame {
+    float u, px, py, pw, ph, pad;
+};
+Frame begin_panel(int ww, int wh, Picture &out, double opened_at, float &fade) {
+    const float u = std::clamp(static_cast<float>(wh) / 720.0f, 0.75f, 3.0f);
+    const float pw = std::round(ww * 0.86f), ph = std::round(wh * 0.86f), m = std::round(16.0f * u);
+    out.width = static_cast<int>(pw + 2 * m);
+    out.height = static_cast<int>(ph + 2 * m);
+    out.x = std::max(0, (ww - out.width) / 2);
+    out.y = std::max(0, (wh - out.height) / 2);
+    out.rgba.assign(static_cast<std::size_t>(out.width) * out.height, 0u);
+    const float e = ease_out(static_cast<float>((now_seconds() - opened_at) / 0.18));
+    fade = 0.25f + 0.75f * e;
+    return Frame{u, m, m + (1.0f - e) * 10.0f * u, pw, ph, 26.0f * u};
 }
+void panel_body(Canvas &c, const Frame &f) {
+    c.shadow(f.px, f.py, f.pw, f.ph, 16 * f.u, 14 * f.u);
+    c.rrect(f.px, f.py, f.pw, f.ph, 16 * f.u, kPanelBase);
+    c.rrect_line(f.px, f.py, f.pw, f.ph, 16 * f.u, std::max(1.0f, f.u), kBorderGlow);
+}
+// the title line and the stepped stripe; returns the y under the stripe
+float header(Canvas &c, const Frame &f, const std::string &right) {
+    const float u = f.u, cx = f.px + f.pad, cw = f.pw - 2 * f.pad, hy = f.py + 40 * u;
+    const float w1 = c.text(cx, hy, "CTTR", 32, kTitle, 1.5f, true);
+    const float w2 = c.text(cx + w1 + 10 * u, hy, "NX", 32, kOrange, 1.5f, true);
+    // the start lights after the title: a dark housing with three lamps (red, amber, green), each with a soft halo and a
+    // small highlight, as on a starting gantry
+    {
+        const float hh = 22 * u, lr = 6.5f * u, gap = 18 * u, hw = 2 * gap + 2 * lr + 16 * u;
+        const float hx = cx + w1 + 10 * u + w2 + 18 * u, hcy = hy;
+        c.rrect(hx, hcy - hh * 0.5f, hw, hh, hh * 0.5f, kEdge);
+        c.rrect(hx + u, hcy - hh * 0.5f + u, hw - 2 * u, hh - 2 * u, hh * 0.5f - u, rgba(6, 8, 11, 255));
+        const std::uint32_t lamps[3] = {kRed, kAmber, kLeaf};
+        for (int k = 0; k < 3; ++k) {
+            const float lx = hx + 8 * u + lr + k * gap;
+            const std::uint32_t col = lamps[k];
+            c.circle(lx, hcy, lr + 3 * u, (col & 0x00FFFFFFu) | (50u << 24));
+            c.circle(lx, hcy, lr, col);
+            c.circle(lx - lr * 0.3f, hcy - lr * 0.35f, lr * 0.32f, rgba(255, 255, 255, 110));
+        }
+    }
+    const float rw = c.text_w(right, 12.5f, 2.5f);
+    c.text(cx + cw - rw, hy, right, 12.5f, kMuted, 2.5f);
+    // three bands, each a little shorter, their right ends cut on the slant like a racing stripe
+    const float sy = hy + 26 * u, bh = 4 * u;
+    const std::uint32_t cols[3] = {kOrange, kAmber, kRed};
+    for (int k = 0; k < 3; ++k) {
+        const float w = cw * (1.0f - 0.07f * k), y = sy + k * bh;
+        const float pts[4][2] = {{cx, y}, {cx + w, y}, {cx + w - bh * 1.5f, y + bh}, {cx, y + bh}};
+        c.poly(pts, 4, cols[k]);
+    }
+    return sy + 3 * bh;
+}
+// the footer: a hairline, then a chip per button with its job; `status` right-aligned in amber
+void footer(Canvas &c, const Frame &f, const std::vector<std::pair<std::string, std::string>> &chips, const std::string &status) {
+    const float u = f.u, cx = f.px + f.pad, cw = f.pw - 2 * f.pad;
+    const float fy = f.py + f.ph - 22 * u - 26 * u;
+    c.rrect(cx, fy - 8 * u, cw, std::max(1.0f, u), 0, kEdgeSoft);
+    const float cy = fy + 13 * u;
+    float x = cx;
+    for (const auto &chip : chips) {
+        std::string keys = chip.first;
+        std::size_t at = 0;
+        while (at <= keys.size()) {  // "L R" is two buttons side by side
+            const std::size_t sp = keys.find(' ', at);
+            const std::string k = keys.substr(at, sp == std::string::npos ? std::string::npos : sp - at);
+            x += c.button(x, cy, k) + 3 * u;
+            if (sp == std::string::npos) break;
+            at = sp + 1;
+        }
+        x += 4 * u;
+        x += c.text(x, cy, chip.second, 14.5f, kFoot) + 20 * u;
+    }
+    if (!status.empty()) {
+        const std::string s = c.fit(status, 14.5f, cx + cw - x - 10 * u);
+        const float sw = c.text_w(s, 14.5f);
+        c.text(cx + cw - sw, cy, s, 14.5f, kAmber);
+    }
+}
+}  // namespace
 
 void Menu::draw(int window_width, int window_height, const Values &values, Picture &out) {
+    last_values_ = values;
     if (page_ == Page::keys) {
         draw_keys(window_width, window_height, values, out);
         return;
     }
-    const int page = page_index(), rows = page_row_count(page), sel_row = page_row_of_selectable(page, selected_);
-    // Geometry in font pixels (E6): the panel is content-sized and centred. Rows panel 60% of content, help the
-    // rest with an 8-font-px gap; body height is fixed at the tallest page (13 rows: CHEATS, bottom 202) so `s`
-    // is 2 on every page (G2) — units_h 287, panel 1136x574 at 1280x720. DEVELOPER (9 rows, bottom 139) is no
-    // longer the tallest page; the rule is unchanged, only the tallest page moved. The three inter-section gaps
-    // below (header/lights/tabs) are 2 font px, not 6: the 13th CHEATS row takes body_h 188 -> 202, and at 6 the
-    // panel would be units_h 299, so 576/299 = 1 and `s` would drop to 1 at 720p; at 2 the panel is units_h 287
-    // and 576/287 = 2, so `s` stays 2 (one font px of slack — the next added row needs a new geometry decision).
-    // GRAPHICS has the RENDERER / PICTURE heads (kPages); GAME has SOUND, DEVELOPER has SESSION, CHEATS has
-    // WARNINGS / SESSION CHEATS / COMPLETION (PROGRESS).
-    const int pad = 8, bar_h = 14, bar_pad = 5, content_w = 552, rows_w = 331, gap_cols = 8, help_w = content_w - rows_w - gap_cols,
-              sub_pad = 4, body_h = kBodyH;
-    const int units_w = 2 * pad + content_w;
-    const int units_h = pad + 16 + 2 + 12 + 2 + 12 + 2 + body_h + 6 + 1 + 6 + 10 + pad;
-    const int s = std::clamp(std::min(window_height * 4 / 5 / units_h, window_width * 23 / 25 / units_w), 1, 6);
-    out.width = units_w * s;
-    out.height = units_h * s;
-    out.x = std::max(0, (window_width - out.width) / 2);
-    out.y = std::max(0, (window_height - out.height) / 2);
-    out.rgba.assign(static_cast<std::size_t>(out.width) * out.height, kPanel);
-    Canvas c{out};
-    c.frame_box(s);
-    const int text_x = (pad + bar_pad) * s;
-    int y = pad * s;
-    // Header (E3): title at 2x scale, CTTR near-white, NX orange; the entrant line on the same baseline.
-    c.text(text_x, y, 2 * s, "CTTR", kTitle);
-    c.text(text_x + width_of("CTTR ") * 6 * 2 * s, y, 2 * s, "NX", kAccent);
-    c.text(text_x + width_of("CTTR NX") * 6 * 2 * s + 7 * s, y + 8 * s, s, "OFFICIAL ENTRY - SETTINGS", kDim);
-    y += 16 * s + 2 * s;
-    // Pit start lights (E3): dark housing, three flat lamps (no glow: D1), hairline rule to the panel's right inner edge.
+    hits_.clear();
+    float open_fade = 1;
+    const Frame f = begin_panel(window_width, window_height, out, opened_at_, open_fade);
+    Canvas c(out, f.u);
+    c.fade = open_fade;
+    const float u = f.u, cx = f.px + f.pad, cw = f.pw - 2 * f.pad;
+    panel_body(c, f);
+    const float stripe_bottom = header(c, f, tr("SETTINGS", "AJUSTES"));
+
+    const int page = page_index();
+    const std::vector<Entry> rows = page_rows(page, values);
+    const std::vector<int> sel = selectable_rows(rows);
+    if (!sel.empty()) selected_ = std::clamp(selected_, 0, static_cast<int>(sel.size()) - 1);
+    const int focus_row = sel.empty() ? -1 : sel[selected_];
+
+    // --- the tabs: L, the page plates left-packed, R. The active plate is orange with dark ink and the Wumpa on its edge.
+    const float ty = stripe_bottom + 16 * u, tab_h = 32 * u, tcy = ty + tab_h * 0.5f;
     {
-        const int hx = text_x, hy = y, hw = 39 * s, hh = 12 * s, lamp_r = 7 * s / 2, cy = hy + hh / 2;
-        c.capsule(hx, hy, hw, hh, kEdge);
-        c.capsule(hx + 1, hy + 1, hw - 2, hh - 2, kTabHole);
-        const int cx0 = hx + 5 * s + lamp_r;
-        c.disc(cx0, cy, lamp_r, kWumpaRed);
-        c.disc(cx0 + 11 * s, cy, lamp_r, kAmber);
-        c.disc(cx0 + 22 * s, cy, lamp_r, kLeaf);
-        c.fill(hx + hw + 6 * s, cy, out.width - pad * s - (hx + hw + 6 * s), 1, kEdge);
-    }
-    y += 12 * s + 2 * s;
-    // Page tabs (E5): punched-tag pills, hole + ring, active orange with dark text.
-    {
-        int tx = text_x;
+        float x = cx;
+        x += c.button(x, tcy, "L") + 12 * u;
         for (int p = 0; p < kPageCount; ++p) {
-            const std::string tab = page_tab(p);
-            const bool active = p == page;
-            const int pill_w = (14 + width_of(tab) * 6 + 14) * s, pill_h = 12 * s;
-            c.capsule(tx, y, pill_w, pill_h, active ? kFrameDark : kEdge);
-            c.capsule(tx + 1, y + 1, pill_w - 2, pill_h - 2, active ? kAccent : kTabBg);
-            c.disc(tx + 7 * s, y + 6 * s, 7 * s / 2, active ? kFrameDark : kTabHoleEdge);
-            c.disc(tx + 7 * s, y + 6 * s, 5 * s / 2, kTabHole);
-            c.text(tx + 14 * s, y + 2 * s, s, tab, active ? kPanel : kDim);
-            tx += pill_w + 5 * s;
+            const bool on = p == page;
+            const std::string name = upper(page_tab(p));
+            const float tw = c.text_w(name, 14, 1.2f), w = tw + 32 * u + (on ? 12 * u : 0);
+            c.rrect(x, ty, w, tab_h, 7 * u, on ? kOrange : kTabFace);
+            c.text(x + 16 * u + (on ? 12 * u : 0), tcy, name, 14, on ? kInk : kTabText, 1.2f, on);
+            if (on) c.wumpa(x + 4 * u, tcy, 30 * u);
+            x += w + 8 * u;
         }
+        x += 4 * u;
+        c.button(x, tcy, "R");
     }
-    y += 12 * s + 2 * s;
-    // Body (E6): rows sub-panel + help sub-panel, kPanel2 fill with a true dashed kEdge border (§1.5).
-    const int body_y = y, body_x = pad * s;
-    const int rows_x = body_x, rows_w_px = rows_w * s;
-    const int help_x = body_x + (rows_w + gap_cols) * s, help_w_px = help_w * s;
-    c.fill(rows_x, body_y, rows_w_px, body_h * s, kPanel2);
-    c.dash_rect(rows_x, body_y, rows_w_px, body_h * s, s, kEdge);
-    c.fill(help_x, body_y, help_w_px, body_h * s, kPanel2);
-    c.dash_rect(help_x, body_y, help_w_px, body_h * s, s, kEdge);
-    const int rows_ix = rows_x + sub_pad * s, rows_iw = rows_w_px - 2 * sub_pad * s;
-    const int row_text_x = rows_ix + 22 * s, marker_x = rows_ix + 4 * s;
-    const int centre = page_centre_offset(page);  // Direction A: rows vertically centred in the body
-    entry_x_ = out.x + rows_ix;
-    entry_y_ = out.y + body_y + (row_top_offset(page, 0) + centre) * s;
-    entry_w_ = rows_iw;
-    entry_h_ = bar_h * s;
-    for (int r = 0; r < rows; ++r) {
-        const int ry = body_y + (row_top_offset(page, r) + centre) * s;
-        if (page_row_is_head(page, r)) {
-            c.text(rows_ix, ry + 3 * s, s, page_row_head(page, r), kAccent);  // heads sit at the rows-panel margin (SPM pattern)
+
+    // --- the body: two panes
+    const float by = ty + tab_h + 16 * u;
+    const float fy = f.py + f.ph - 22 * u - 26 * u;
+    const float body_h = fy - 18 * u - by;
+    const float rows_w = std::round(cw * 0.60f), gap = 14 * u, help_x = cx + rows_w + gap, help_w = cw - rows_w - gap;
+    c.rrect(cx, by, rows_w, body_h, 11 * u, kRowsFace);
+    c.rrect_line(cx, by, rows_w, body_h, 11 * u, std::max(1.0f, u), kEdgeSoft);
+    c.rrect(help_x, by, help_w, body_h, 11 * u, kHelpFace);
+    c.rrect_line(help_x, by, help_w, body_h, 11 * u, std::max(1.0f, u), kEdgeSoft);
+
+    // --- the rows: lay out first (heights), then scroll so the focused row shows, then draw
+    const float ix = 18 * u, iy = 14 * u, rx = cx + ix, rw = rows_w - 2 * ix, rh = 36 * u;
+    const float inner_h = body_h - 2 * iy;
+    std::vector<float> ys(rows.size()), hs(rows.size());
+    std::vector<std::vector<std::string>> info_lines(rows.size());
+    float y = 0;
+    for (std::size_t i = 0; i < rows.size(); ++i) {
+        if (rows[i].head) {
+            if (i) y += 12 * u;
+            ys[i] = y, hs[i] = 28 * u;
+        } else if (kind_of(rows[i].cmd) == Kind::info) {
+            info_lines[i] = c.wrap(entry_value(rows[i].cmd, values), 15, rw - 22 * u);
+            ys[i] = y + 4 * u, hs[i] = 24 * u + 21 * u * static_cast<float>(info_lines[i].size()) + 6 * u;
+            y += 4 * u;
+        } else {
+            ys[i] = y, hs[i] = rh;
+        }
+        y += hs[i];
+    }
+    const float content_h = y;
+    if (content_h > inner_h && focus_row >= 0) {
+        const float top = ys[focus_row], bottom = ys[focus_row] + hs[focus_row];
+        // the head above the first row of a section scrolls in with it
+        float want_top = top;
+        if (focus_row > 0 && rows[focus_row - 1].head) want_top = ys[focus_row - 1];
+        if (want_top < scroll_) scroll_ = static_cast<int>(want_top);
+        if (bottom > scroll_ + inner_h) scroll_ = static_cast<int>(bottom - inner_h);
+        scroll_ = std::clamp(scroll_, 0, static_cast<int>(content_h - inner_h));
+    } else {
+        scroll_ = 0;
+    }
+    // motion: the band glides to its row; a new page's rows fade in from a little to the right
+    const double t = now_seconds();
+    const double dt = std::clamp(t - drawn_at_, 0.0, 0.1);
+    drawn_at_ = t;
+    if (focus_row >= 0) {
+        band_target_ = ys[focus_row];
+        if (band_y_ < 0 || band_page_ != page) band_y_ = band_target_;
+        else band_y_ += (band_target_ - band_y_) * (1.0 - std::exp(-dt / 0.035));
+        if (std::fabs(band_y_ - band_target_) < 0.5) band_y_ = band_target_;
+    }
+    band_page_ = page;
+    const float pe = ease_out(static_cast<float>((t - page_at_) / 0.16));
+    const float row_dx = (1.0f - pe) * 14 * u;
+    const float top_y = by + iy - static_cast<float>(scroll_);
+    c.clip(cx + 1, by + 1, rows_w - 2, body_h - 2);
+    c.fade = open_fade * (0.2f + 0.8f * pe);
+    if (focus_row >= 0) {
+        const float bandy = top_y + static_cast<float>(band_y_);
+        c.rrect(cx + 10 * u + 2 * u, bandy + 2 * u, rows_w - 20 * u, rh, 8 * u, kSelShadow);
+        c.rrect(cx + 10 * u, bandy, rows_w - 20 * u, rh, 8 * u, kSelBand);
+    }
+    for (std::size_t i = 0; i < rows.size(); ++i) {
+        const Entry &e = rows[i];
+        const float ry = top_y + ys[i], rcy = ry + hs[i] * 0.5f;
+        if (ry + hs[i] < by || ry > by + body_h) continue;
+        if (e.head) {
+            const std::string head = upper(spanish() ? e.head_es : e.head);
+            c.text(rx + row_dx, ry + 10 * u, head, 12, kOrange, 2.0f, true);
+            const float ly = ry + 22 * u;
+            c.rrect(rx + row_dx, ly, rw, std::max(1.0f, 1.5f * u), 0, kRule);
+            c.rrect(rx + row_dx, ly, 56 * u, std::max(1.0f, 1.5f * u), 0, kOrange);
             continue;
         }
-        const Command cmd = page_row_command(page, r);
-        const bool lit = r == sel_row;
-        if (lit) c.capsule(rows_ix + 2, ry + 2, rows_iw, bar_h * s, kTabHole);  // band shadow, 2 px down-right behind the band (JSRF +2u), capsule like the band (mock ::before)
-        if (lit) c.capsule(rows_ix, ry, rows_iw, bar_h * s, kBarTop, kBarBottom);  // Direction A: capsule band + stepped vertical gradient (mock #3A4D5A -> #2A3844)
-        if (lit) {  // orange chunk at the band head (JSRF 3u): the band's left 3 font px, its left edge following the capsule curve (mock border-radius 999px 0 0 999px)
-            const int cr = bar_h * s / 2;  // 14 window px
-            for (int j = 0; j < bar_h * s; ++j) {
-                const double dy = (j + 0.5) - cr;
-                const double cap = std::sqrt(std::max(0.0, static_cast<double>(cr * cr) - dy * dy));
-                const int left = static_cast<int>(std::ceil(rows_ix + cr - cap - 0.5));
-                if (left < rows_ix + 3 * s) c.fill(left, ry + j, rows_ix + 3 * s - left, 1, kAccent);
+        const Kind kind = kind_of(e.cmd);
+        if (kind == Kind::info) {
+            // a read-out, not a row: no highlight; a quiet caption over the value, set off by a hairline
+            c.rrect(rx + 2 * u + row_dx, ry + 3 * u, 2 * u, hs[i] - 6 * u, u, kEdge);
+            c.text(rx + 14 * u + row_dx, ry + 12 * u, upper(entry_label(e.cmd, values, quit_armed_)), 11.5f, kMuted, 1.5f);
+            float ly = ry + 34 * u;
+            for (const std::string &line : info_lines[i]) {
+                c.text(rx + 14 * u + row_dx, ly, line, 15, kHelpBody);
+                ly += 21 * u;
             }
+            continue;
         }
-        if (lit) c.wumpa(marker_x, ry + (bar_h - 13) * s / 2, s);  // 13-font-px marker, centred on the 14-font-px row
-        const std::string label = entry_label(cmd, values, quit_armed_);
-        const std::string value = entry_value(cmd, values);
-        const bool badge = has_restart_badge(cmd, values);
-        const std::string key = page_row_key(page, r);
-        const int right = rows_ix + rows_iw;
-        int chip_right = right;
-        if (!key.empty()) {
-            const int key_w = static_cast<int>(key.size()) * 6 * s;
-            c.text(right - key_w + s, ry + 3 * s, s, key, lit ? kBarText : kDim);
-            chip_right = right - key_w - 2 * s;  // E9: the key wins; the chip shifts left by the key width
+        const bool focused = static_cast<int>(i) == focus_row;
+        const int sel_index = static_cast<int>(std::find(sel.begin(), sel.end(), static_cast<int>(i)) - sel.begin());
+        hits_.push_back(Hit{out.x + static_cast<int>(cx), out.y + static_cast<int>(ry), static_cast<int>(rows_w), static_cast<int>(rh), sel_index});
+        const bool armed = (e.cmd == Command::quit && quit_armed_) || (is_progress_cheat(e.cmd) && cheat_armed_ == e.cmd);
+        const std::string label = entry_label(e.cmd, values, quit_armed_);
+        const float lx = rx + 14 * u + (focused ? 8 * u : 0) + row_dx;
+        // the right side first, so the label knows how much room it has
+        float right = rx + rw - 4 * u + row_dx;
+        if (kind == Kind::toggle) {
+            const bool on = toggle_on(e.cmd, values);
+            const float tw = 42 * u, th = 24 * u, tx = right - tw;
+            c.rrect(tx, rcy - th * 0.5f, tw, th, th * 0.5f, on ? kGreen : kTrackOff);
+            c.circle(on ? tx + tw - th * 0.5f : tx + th * 0.5f, rcy, th * 0.5f - 3 * u, on ? kWhite : kMuted);
+            const std::string word = on ? tr("ON", "SÍ") : tr("OFF", "NO");
+            const float ww = c.text_w(word, 13, 1.0f);
+            c.text(tx - 10 * u - ww, rcy, word, 13, on ? kGreen : kOffWord, 1.0f, true);
+            right = tx - 10 * u - ww - 12 * u;
+        } else if (kind == Kind::choice || (e.cmd == Command::update_check && !values.update_text.empty())) {
+            const std::string value = c.fit(entry_value(e.cmd, values), 15, rw * 0.5f);
+            const float vw = c.text_w(value, 15), chw = vw + 26 * u, chh = 26 * u;
+            const float chx = right - chw - (kind == Kind::choice ? 16 * u : 0);
+            c.rrect(chx, rcy - chh * 0.5f, chw, chh, 7 * u, kChipFace);
+            c.rrect_line(chx, rcy - chh * 0.5f, chw, chh, 7 * u, std::max(1.0f, u), focused ? kOrangeDeep : kChipEdge);
+            c.text(chx + 13 * u, rcy, value, 15, kAmber);
+            if (focused && kind == Kind::choice) {
+                c.tri_left(chx - 14 * u, rcy, 5 * u, kOrange);
+                c.tri_right(chx + chw + 8 * u, rcy, 5 * u, kOrange);
+            }
+            right = chx - (focused && kind == Kind::choice ? 18 * u : 10 * u);
+        } else if (kind == Kind::action) {
+            if (focused) right -= c.button(right - 22 * u, rcy, "A") + 8 * u;
+            else c.tri_right(right - 8 * u, rcy, 4 * u, kEdge), right -= 18 * u;
         }
-        if (!value.empty()) {
-            const int chip_w = (width_of(value) * 6 + 2 * 5) * s;
-            const int chip_x = chip_right - chip_w;
-            c.capsule(chip_x, ry + 2 * s, chip_w, 10 * s, kEdge);
-            c.capsule(chip_x + 1, ry + 2 * s + 1, chip_w - 2, 10 * s - 2, kChipBg);
-            c.text(chip_x + 5 * s, ry + 3 * s, s, value, kAmber);
-            chip_right = chip_x - 2 * s;
+        if (!kConsole && e.key && *e.key) {  // the desktop key, as a small keycap
+            const float kw = c.text_w(e.key, 11.5f, 0.5f) + 12 * u, kh = 18 * u;
+            c.rrect_line(right - kw, rcy - kh * 0.5f, kw, kh, 4 * u, std::max(1.0f, u), kEdge);
+            c.text(right - kw + 6 * u, rcy, e.key, 11.5f, kMuted, 0.5f);
+            right -= kw + 10 * u;
         }
+        const bool badge = has_restart_badge(e.cmd, values);
+        const std::string tag = tr("RESTART", "REINICIO");
+        const float tagw = badge ? c.text_w(tag, 10.5f, 1.0f) + 14 * u : 0;
+        const std::string shown = c.fit(label, 17, right - lx - (badge ? tagw + 10 * u : 0));
+        const float lw = c.text(lx, rcy, shown, 17, armed ? kAmber : focused ? kTitle : kText);
         if (badge) {
-            const int badge_w = (7 * 6 + 2 * 5) * s;
-            const int badge_x = chip_right - badge_w;
-            c.capsule(badge_x, ry + 2 * s, badge_w, 10 * s, kBadgeBg);
-            c.text(badge_x + 5 * s, ry + 3 * s, s, "RESTART", kAmber);
+            const float bx = lx + lw + 10 * u, bh = 18 * u;
+            c.rrect_line(bx, rcy - bh * 0.5f, tagw, bh, bh * 0.5f, std::max(1.0f, u), rgba(255, 190, 80, 150));
+            c.text(bx + 7 * u, rcy, tag, 10.5f, kAmber, 1.0f);
         }
-        c.text(row_text_x, ry + 3 * s, s, label, lit ? kBarText : (cmd == Command::session ? kMuted : kText));
     }
-    // Help panel (E10): heading = the selected row's label in caps; body wrapped; amber warn line for class-B rows.
+    // a page taller than its pane: a thin bar at the right edge says where you are
+    if (content_h > inner_h) {
+        const float track_h = body_h - 24 * u, bar_h = std::max(24 * u, track_h * inner_h / content_h);
+        const float bar_y = by + 12 * u + (track_h - bar_h) * static_cast<float>(scroll_) / (content_h - inner_h);
+        c.rrect(cx + rows_w - 7 * u, bar_y, 3 * u, bar_h, 1.5f * u, kEdge);
+    }
+    c.reset_clip();
+    // the Wumpa rides the band's left end, over the pane's edge (outside the clip), while its row is in view
+    if (focus_row >= 0) {
+        const float my = top_y + static_cast<float>(band_y_) + rh * 0.5f;
+        if (my > by + 8 * u && my < by + body_h - 8 * u) c.wumpa(cx + 3 * u, my, 30 * u);
+    }
+    c.fade = open_fade;
+
+    // --- the help pane: HELP, the focused row's name, its words, its consequences; the page's intro at the foot
     {
-        const Command sel_cmd = page_row_command(page, sel_row);
-        const int help_ix = help_x + sub_pad * s, help_iw = help_w_px - 2 * sub_pad * s;
-        int hy = body_y + 6 * s;
-        std::string heading, body;
-        if (sel_cmd == Command::session) {
-            heading = tr("SESSION", "SESION");
-            body = values.session;
-        } else {
-            heading = upper_label(entry_label(sel_cmd, values, quit_armed_));
-            body = help_text(sel_cmd);
+        const float hx = help_x + 18 * u, hw = help_w - 36 * u;
+        float hy = by + 18 * u;
+        const std::string plate = upper(tr("Help", "Ayuda"));
+        const float pw2 = c.text_w(plate, 11.5f, 2.0f) + 20 * u;
+        c.rrect(hx, hy, pw2, 22 * u, 6 * u, kAmber);
+        c.text(hx + 10 * u, hy + 11 * u, plate, 11.5f, kInk, 2.0f, true);
+        hy += 22 * u + 22 * u;
+        c.clip(help_x + 1, by + 1, help_w - 2, body_h - 2);
+        if (focus_row >= 0) {
+            const Command cmd = rows[focus_row].cmd;
+            for (const std::string &line : c.wrap(entry_label(cmd, values, quit_armed_), 19, hw)) {
+                c.text(hx, hy, line, 19, kHelpName, 0, true);
+                hy += 27 * u;
+            }
+            hy += 4 * u;
+            for (const std::string &line : c.wrap(help_text(cmd), 15, hw)) {
+                c.text(hx, hy, line, 15, kHelpBody);
+                hy += 22 * u;
+            }
+            const auto extra = [&](const std::string &s, std::uint32_t col) {
+                hy += 8 * u;
+                for (const std::string &line : c.wrap(s, 14.5f, hw)) {
+                    c.text(hx, hy, line, 14.5f, col);
+                    hy += 21 * u;
+                }
+            };
+            const bool armed = (cmd == Command::quit && quit_armed_) || (is_progress_cheat(cmd) && cheat_armed_ == cmd);
+            if (armed) extra(tr("Press A again to confirm. Any other button cancels.", "Pulsa A otra vez para confirmar. Cualquier otro botón cancela."), kAmber);
+            if (has_restart_badge(cmd, values)) extra(tr("Takes effect when the game restarts.", "Se aplica al reiniciar el juego."), kAmber);
+            if (cmd == Command::gpu_clock && !values.gpu_mhz_now.empty())
+                extra(std::string(tr("Running now: ", "Ahora: ")) + values.gpu_mhz_now + " MHz", kMuted);
         }
-        c.text(help_ix, hy, s, heading, kTitle);
-        hy += 8 * s + 4 * s;
-        for (const std::string &line : wrap(body, help_iw / (6 * s))) {
-            c.text(help_ix, hy, s, line, kHintText);
-            hy += 10 * s;
-        }
-        if (has_restart_badge(sel_cmd, values)) {
-            // The EN warn line is 36 letters, wider than the help panel's 34-letter inner width: wrap it like the body.
-            hy += 2 * s;
-            for (const std::string &line : wrap(tr("Takes effect when the game restarts.", "Se aplica al reiniciar."), help_iw / (6 * s))) {
-                c.text(help_ix, hy, s, line, kAmber);
-                hy += 10 * s;
+        // the page's intro, fixed to the pane's foot
+        const std::vector<std::string> intro = c.wrap(page_intro(page), 14, hw);
+        const float block = 14 * u + 20 * u * static_cast<float>(intro.size()) + 22 * u;
+        float iy = by + body_h - 18 * u - block;
+        if (iy > hy + 6 * u) {
+            c.rrect(hx, iy, hw, std::max(1.0f, u), 0, kEdgeSoft);
+            iy += 18 * u;
+            c.text(hx, iy, upper(page_tab(page)), 11.5f, kOrange, 2.0f, true);
+            iy += 22 * u;
+            for (const std::string &line : intro) {
+                c.text(hx, iy, line, 14, kMuted);
+                iy += 20 * u;
             }
         }
-        // Page intro at the foot (Direction A, mock .help .intro): hairline + page name in kAccent + wrapped intro in kDim,
-        // fixed to the panel's foot (bottom margin 6 font px). The help body above never reaches it: the longest help
-        // block is ~74 font px (renderer: heading + 4-line body + warn), the intro starts no higher than 149 font px.
-        {
-            const std::vector<std::string> ilines = wrap(page_intro(page), help_iw / (6 * s));
-            const int intro_h = 1 + 4 * s + 8 * s + 4 * s + 10 * s * static_cast<int>(ilines.size());
-            int iy = body_y + body_h * s - 6 * s - intro_h;
-            c.fill(help_ix, iy, help_iw, 1, kEdge);
-            iy += 1 + 4 * s;
-            c.text(help_ix, iy, s, page_tab(page), kAccent);
-            iy += 8 * s + 4 * s;
-            for (const std::string &line : ilines) {
-                c.text(help_ix, iy, s, line, kDim);
-                iy += 10 * s;
-            }
-        }
+        c.reset_clip();
     }
-    // Footer chips (E11 + Step 3): A SELECT / B BACK / L R PAGES / + CLOSE, plus the D-pad bindings
-    // menu_event() honours in window.cpp (D-pad up/down move, D-pad left/right adjust the value). The pad
-    // layout is fixed, so the chips are fixed strings — verified against menu_event(), not copied from the
-    // PC keyboard hint. The keys page's bindings differ, but it is unlisted on Switch, so no chip changes
-    // with the page. The divider is solid kEdge: the Picture overwrites pixels, it does not blend, so the
-    // mock's 55%-alpha rule has no honest equivalent here.
-    y = body_y + body_h * s + 6 * s;
-    c.fill(pad * s, y, content_w * s, 1, kEdge);
-    y += 1 + 6 * s;
+
+    // --- the footer
     {
-        static const char *const kChips[][2] = {{"A", "SELECT"}, {"B", "BACK"}, {"L R", "PAGES"}, {"+", "CLOSE"}, {"D-PAD", "MOVE"}, {"< >", "ADJUST"}};
-        int cx = text_x;
-        const auto chip = [&](const std::string &key, const std::string &label) {
-            const int cw = (width_of(key + " " + label) * 6 + 2 * 5) * s;
-            c.capsule(cx, y, cw, 10 * s, kTabBg);
-            c.text(cx + 5 * s, y + s, s, key, kAccent);
-            c.text(cx + 5 * s + width_of(key + " ") * 6 * s, y + s, s, label, kHintText);
-            cx += cw + 5 * s;
-        };
-        for (const auto &chip_def : kChips) chip(chip_def[0], chip_def[1]);
-        if (quit_armed_) chip("A", "CONFIRM");  // contextual chip (#21a): while Quit is armed, A confirms the quit
+        const bool confirm = quit_armed_ || cheat_armed_ != Command::none;
+        footer(c, f,
+               {{"A", confirm ? tr("Confirm", "Confirmar") : tr("Select", "Elegir")},
+                {"B", tr("Back", "Volver")},
+                {"L R", tr("Page", "Página")},
+                {"DPAD", tr("Move and adjust", "Mover y ajustar")},
+                {"+", tr("Close", "Cerrar")}},
+               values.status);
     }
-    // Centred modal widget (#18): drawn last, over the menu, only while open. Content comes from open_modal();
-    // the cheats worker opens it with the "BEFORE YOU CHEAT" text. Input stays trapped (see the guards in
-    // move/page_step/choose/side/select_at) until modal_choose()/modal_cancel() closes it.
-    if (modal_.open) draw_modal(out, s);
+    if (modal_.open) draw_modal(out, u, f.px, f.py, f.pw, f.ph);
+}
+
+void Menu::draw_modal(Picture &out, float u, float px, float py, float pw, float ph) {
+    Canvas c(out, u);
+    c.rrect(px, py, pw, ph, 16 * u, kDim);  // the menu behind steps back
+    const float mw = std::round(pw * 0.56f), pad = 26 * u;
+    const std::vector<std::string> lines = c.wrap(modal_.body, 15, mw - 2 * pad);
+    const float mh = 10 * u + 26 * u + 28 * u + 12 * u + 22 * u * static_cast<float>(lines.size()) + 24 * u + 36 * u + 24 * u;
+    const float mx = px + (pw - mw) * 0.5f, my = py + (ph - mh) * 0.5f;
+    modal_.rx = out.x + static_cast<int>(mx), modal_.ry = out.y + static_cast<int>(my);
+    modal_.rw = static_cast<int>(mw), modal_.rh = static_cast<int>(mh);
+    c.shadow(mx, my, mw, mh, 12 * u, 12 * u);
+    c.rrect(mx, my, mw, mh, 12 * u, rgba(22, 28, 35, 252));
+    c.rrect_line(mx, my, mw, mh, 12 * u, std::max(1.0f, u), rgba(255, 190, 80, 120));
+    // the caution stripe across the top: amber and dark bars on the slant, clipped to the card's rounded top
+    c.clip(mx + 6 * u, my + 6 * u, mw - 12 * u, 10 * u);
+    for (float x = mx - 20 * u; x < mx + mw; x += 20 * u) {
+        const float pts[4][2] = {{x, my + 16 * u}, {x + 10 * u, my + 6 * u}, {x + 20 * u, my + 6 * u}, {x + 10 * u, my + 16 * u}};
+        c.poly(pts, 4, kAmber);
+    }
+    c.reset_clip();
+    float y = my + 16 * u + 30 * u;
+    const float tw = c.text_w(modal_.title, 21, 0.5f);
+    c.text(mx + (mw - tw) * 0.5f, y, modal_.title, 21, kTitle, 0.5f, true);
+    y += 30 * u;
+    for (const std::string &line : lines) {
+        c.text(mx + pad, y, line, 15, kHelpBody);
+        y += 22 * u;
+    }
+    y += 16 * u;
+    // two buttons, centred as a pair. A label that starts with "A " or "B " gets that button drawn instead of the letter.
+    const auto parts = [](const std::string &label, std::string &glyph, std::string &text) {
+        glyph.clear(), text = label;
+        if (label.size() > 2 && (label[0] == 'A' || label[0] == 'B') && label[1] == ' ') glyph = label.substr(0, 1), text = label.substr(2);
+    };
+    std::string g0, t0, g1, t1;
+    parts(modal_.confirm_label, g0, t0);
+    parts(modal_.cancel_label, g1, t1);
+    const float bh = 36 * u;
+    const auto bw = [&](const std::string &g, const std::string &t) { return c.text_w(t, 14.5f, 1.0f) + 32 * u + (g.empty() ? 0 : 30 * u); };
+    const float w0 = bw(g0, t0), w1 = bw(g1, t1), bgap = 14 * u;
+    float bx = mx + (mw - w0 - bgap - w1) * 0.5f;
+    const auto button = [&](float w, const std::string &g, const std::string &t, bool focused) {
+        c.rrect(bx, y, w, bh, bh * 0.5f, focused ? kOrange : kTabFace);
+        if (!focused) c.rrect_line(bx, y, w, bh, bh * 0.5f, std::max(1.0f, u), kEdge);
+        float x = bx + 16 * u;
+        if (!g.empty()) x += c.button(x, y + bh * 0.5f, g) + 8 * u;
+        c.text(x, y + bh * 0.5f, t, 14.5f, focused ? kInk : kText, 1.0f, true);
+        bx += w + bgap;
+    };
+    button(w0, g0, t0, modal_.focus == 0);
+    button(w1, g1, t1, modal_.focus == 1);
+}
+
+void Menu::draw_keys(int window_width, int window_height, const Values &values, Picture &out) {
+    hits_.clear();
+    key_rows_ = static_cast<int>(values.key_rows.size());
+    fit();
+    const int n = key_rows_, shown = std::min(n, kVisibleRows);
+    keys_shown_ = shown;
+    float open_fade = 1;
+    const Frame f = begin_panel(window_width, window_height, out, opened_at_, open_fade);
+    Canvas c(out, f.u);
+    c.fade = open_fade;
+    const float u = f.u, cx = f.px + f.pad, cw = f.pw - 2 * f.pad;
+    panel_body(c, f);
+    const std::string where = n > shown ? std::to_string(top_ + 1) + "-" + std::to_string(top_ + shown) + tr(" of ", " de ") + std::to_string(n) : "";
+    const float sb = header(c, f, upper(tr("Change keys", "Cambiar teclas")) + (where.empty() ? "" : "   " + where));
+    const float by = sb + 18 * u, rh = 32 * u;
+    const float fy = f.py + f.ph - 22 * u - 26 * u;
+    c.rrect(cx, by, cw, fy - 18 * u - by, 11 * u, kRowsFace);
+    float y = by + 10 * u;
+    const auto line = [&](int index, const std::string &left, const std::string &right, std::uint32_t col) {
+        const bool lit = index == selected_;
+        if (lit) {
+            c.rrect(cx + 10 * u, y, cw - 20 * u, rh, 8 * u, kSelBand);
+            c.wumpa(cx + 3 * u, y + rh * 0.5f, 28 * u);
+        }
+        c.text(cx + 30 * u, y + rh * 0.5f, left, 16, lit ? kTitle : col);
+        if (!right.empty()) c.text(cx + cw * 0.42f, y + rh * 0.5f, c.fit(right, 15, cw * 0.55f), 15, kAmber);
+        hits_.push_back(Hit{out.x + static_cast<int>(cx), out.y + static_cast<int>(y), static_cast<int>(cw), static_cast<int>(rh), index});
+        y += rh;
+    };
+    for (int r = 0; r < shown; ++r) {
+        const int index = top_ + r;
+        const Values::KeyRow &row = values.key_rows[index];
+        if (index == selected_ && capturing_) line(index, tr("Press a key or mouse button... (Esc: cancel)", "Pulsa una tecla o botón del ratón... (Esc: cancelar)"), "", kAmber);
+        else line(index, row.label, row.keys, kText);
+    }
+    y += 8 * u;
+    line(n, defaults_armed_ ? tr("Put back the default keys? Enter again", "¿Volver a las teclas de fábrica? Enter otra vez") : tr("Put back the default keys", "Volver a las teclas de fábrica"), "",
+         defaults_armed_ ? kAmber : kText);
+    line(n + 1, tr("Back", "Volver"), "", kText);
+    footer(c, f, {{"A", tr("Change", "Cambiar")}, {"B", tr("Back", "Volver")}}, values.key_note.empty() ? std::string(tr("Not usable: F1 F2 F5 F8 F9 F11", "No se pueden usar: F1 F2 F5 F8 F9 F11")) : values.key_note);
 }
 
 void Menu::draw_note(int window_width, int window_height, const std::string &text, Picture &out) {
-    const int pad = 5;
-    const int units_w = 2 * pad + width_of(text) * 6, units_h = 2 * pad + 8;
-    const int s = std::clamp(std::min(window_height / 240, window_width * 9 / 10 / units_w), 1, 6);
-    out.width = units_w * s;
-    out.height = units_h * s;
+    const float u = std::clamp(static_cast<float>(window_height) / 720.0f, 0.75f, 3.0f);
+    Picture probe;
+    probe.width = probe.height = 1;
+    probe.rgba.assign(1, 0);
+    Canvas measure(probe, u);
+    const float tw = measure.text_w(text, 16), m = 12 * u;
+    const float w = tw + 64 * u, h = 42 * u;
+    out.width = static_cast<int>(w + 2 * m), out.height = static_cast<int>(h + 2 * m);
     out.x = std::max(0, (window_width - out.width) / 2);
-    out.y = std::max(0, window_height / 20);
-    out.rgba.assign(static_cast<std::size_t>(out.width) * out.height, kPanel);
-    Canvas c{out};
-    c.frame_box(s);
-    c.text_shadow(pad * s, pad * s, s, text, kTitle);
+    out.y = std::max(0, static_cast<int>(window_height * 0.05f));
+    out.rgba.assign(static_cast<std::size_t>(out.width) * out.height, 0u);
+    Canvas c(out, u);
+    c.shadow(m, m, w, h, h * 0.5f, 8 * u);
+    c.rrect(m, m, w, h, h * 0.5f, kPanelBase);
+    c.rrect_line(m, m, w, h, h * 0.5f, std::max(1.0f, u), kBorderGlow);
+    c.wumpa(m + 24 * u, m + h * 0.5f, 24 * u);
+    c.text(m + 44 * u, m + h * 0.5f, text, 16, kTitle);
+}
+
+void Menu::draw_fps(int window_width, int window_height, double fps, Picture &out) {
+    const float u = std::clamp(static_cast<float>(window_height) / 720.0f, 0.75f, 3.0f);
+    (void)window_width;
+    // a fixed size, so the overlay's buffer is not made again every time the number changes
+    const float w = 92 * u, h = 34 * u, m = 4 * u;
+    out.width = static_cast<int>(w + 2 * m), out.height = static_cast<int>(h + 2 * m);
+    out.x = static_cast<int>(14 * u), out.y = static_cast<int>(14 * u);
+    out.rgba.assign(static_cast<std::size_t>(out.width) * out.height, 0u);
+    Canvas c(out, u);
+    c.rrect(m, m, w, h, 9 * u, rgba(10, 13, 17, 190));
+    const std::uint32_t dot = fps >= 29.0 ? kGreen : fps >= 24.0 ? kAmber : kRed;
+    c.circle(m + 13 * u, m + h * 0.5f, 4 * u, dot);
+    char num[16];
+    std::snprintf(num, sizeof num, "%.0f", fps < 0 ? 0.0 : fps > 999 ? 999.0 : fps);
+    const float nw = c.text(m + 24 * u, m + h * 0.5f, num, 19, kTitle, 0, true);
+    c.text(m + 24 * u + nw + 5 * u, m + h * 0.5f + 1 * u, "FPS", 10.5f, kMuted, 1.0f);
 }
 
 }  // namespace quickmenu
