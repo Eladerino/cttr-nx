@@ -227,7 +227,8 @@ void destroy_metal_view() {
 #ifdef __SWITCH__
 extern "C" void *nwindowGetDefault(void);  // libnx (NWindow *)
 extern "C" void switch_clocks_request(unsigned gpu_mhz);  // switch/switch_entry.cpp: hold this GPU clock now (0 = give it back to the system)
-extern "C" unsigned switch_clocks_gpu_now();  // switch/switch_entry.cpp: the GPU clock running now in MHz (0 = unknown) [READ-BACK, Step 4]
+extern "C" unsigned switch_clocks_gpu_now();
+extern "C" unsigned switch_face_buttons();  // switch/switch_entry.cpp: A B X Y straight from HID (bits 0-3)  // switch/switch_entry.cpp: the GPU clock running now in MHz (0 = unknown) [READ-BACK, Step 4]
 #endif
 bool g_deko_present = false;  // D4 native present: the game's pictures go out through deko3d's swapchain, the SDL window is gone
 
@@ -582,7 +583,11 @@ void load_keys() {
     if (have) keymap::parse(text, config, problems);
     for (const std::string &p : problems) std::fprintf(stderr, "[keys] %s, %s\n", g_keys_path.c_str(), p.c_str());
     g_keys = config;
-    // the button prompts follow the face-button layout (texswap.hpp): at the start this only picks the pictures the disc reads get
+    // the button prompts follow the face-button layout (texswap.hpp): at the start this only picks the pictures the disc reads get.
+    // Switch has one fixed layout (by position), whatever keys.ini says.
+#ifdef __SWITCH__
+    g_keys.button_layout = 1;
+#endif
     ps2::texswap::set_layout(g_keys.button_layout, ps2::g_ram, ps2::kRamSize);
     if (!g_look_forced && config.look >= 0) g_look = config.look;
     g_keys.look = g_look;
@@ -850,8 +855,25 @@ void poll_port(int port) {
             default: return mask;
             }
         };
+#ifdef __SWITCH__
+        // One fixed layout on Switch, where a PlayStation pad has its buttons: B (bottom) is Cross, A (right) Circle, Y (left)
+        // Square, X (top) Triangle. The face buttons come from HID by their real names; everything else from SDL as before.
+        (void)by_layout;
+        {
+            const unsigned face = switch_face_buttons();
+            if (face & 2u) pressed |= kCross;     // B
+            if (face & 1u) pressed |= kCircle;    // A
+            if (face & 8u) pressed |= kSquare;    // Y
+            if (face & 4u) pressed |= kTriangle;  // X
+        }
+        for (const PadBinding &b : kPadButtons)
+            if (b.button != SDL_CONTROLLER_BUTTON_BACK && b.mask != kCross && b.mask != kCircle && b.mask != kSquare && b.mask != kTriangle &&
+                SDL_GameControllerGetButton(pad, b.button))
+                pressed |= b.mask;
+#else
         for (const PadBinding &b : kPadButtons)
             if (b.button != SDL_CONTROLLER_BUTTON_BACK && SDL_GameControllerGetButton(pad, b.button)) pressed |= by_layout(b.mask);
+#endif
         // Select, then Start opens the quick menu, and the game must get neither. So the game gets this Select late: once it has been
         // held for 300 ms without Start, or as a short press when it is let go without Start. (Start first and then Select would
         // already have reached the game: the way is Select first.) A Select of the keyboard (Tab) is not held back.

@@ -878,7 +878,7 @@ constexpr Entry kControllerPage[] = {{Command::none, "STICKS", "STICKS", "", 0},
                                      {Command::deadzone, nullptr, nullptr, "", 0},
                                      {Command::invert, nullptr, nullptr, "", 0},
                                      {Command::none, "BUTTONS", "BOTONES", "", 0},
-                                     {Command::button_layout, nullptr, nullptr, "", 0},
+                                     {Command::button_layout, nullptr, nullptr, "", 1},
                                      {Command::prompts, nullptr, nullptr, "", 2},
                                      {Command::rumble, nullptr, nullptr, "", 0},
                                      {Command::change_keys, nullptr, nullptr, "", 1}};

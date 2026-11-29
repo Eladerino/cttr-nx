@@ -141,6 +141,21 @@ extern "C" unsigned switch_clocks_gpu_now() {
     if (!g_clkrst_ok) return 0;
     return g_clocks[1].last_hz / 1000000u;
 }
+// The four face buttons as the console itself names them, read straight from HID (window.cpp's pad read): bit 0 A,
+// 1 B, 2 X, 3 Y. SDL's controller mapping on Switch did not give the PlayStation layout under either setting, so the
+// face buttons skip it. Reading the shared HID state here is side by side with SDL's own reader and changes nothing for it.
+extern "C" unsigned switch_face_buttons() {
+    static PadState pad;
+    static bool ready = false;
+    if (!ready) {
+        padInitializeDefault(&pad);  // player 1 and handheld, as SDL's first controller
+        ready = true;
+    }
+    padUpdate(&pad);
+    const u64 held = padGetButtons(&pad);
+    return ((held & HidNpadButton_A) ? 1u : 0u) | ((held & HidNpadButton_B) ? 2u : 0u) | ((held & HidNpadButton_X) ? 4u : 0u) |
+           ((held & HidNpadButton_Y) ? 8u : 0u);
+}
 #endif
 
 int main(int, char **) {
