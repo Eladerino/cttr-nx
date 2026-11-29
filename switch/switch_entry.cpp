@@ -148,7 +148,7 @@ extern "C" unsigned switch_face_buttons() {
     static PadState pad;
     static bool ready = false;
     if (!ready) {
-        padInitializeDefault(&pad);  // player 1 and handheld, as SDL's first controller
+        padInitializeAny(&pad);  // every controller and handheld, so a second pad or a test pad drives it too
         ready = true;
     }
     padUpdate(&pad);
