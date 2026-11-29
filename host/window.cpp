@@ -1316,6 +1316,7 @@ bool capture_event(const SDL_Event &e) {
 }
 
 // what an entry does; step is -1 or 1 for left and right (Enter and a click go forward)
+void apply_frame_rate();  // below, with the menu's input
 void menu_command(quickmenu::Command c, int step) {
     using quickmenu::Command;
     switch (c) {
@@ -1400,6 +1401,7 @@ void menu_command(quickmenu::Command c, int step) {
         const std::string next = ps2::os::env("PS2_PACE") == "60" ? "30" : "60";
         menu_set_config("PS2_PACE", next);
         if (const int every = ps2::pace::parse(next)) ps2::kernel::pace_setup(every, ("quick menu: pace = " + next).c_str());
+        apply_frame_rate();
         break;
     }
     case Command::deinterlace:  // live
@@ -1584,6 +1586,17 @@ int menu_button(int b) {
     if (b == SDL_CONTROLLER_BUTTON_B) return SDL_CONTROLLER_BUTTON_A;
 #endif
     return b;
+}
+
+// The frame rate row. CTTR's 60 FPS patch (asasega's, in the install's patches_run.txt: the game's frame interval at
+// 0x7A9E5C forced from 2 to 1 every frame) is what makes the game run at 60; the engine's pace hold cannot undo it, since the
+// game then simply has work for every refresh. So Native 30 leaves that one patch out and puts the game's own 2 back, and
+// Double 60 lets it run again. PS2_PACE: "60" is Double 60; anything else, or nothing, is Native 30, as the menu shows.
+void apply_frame_rate() {
+    constexpr std::uint32_t kFrameInterval = 0x007A9E5Cu;
+    const bool sixty = ps2::os::env("PS2_PACE") == "60";
+    ps2::set_patch_skip(kFrameInterval, !sixty, 2u);
+    std::fprintf(stderr, "[menu] frame rate: %s\n", sixty ? "double 60 (the 60 FPS patch runs)" : "native 30 (the 60 FPS patch is left out)");
 }
 
 // Keys, buttons and the mouse for the menu. True when the event was the menu's (while it is open every key and button is).
@@ -2448,6 +2461,7 @@ bool open_window(bool fullscreen) {
     quickmenu::set_language(ps2::os::env("PS2_MENU_LANG"));
     g_fps_overlay = ps2::os::env("PS2_FPS_OVERLAY") == "1";
     g_rumble_on = ps2::os::env("PS2_RUMBLE") != "0";
+    apply_frame_rate();
     // vertical sync: PS2_PRESENT_MODE wins; else the 'vsync' line of keys.ini (on: the picture waits for the screen's refresh, fifo)
     if (ps2::os::env("PS2_PRESENT_MODE").empty() && g_keys.vsync == 1) ps2::os::set_env("PS2_PRESENT_MODE", "fifo");
     {

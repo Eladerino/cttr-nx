@@ -112,8 +112,8 @@ void switch_clocks_start() {
         if (const char *v = std::getenv(c.key)) c.want_hz.store(static_cast<u32>(std::strtoul(v, nullptr, 10)) * 1000000u);
         c.last_hz = clock_read(c.module);
     }
-    // the quick menu's GPU clock row writes only PS2_GPU_MHZ: 460 and up bring memory to 1600 MHz (Nintendo's own 460.8 MHz mode does)
-    if (g_clocks[1].want_hz.load() >= 460000000u && !g_clocks[2].want_hz.load()) g_clocks[2].want_hz.store(1600000000u);
+    // The quick menu's GPU clock row writes only PS2_GPU_MHZ and holds only the GPU: memory is held only when PS2_EMC_MHZ asks,
+    // so an overclock tool's memory rate stands (holding 1600 MHz here pulled a 2366 MHz overclock down every 20 ms).
     std::fprintf(stderr, "[clocks] start: cpu %u MHz, gpu %u MHz, emc %u MHz; asked cpu %u gpu %u emc %u (0 = leave)\n", g_clocks[0].last_hz / 1000000u,
                  g_clocks[1].last_hz / 1000000u, g_clocks[2].last_hz / 1000000u, g_clocks[0].want_hz.load() / 1000000u, g_clocks[1].want_hz.load() / 1000000u,
                  g_clocks[2].want_hz.load() / 1000000u);
@@ -133,11 +133,10 @@ void switch_clocks_start() {
     (void)watch;
 }
 // The quick menu's GPU clock row (host/window.cpp): hold this GPU rate from now on (0 = stop holding; the system's mode clock
-// comes back at its next reset). 460 and up also hold memory at 1600 MHz.
+// comes back at its next reset). Memory is left alone.
 extern "C" void switch_clocks_request(unsigned gpu_mhz) {
     if (!g_clkrst_ok) return;
     g_clocks[1].want_hz.store(gpu_mhz * 1000000u);
-    g_clocks[2].want_hz.store(gpu_mhz >= 460 ? 1600000000u : 0u);
     std::fprintf(stderr, "[clocks] menu: gpu %s\n", gpu_mhz ? std::to_string(gpu_mhz).c_str() : "stock");
 }
 // The menu's read-back (Step 4, not in vuprof-tree): the GPU clock running now in MHz (0 = unknown:
