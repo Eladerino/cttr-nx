@@ -22,6 +22,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <string>
+#include <cctype>
+#include <dirent.h>
 #include <sys/stat.h>
 #include <vector>
 
@@ -32,9 +34,35 @@
 namespace {
 
 const char *kGameDir = "sdmc:/switch/cttr-ps2/games/cttr_us";
-const std::vector<std::string> kScanRoots = {
-    "sdmc:/", "sdmc:/switch/", "sdmc:/cttr-iso/", "sdmc:/games/", "sdmc:/switch/cttr-ps2/",
+// The places a player drops the ISO, looked at one folder deep each (no recursive walk: an SD
+// card holds tens of thousands of files under atmosphere/, emuMMC/ and the like, and stat()ing
+// them all took minutes on hardware). The game folder comes first so an existing disc.iso is used
+// in place.
+const std::vector<std::string> kScanDirs = {
+    "sdmc:/switch/cttr-ps2/games/cttr_us/", "sdmc:/", "sdmc:/switch/cttr-ps2/", "sdmc:/switch/",
+    "sdmc:/cttr-iso/", "sdmc:/games/", "sdmc:/isos/", "sdmc:/ISOs/",
 };
+
+bool iso_name(const std::string &n) {
+    if (n.size() < 4 || n[0] == '.') return false;
+    std::string ext = n.substr(n.size() - 4);
+    for (char &c : ext) c = char(std::tolower((unsigned char)c));
+    return ext == ".iso";
+}
+
+// *.iso directly inside dir. Uses readdir's d_type, so no stat() per entry.
+void list_isos(const std::string &dir, std::vector<std::string> &out) {
+    DIR *d = opendir(dir.c_str());
+    if (!d) return;
+    while (const dirent *e = readdir(d)) {
+        if (e->d_type == DT_DIR) continue;
+        const std::string name = e->d_name;
+        if (!iso_name(name)) continue;
+        const std::string path = dir + name;
+        if (std::find(out.begin(), out.end(), path) == out.end()) out.push_back(path);
+    }
+    closedir(d);
+}
 
 bool exists(const std::string &p) {
     struct stat st;
@@ -118,10 +146,9 @@ bool wait_retry(PadState &pad) {
 bool attempt() {
     say("Step 1 of 3: looking for your Crash Tag Team Racing ISO on the SD card...");
     std::vector<std::string> isos;
-    for (std::size_t i = 0; i < kScanRoots.size(); ++i) {
-        bar("searching " + kScanRoots[i], i, kScanRoots.size());
-        for (const std::string &p : find_isos({kScanRoots[i]}, 3))
-            if (std::find(isos.begin(), isos.end(), p) == isos.end()) isos.push_back(p);
+    for (std::size_t i = 0; i < kScanDirs.size(); ++i) {
+        bar("searching " + kScanDirs[i].substr(5), i, kScanDirs.size());
+        list_isos(kScanDirs[i], isos);
     }
     bar("search done", 1, 1);
     std::printf("\n");
