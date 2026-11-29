@@ -1071,6 +1071,7 @@ void menu_paint(bool show_again = true) {
         v.version = cttr_update_version();
         v.update_label = cttr_update_label();
         v.update_text = cttr_update_state_text();
+        if (const char *help = cttr_update_help()) v.update_help = help;
         v.update_later_on = cttr_update_later_visible();
 #endif
 #if defined(PS2_CONFIG_FILE)
@@ -1688,7 +1689,10 @@ bool menu_event(const SDL_Event &e) {
         case SDL_CONTROLLER_BUTTON_RIGHTSHOULDER: g_menu.page_step(1); maybe_cheat_gate(); menu_paint(); break;   // R1: the page after
         case SDL_CONTROLLER_BUTTON_B: back("Circle"); break;              // Circle (the right one)
         case SDL_CONTROLLER_BUTTON_GUIDE: close_menu("the Guide button"); break;
-        case SDL_CONTROLLER_BUTTON_START: close_menu("Start"); break;
+        case SDL_CONTROLLER_BUTTON_START:
+            // Minus + Plus opens the menu; the Plus of that same press (or its bounce) must not close it during the fade-in
+            if (SDL_GetTicks() - g_menu_opened_ticks >= 400) close_menu("Start");
+            break;
         default: break;
         }
         return true;

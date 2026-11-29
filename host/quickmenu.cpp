@@ -199,18 +199,16 @@ constexpr std::uint32_t rgba(int r, int g, int b, int a) {
 // pixel indices, row-major), palette 1024 B, RGBA order, alpha 7-bit 0..128 (128 = opaque).
 // Cement: header @0x20 version 0x1000102, @0x38 entry count N, @0x3c entries of 12 B
 // (u32 hash, u32 offset, u32 size), offsets relative to the RCF start.
-// The 32x32 carries a stipple overlay, so the icon is de-stippled the same way the desk
-// reconstruction was: colour from the fully-opaque (a=128) pixels only, output alpha =
-// opaque coverage box-averaged 32x32 -> 21x21, thresholded (0 below 0.15 coverage, 255
-// above 0.60, linear ramp between), then a core+dilation cleanup (solid core flood-filled
-// from the disc centre, keep = core + 1-px ring, isolated speckles outside zeroed).
+// The pixel indices are stored in the GS's PSMT8 swizzled order and the palette in its CSM1 order (entries 8-15 and
+// 16-23 of every 32 swapped), as the game uploads them; both are undone here. (An earlier reading took the swizzle
+// for a stipple overlay and tried to filter it out, which left a noisy orange block.) Alpha is 7-bit, 128 = opaque.
 // Any failure (no disc, ISO walk fails, entry/texture not found, decode fails) falls back
 // to the drawn marker in Canvas::wumpa(). The load is attempted once and cached (success
 // or failure) — the disc is never re-read every frame. Only standard headers; the ISO walk
 // is minimal and inline here (the extractor's iso9660 reader is not among the NRO's host
 // sources, so reusing it would need a build-list change).
-constexpr int kWumpaIconW = 21;
-constexpr int kWumpaIconH = 21;
+constexpr int kWumpaIconW = 32;
+constexpr int kWumpaIconH = 32;
 constexpr std::uint32_t kWumpaCementHash = 0x0e015d29u;
 
 std::uint32_t rd32le(const unsigned char *p) {
@@ -281,94 +279,12 @@ bool iso_find(std::FILE *f, const char *const *segs, int nseg, long &out_off, lo
     out_size = dir_size;
     return true;
 }
-// De-stipple the decoded 32x32 RGBA (alpha 7-bit, 0..128) down to the 21x21 marker slot.
-void wumpa_destipple(const unsigned char *px32, std::uint32_t *out21) {
-    struct Pix { double r, g, b, a; };
-    Pix out[kWumpaIconW * kWumpaIconH];
-    for (int oy = 0; oy < kWumpaIconH; ++oy) {
-        const double y0 = oy * 32.0 / kWumpaIconH, y1 = (oy + 1) * 32.0 / kWumpaIconH;
-        for (int ox = 0; ox < kWumpaIconW; ++ox) {
-            const double x0 = ox * 32.0 / kWumpaIconW, x1 = (ox + 1) * 32.0 / kWumpaIconW;
-            double sr = 0, sg = 0, sb = 0, cov = 0, area = 0;
-            for (int iy = static_cast<int>(y0); iy < 32 && iy <= static_cast<int>(y1); ++iy) {
-                const double wy = std::min(y1, iy + 1.0) - std::max(y0, static_cast<double>(iy));
-                if (wy <= 0) continue;
-                for (int ix = static_cast<int>(x0); ix < 32 && ix <= static_cast<int>(x1); ++ix) {
-                    const double wx = std::min(x1, ix + 1.0) - std::max(x0, static_cast<double>(ix));
-                    if (wx <= 0) continue;
-                    const double wgt = wx * wy;
-                    area += wgt;
-                    const unsigned char *p = px32 + (static_cast<std::size_t>(iy) * 32 + static_cast<std::size_t>(ix)) * 4;
-                    if (p[3] == 128) {
-                        sr += p[0] * wgt;
-                        sg += p[1] * wgt;
-                        sb += p[2] * wgt;
-                        cov += wgt;
-                    }
-                }
-            }
-            const double c = area > 0 ? cov / area : 0;
-            double a8;
-            if (c < 0.15) a8 = 0;
-            else if (c > 0.60) a8 = 255;
-            else a8 = std::floor(255.0 * (c - 0.15) / 0.45 + 0.5);
-            Pix &o = out[static_cast<std::size_t>(oy) * kWumpaIconW + static_cast<std::size_t>(ox)];
-            o.r = cov > 0 ? sr / cov : 0;
-            o.g = cov > 0 ? sg / cov : 0;
-            o.b = cov > 0 ? sb / cov : 0;
-            o.a = a8;
-        }
-    }
-    // Core = flood-fill over alpha >= 128 from the disc centre (8-neighbour); the seed
-    // stays queued even when the centre pixel itself is below 128, so the core is the
-    // solid region reachable from the centre. Keep = core + 1-px ring (alpha > 10);
-    // anything else with alpha > 10 is an isolated speckle and is zeroed.
-    bool core[kWumpaIconW * kWumpaIconH] = {};
-    bool keep[kWumpaIconW * kWumpaIconH] = {};
-    int stack[kWumpaIconW * kWumpaIconH];
-    int top = 0;
-    stack[top++] = 10 * kWumpaIconW + 10;
-    if (out[10 * kWumpaIconW + 10].a >= 128) core[10 * kWumpaIconW + 10] = true;
-    while (top > 0) {
-        const int cur = stack[--top];
-        const int cx = cur % kWumpaIconW, cy = cur / kWumpaIconW;
-        for (int dy = -1; dy <= 1; ++dy)
-            for (int dx = -1; dx <= 1; ++dx) {
-                if (dx == 0 && dy == 0) continue;
-                const int nx = cx + dx, ny = cy + dy;
-                if (nx < 0 || nx >= kWumpaIconW || ny < 0 || ny >= kWumpaIconH) continue;
-                const int ni = ny * kWumpaIconW + nx;
-                if (!core[ni] && out[static_cast<std::size_t>(ni)].a >= 128) {
-                    core[ni] = true;
-                    stack[top++] = ni;
-                }
-            }
-    }
-    for (int i = 0; i < kWumpaIconW * kWumpaIconH; ++i) {
-        if (!core[i]) continue;
-        keep[i] = true;
-        const int cx = i % kWumpaIconW, cy = i / kWumpaIconW;
-        for (int dy = -1; dy <= 1; ++dy)
-            for (int dx = -1; dx <= 1; ++dx) {
-                const int nx = cx + dx, ny = cy + dy;
-                if (nx < 0 || nx >= kWumpaIconW || ny < 0 || ny >= kWumpaIconH) continue;
-                const int ni = ny * kWumpaIconW + nx;
-                if (out[static_cast<std::size_t>(ni)].a > 10) keep[ni] = true;
-            }
-    }
-    for (int i = 0; i < kWumpaIconW * kWumpaIconH; ++i) {
-        Pix &o = out[static_cast<std::size_t>(i)];
-        if (o.a > 10 && !keep[i]) o = Pix{0, 0, 0, 0};
-        out21[i] = rgba(static_cast<int>(std::floor(o.r + 0.5)), static_cast<int>(std::floor(o.g + 0.5)),
-                        static_cast<int>(std::floor(o.b + 0.5)), static_cast<int>(o.a));
-    }
-}
 // Decode hud_wpn_icon_wumpa.png out of the driving-HUD .p3d held in one Cement entry.
 // Chunk walk: top-level (u32 id, u32 size incl. header) pairs; a 0x19001 Image descriptor
 // immediately followed by a 0x19002 Image Data chunk is a texture, and the descriptor
 // carries the name (length byte at +12, name at +13, then 7 u32s: f1, w, h, bpp, a, b, c).
 // Image Data: "P3DI" at +16, palette at +44 (1024 B for 8-bit), pixel indices after it.
-bool wumpa_decode_p3d(const std::vector<unsigned char> &p3d, std::uint32_t *out21) {
+bool wumpa_decode_p3d(const std::vector<unsigned char> &p3d, std::uint32_t *icon_out) {
     struct Chunk { std::size_t off; std::uint32_t id; };
     std::vector<Chunk> cl;
     std::size_t j = 0;
@@ -396,23 +312,27 @@ bool wumpa_decode_p3d(const std::vector<unsigned char> &p3d, std::uint32_t *out2
         if (w != 32 || h != 32 || bpp != 8) return false;
         if (cpos + 44 + 1024 + 1024 > p3d.size()) return false;
         if (std::memcmp(p3d.data() + cpos + 16, "P3DI", 4) != 0) return false;
-        unsigned char px32[32 * 32 * 4];
         const unsigned char *pal = p3d.data() + cpos + 44;
         const unsigned char *pix = pal + 1024;
-        for (int i = 0; i < 32 * 32; ++i) {
-            const unsigned char *e = pal + static_cast<std::size_t>(pix[i]) * 4;
-            px32[static_cast<std::size_t>(i) * 4 + 0] = e[0];
-            px32[static_cast<std::size_t>(i) * 4 + 1] = e[1];
-            px32[static_cast<std::size_t>(i) * 4 + 2] = e[2];
-            px32[static_cast<std::size_t>(i) * 4 + 3] = e[3];
-        }
-        wumpa_destipple(px32, out21);
+        for (int y = 0; y < 32; ++y)
+            for (int x = 0; x < 32; ++x) {
+                // PSMT8 swizzle (a 32-wide buffer): where pixel (x, y) sits in the stored bytes
+                const int block = (y & ~0xF) * 32 + (x & ~0xF) * 2;
+                const int swap = (((y + 2) >> 2) & 1) * 4;
+                const int row = (((y & ~3) >> 1) + (y & 1)) & 7;
+                const int at = block + row * 32 * 2 + ((x + swap) & 7) * 4 + ((y >> 1) & 1) + ((x >> 2) & 2);
+                const unsigned k = pix[at];
+                const unsigned c = (k & 0xE7u) | ((k & 0x08u) << 1) | ((k & 0x10u) >> 1);  // CSM1 palette order
+                const unsigned char *e = pal + static_cast<std::size_t>(c) * 4;
+                const int a = std::min(255, e[3] * 255 / 128);
+                icon_out[y * 32 + x] = rgba(e[0], e[1], e[2], a);
+            }
         return true;
     }
     return false;
 }
 // Find the Cement entry by hash, read the .p3d, decode the texture. False on any failure.
-bool wumpa_load_from_disc(std::FILE *f, std::uint32_t *out21) {
+bool wumpa_load_from_disc(std::FILE *f, std::uint32_t *icon_out) {
     static const char *const segs[] = {"ADVENT", "ADVENT1.RCF"};
     long rcf_off = 0, rcf_size = 0;
     if (!iso_find(f, segs, 2, rcf_off, rcf_size)) return false;
@@ -437,9 +357,9 @@ bool wumpa_load_from_disc(std::FILE *f, std::uint32_t *out21) {
     if (ent_off + ent_size > rcf_size) return false;
     std::vector<unsigned char> p3d(static_cast<std::size_t>(ent_size));
     if (!read_at(f, rcf_off + ent_off, p3d.data(), p3d.size())) return false;
-    return wumpa_decode_p3d(p3d, out21);
+    return wumpa_decode_p3d(p3d, icon_out);
 }
-bool wumpa_try_load(std::uint32_t *out21) {
+bool wumpa_try_load(std::uint32_t *icon_out) {
     const char *paths[3];
     int npaths = 0;
     if (const char *env = std::getenv("PS2_DISC")) paths[npaths++] = env;
@@ -448,7 +368,7 @@ bool wumpa_try_load(std::uint32_t *out21) {
     for (int i = 0; i < npaths; ++i) {
         std::FILE *f = std::fopen(paths[i], "rb");
         if (!f) continue;
-        const bool ok = wumpa_load_from_disc(f, out21);
+        const bool ok = wumpa_load_from_disc(f, icon_out);
         std::fclose(f);
         if (ok) return true;
     }
@@ -1768,7 +1688,8 @@ void Menu::draw(int window_width, int window_height, const Values &values, Pictu
                 hy += 27 * u;
             }
             hy += 4 * u;
-            for (const std::string &line : c.wrap(help_text(cmd), 15, hw)) {
+            const std::string help = cmd == Command::update_check && !values.update_help.empty() ? values.update_help : help_text(cmd);
+            for (const std::string &line : c.wrap(help, 15, hw)) {
                 c.text(hx, hy, line, 15, kHelpBody);
                 hy += 22 * u;
             }

@@ -88,6 +88,7 @@ struct Values {
     bool audio_stretch_on = true; // PS2_AUDIO_STRETCH (anything but "0")
     std::string status;           // a short answer to the last change ("Coins set to 9,999,999"), shown in the footer; "" none
     std::string update_label;     // the updater's row label ("Check for updates", "Download 0.2.0"); "" hides the row (no updater built in)
+    std::string update_help;      // the updater's own help for its row, by state (empty: the menu's generic text)
     std::string update_text;      // its state ("Checking...", "Up to date", "Downloading 42%"), shown in the row's chip
     std::string version;          // this build's version, for the info page
     bool update_later_on = false; // an update is ready to apply: the Later row is shown
