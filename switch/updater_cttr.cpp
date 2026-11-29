@@ -130,6 +130,12 @@ const char *cttr_update_label() {
         return tr("Installing...", "Instalando...");
     case selfupd::State::Failed:
         return tr("Try again", "Reintentar");
+    case selfupd::State::Checking:
+        return tr("Checking for updates", "Buscando actualizaciones");
+    case selfupd::State::Downloading:
+    case selfupd::State::Verifying:
+        std::snprintf(g_text, sizeof g_text, tr("Downloading %s", "Descargando %s"), st.latest);
+        return g_text;
     default:
         return tr("Check for updates", "Buscar actualizaciones");
     }
