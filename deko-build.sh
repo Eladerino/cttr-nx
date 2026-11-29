@@ -54,11 +54,11 @@ for src in runtime/src/gs/gs.cpp runtime/src/gs/gpu/gpu.cpp runtime/src/gs/gpu/t
 done
 echo '=== runtime: VU thread, VIF, queue, disc, memory card ==='
 for src in runtime/src/system.cpp runtime/src/gs/queue.cpp runtime/src/gs/gif.cpp runtime/src/vu_micro.cpp runtime/src/vif.cpp \
-           runtime/src/disc.cpp runtime/src/os.cpp runtime/src/iop/sio2.cpp; do
+           runtime/src/disc.cpp runtime/src/os.cpp runtime/src/iop/sio2.cpp runtime/src/gs/raster.cpp runtime/src/iop/spu2.cpp; do
     cc $src $OUT/obj/$(basename $src).obj $RTFLAGS -I$PWD/runtime/src
 done
-echo '=== host: menu, window, keys, cheats; entry and crash report ==='
-for t in window quickmenu keymap cheats; do cc host/$t.cpp $OUT/hostobj/host_$t.o $HOSTTU; done
+echo '=== host: menu, window, keys, cheats, sound pipe; entry and crash report ==='
+for t in window quickmenu keymap cheats stretch; do cc host/$t.cpp $OUT/hostobj/host_$t.o $HOSTTU; done
 cc switch/switch_entry.cpp $OUT/obj/switch_entry.o $HOSTBASE
 cc host/switch_crash.cpp $OUT/obj/switch_crash.o $HOSTBASE
 if [ $fail -ne 0 ]; then echo 'DEKO_BUILD_FAILED_AT_COMPILE'; exit 1; fi
