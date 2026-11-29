@@ -1423,7 +1423,7 @@ void menu_command(quickmenu::Command c, int step) {
             if (now == kRates[i]) at = i;
         const std::string next = kRates[(at + (step < 0 ? -1 : 1) + kCount) % kCount];
         menu_set_config("PS2_GPU_MHZ", next);
-        set_notice(next == "0" ? std::string(quickmenu::tr("GPU clock: stock", "Reloj de GPU: de serie")) : std::string(quickmenu::tr("GPU clock: ", "Reloj de GPU: ")) + next + " MHz");
+        set_notice(next == "0" ? std::string(quickmenu::tr("GPU clock: system", "Reloj de GPU: sistema")) : std::string(quickmenu::tr("GPU clock: ", "Reloj de GPU: ")) + next + " MHz");
 #ifdef __SWITCH__
         switch_clocks_request(static_cast<unsigned>(std::atoi(next.c_str())));
 #endif

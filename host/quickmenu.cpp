@@ -1068,7 +1068,7 @@ std::string entry_value(Command c, const Values &v) {
     case Command::button_layout: return v.button_layout == 1 ? tr("PlayStation positions", "Posiciones PlayStation") : tr("Switch labels", "Letras de Switch");
     case Command::pace: return v.pace == "60" ? tr("Double 60", "Dobles 60") : tr("Native 30", "Nativos 30");
     case Command::renderer: return v.renderer_gpu ? "GPU" : tr("CPU software", "CPU por programa");
-    case Command::gpu_clock: return v.gpu_mhz.empty() ? std::string(tr("Stock", "De serie")) : v.gpu_mhz + " MHz";
+    case Command::gpu_clock: return v.gpu_mhz.empty() ? std::string(tr("System", "Sistema")) : v.gpu_mhz + " MHz";
     case Command::menu_language: return spanish() ? "Español" : "English";
     case Command::update_check: return v.update_text;
     case Command::session: return v.session + (v.version.empty() ? "" : std::string(tr(". Version ", ". Versión ")) + v.version);
@@ -1111,7 +1111,7 @@ std::string help_text(Command c) {
     case Command::mipmaps: return tr("Smaller copies of textures for things far away, which keeps distant ground from shimmering.", "Copias pequeñas de las texturas para lo lejano, para que el suelo a lo lejos no parpadee.");
     case Command::sharp_2d: return tr("How sharp text and menus look when the picture is enlarged.", "Cómo de nítidos se ven los textos y menús al ampliar la imagen.");
     case Command::decode: return tr("Decodes textures ahead of time on the GPU. Off is for testing.", "Decodifica las texturas por adelantado en la GPU. Apagado es para pruebas.");
-    case Command::gpu_clock: return tr("The GPU clock, applied at once and kept for the next start. Stock leaves it to the console. 460 and 768 also raise memory to 1600 MHz.", "El reloj de la GPU, se aplica al momento y se guarda para el próximo inicio. De serie lo deja a la consola. 460 y 768 también suben la memoria a 1600 MHz.");
+    case Command::gpu_clock: return tr("The GPU clock, applied at once and kept for the next start. System leaves it alone, so the console or an overclock tool decides. A number holds that clock while the game runs, over any overclock tool. 460 and 768 also raise memory to 1600 MHz.", "El reloj de la GPU, se aplica al momento y se guarda para el próximo inicio. Sistema no lo toca, así decide la consola o una herramienta de overclock. Un número mantiene ese reloj mientras el juego corre, por encima de cualquier herramienta de overclock. 460 y 768 también suben la memoria a 1600 MHz.");
     case Command::invert: return tr("Turns the right stick round, left-right, up-down or both.", "Invierte el stick derecho: horizontal, vertical o ambos.");
     case Command::button_layout: return tr("PlayStation positions: B is Cross, A Circle, Y Square, X Triangle, where a PlayStation pad has them. Switch labels: A is Cross. The game's button prompts follow at once.", "Posiciones PlayStation: B es Cruz, A Círculo, Y Cuadrado, X Triángulo, como en un mando de PlayStation. Letras de Switch: A es Cruz. Los iconos de botones del juego cambian al momento.");
     case Command::prompts: return tr("Shows Switch buttons in the game's own menus. Off brings back the PlayStation ones.", "Muestra botones de Switch en los menús del juego. Sin esto vuelven los de PlayStation.");
