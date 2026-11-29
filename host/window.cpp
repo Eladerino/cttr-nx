@@ -1576,6 +1576,16 @@ void maybe_cheat_gate() {
                       "A I UNDERSTAND", "B GO BACK");
 }
 
+// The menu's confirm and back buttons by their Switch names: SDL on Switch reports the face buttons by position (its A is
+// the bottom button, labelled B), so A (confirm) and B (back) are swapped back here. Elsewhere SDL's A and B stay as they are.
+int menu_button(int b) {
+#ifdef __SWITCH__
+    if (b == SDL_CONTROLLER_BUTTON_A) return SDL_CONTROLLER_BUTTON_B;
+    if (b == SDL_CONTROLLER_BUTTON_B) return SDL_CONTROLLER_BUTTON_A;
+#endif
+    return b;
+}
+
 // Keys, buttons and the mouse for the menu. True when the event was the menu's (while it is open every key and button is).
 bool menu_event(const SDL_Event &e) {
     using quickmenu::Command;
@@ -1643,7 +1653,7 @@ bool menu_event(const SDL_Event &e) {
             return true;
         case SDL_KEYUP: return true;
         case SDL_CONTROLLERBUTTONDOWN:
-            switch (e.cbutton.button) {
+            switch (menu_button(e.cbutton.button)) {
             case SDL_CONTROLLER_BUTTON_DPAD_LEFT: g_menu.modal_move(-1); menu_paint(); break;
             case SDL_CONTROLLER_BUTTON_DPAD_RIGHT: g_menu.modal_move(1); menu_paint(); break;
             case SDL_CONTROLLER_BUTTON_A: gate_choose(); break;
@@ -1701,7 +1711,7 @@ bool menu_event(const SDL_Event &e) {
     }
     case SDL_KEYUP: return true;
     case SDL_CONTROLLERBUTTONDOWN:
-        switch (e.cbutton.button) {
+        switch (menu_button(e.cbutton.button)) {
         case SDL_CONTROLLER_BUTTON_DPAD_UP: move(-1); break;
         case SDL_CONTROLLER_BUTTON_DPAD_DOWN: move(1); break;
         case SDL_CONTROLLER_BUTTON_DPAD_LEFT: side(-1); break;
