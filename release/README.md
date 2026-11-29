@@ -14,25 +14,25 @@ Current state, stated plainly: the game boots and plays on real hardware, throug
 
 - A modded Switch with Atmosphere and a way to launch homebrew as a full application (a title takeover or a forwarder). Applet mode does not have enough memory.
 - Your own copy of Crash Tag Team Racing for PS2, **US version (SLUS-21191)**. Only the US version is wired up in this build.
-- The PC port installed on a computer first (see Credits): cttr-nx uses the game files the PC port's installer creates from your disc. Nothing of the game is included in this download, and there is nowhere to download it from. If you do not have the disc, this port cannot help you, by design.
+- A disc image (`.iso`) you made from that disc. Nothing of the game is included in this download, and there is nowhere to download it from. If you do not have the disc, this port cannot help you, by design.
 
 ## Install
 
-1. Install the PC port on your computer and import your ISO, so you have its `engine/games/cttr_us/` folder.
-2. On your SD card, create `switch/cttr-ps2/` and copy `cttr-nx.nro`, `config.txt`, `prompts.bin` and the shader files from this release into it.
-3. Copy these files from the PC install's `engine/games/cttr_us/` into `switch/cttr-ps2/games/cttr_us/`, keeping the folder layout:
-   - `disc.iso` (the image of your own disc)
-   - `patched/SLUS_211.91`
-   - `patches.txt` and `patches_run.txt`
-   - `region.json`
-   - `keys.ini`
-   - `entries.txt` (it can be empty)
-   - `memcard.ps2` (your memory card file; your saves live in this file)
-4. Launch `cttr-nx` as a full application. The run's log is written to `switch/cttr-ps2/stderr.log` if you need it for a bug report.
+1. Unzip the release zip and copy its `switch` folder to the root of your SD card, merging it with the `switch` folder already there. You end up with `switch/cttr-ps2/` holding `cttr-nx.nro`, `config.txt`, `prompts.bin`, `cacert.pem`, the `shaders` folder and a `licenses` folder.
+2. Copy your `.iso` to the root of the SD card.
+3. Launch `cttr-nx` as a full application. The first time, it shows a setup screen: it finds your ISO, checks that it is the US disc this build was made from, moves it into `switch/cttr-ps2/games/cttr_us/disc.iso` and writes the few small files the game needs next to it. That takes a minute or so, then the game starts. Later launches skip straight to the game.
+
+If setup says the ISO cannot be used, it tells you why (wrong region, a different game, a bad dump) and nothing is changed. Already have a `games/cttr_us/` folder from the PC port? Copy it into `switch/cttr-ps2/games/` and setup is skipped. If you bring a `memcard.ps2` from the PC port, your saves come with it; otherwise the game makes a new one.
+
+The run's log is written to `switch/cttr-ps2/stderr.log` if you need it for a bug report.
 
 ## Updating
 
-Replace `cttr-nx.nro` with the new one, and copy over any shader files the release notes name. That is the whole update unless a release's notes say other files changed, in which case the notes name them. Copy over the existing folder, merging; never delete and replace it. Your saves are in `games/cttr_us/memcard.ps2`; an update never touches that folder, and you should never need to replace it.
+From the game: open the quick menu (Minus + Plus), go to INFO and pick Check for updates. If a newer version is out, the row offers to download it; once it is downloaded, Restart to update writes your memory card, installs the new version and starts it again. Later keeps the download and asks again next time you start the game. The Switch needs an internet connection for this, and nothing is checked unless you press the row.
+
+The updater only replaces the port's own files. It never touches `games/` (your disc image, memory card and keys) and keeps your `config.txt`, so your settings stay as they were.
+
+By hand: download the new zip and copy its `switch` folder onto the SD card again, merging and overwriting. Skip `config.txt` if you want to keep your settings. Never delete the `cttr-ps2` folder first, since your game files and saves live in it.
 
 ## Settings
 

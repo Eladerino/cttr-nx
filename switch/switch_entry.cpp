@@ -31,6 +31,12 @@
 #endif
 
 int ps2_host_main(int argc, char **argv);
+#ifdef CTTR_FIRST_RUN
+#include "first_run.hpp"  // first start: builds games/cttr_us/ from the player's own ISO on the SD card
+#endif
+#ifdef CTTR_UPDATER
+#include "updater_cttr.hpp"  // in-app updater: menu-triggered only; init just stores its config
+#endif
 #ifdef __SWITCH__
 void switch_crash_report();  // host/switch_crash.cpp: prints the [crash] startup line
 
@@ -171,9 +177,19 @@ int main(int, char **) {
     // pipe() is stubbed on Switch (see switch/shims.cpp), so send the streams
     // to files directly and the run's log still lands on disk.
     std::freopen("sdmc:/switch/cttr-ps2/stderr.log", "w", stderr);
+#ifdef CTTR_FIRST_RUN
+    // Before anything opens the screen, and before stdout goes to its log file (the setup screen
+    // is the libnx text console, which draws whatever is printed to stdout): when the game folder
+    // is not set up, show the setup screen, set it up from the player's ISO, then carry on.
+    std::setvbuf(stderr, nullptr, _IONBF, 0);
+    if (!cttr_first_run_setup()) return 0;
+#endif
     std::freopen("sdmc:/switch/cttr-ps2/stdout.log", "w", stdout);
     std::setvbuf(stderr, nullptr, _IONBF, 0);
     std::setvbuf(stdout, nullptr, _IOLBF, 0);
+#ifdef CTTR_UPDATER
+    cttr_update_init();  // no network: resumes an update downloaded on an earlier run, if any
+#endif
 #ifdef __SWITCH__
     switch_crash_report();  // M3 passenger (ps22switch crash tooling): proves the fault handler is linked in
 #endif
