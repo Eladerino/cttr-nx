@@ -17,7 +17,10 @@
 
 #include <switch.h>
 
+#include <algorithm>
+#include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <string>
 #include <sys/stat.h>
 #include <vector>
@@ -48,8 +51,39 @@ bool installed() {
 
 void say(const std::string &line) {
     std::printf("%s\n", line.c_str());
+    std::fflush(stdout);
     std::fprintf(stderr, "[setup] %s\n", line.c_str());
     consoleUpdate(nullptr);
+}
+
+// One line redrawn in place: a bar and a label, for the long steps.
+void bar(const std::string &label, std::uint64_t done, std::uint64_t total) {
+    const int width = 30;
+    const int fill = total ? int(done * width / total) : 0;
+    std::string b(std::size_t(fill), '#');
+    b.resize(std::size_t(width), '-');
+    const int pct = total ? int(done * 100 / total) : 0;
+    std::printf("\r  [%s] %3d%%  %s   ", b.c_str(), pct, label.c_str());
+    std::fflush(stdout);
+    consoleUpdate(nullptr);
+}
+
+// install_tree's step lines: its copy progress ("  disc.iso: X MB / Y MB") becomes the bar,
+// everything else is printed as a line.
+void install_progress(const std::string &l) {
+    static bool on_bar = false;
+    const std::string key = "  disc.iso: ";
+    if (l.compare(0, key.size(), key) == 0 && l.find(" / ") != std::string::npos) {
+        const std::string rest = l.substr(key.size());
+        const std::uint64_t done = std::strtoull(rest.c_str(), nullptr, 10);
+        const std::uint64_t total = std::strtoull(rest.substr(rest.find(" / ") + 3).c_str(), nullptr, 10);
+        bar("copying the disc", done, total);
+        on_bar = true;
+        std::fprintf(stderr, "[setup] %s\n", l.c_str());
+        return;
+    }
+    if (on_bar) { std::printf("\n"); on_bar = false; }
+    say("  " + l);
 }
 
 const char *why(VerifyOutcome o) {
@@ -82,8 +116,15 @@ bool wait_retry(PadState &pad) {
 
 // One pass: find, verify, move, install. Returns true when the folder is set up.
 bool attempt() {
-    say("Looking for your Crash Tag Team Racing ISO on the SD card...");
-    const std::vector<std::string> isos = find_isos(kScanRoots, 3);
+    say("Step 1 of 3: looking for your Crash Tag Team Racing ISO on the SD card...");
+    std::vector<std::string> isos;
+    for (std::size_t i = 0; i < kScanRoots.size(); ++i) {
+        bar("searching " + kScanRoots[i], i, kScanRoots.size());
+        for (const std::string &p : find_isos({kScanRoots[i]}, 3))
+            if (std::find(isos.begin(), isos.end(), p) == isos.end()) isos.push_back(p);
+    }
+    bar("search done", 1, 1);
+    std::printf("\n");
     if (isos.empty()) {
         say("");
         say("No ISO found. Copy your own Crash Tag Team Racing (PS2, US,");
@@ -93,7 +134,9 @@ bool attempt() {
     }
     VerifiedIso verified;
     std::string chosen;
+    say("Step 2 of 3: checking the disc (this reads the game program and applies the fixes)...");
     for (const std::string &path : isos) {
+        say("  checking " + path + " ...");
         VerifyFacts facts;
         VerifiedIso candidate;
         const VerifyOutcome o = verify_iso(path, candidate, facts);
@@ -137,8 +180,8 @@ bool attempt() {
         return false;
     }
     std::string error;
-    say("Setting up the game files...");
-    if (!install_tree(iso, chosen, game_dir, verified, InstallOptions{}, [](const std::string &l) { say("  " + l); }, error)) {
+    say("Step 3 of 3: writing the game files...");
+    if (!install_tree(iso, chosen, game_dir, verified, InstallOptions{}, install_progress, error)) {
         say("Setup failed: " + error);
         say("Nothing half-written was left behind; fix the problem and look again.");
         return false;

@@ -162,14 +162,16 @@ int main(int, char **) {
     // pipe() is stubbed on Switch (see switch/shims.cpp), so send the streams
     // to files directly and the run's log still lands on disk.
     std::freopen("sdmc:/switch/cttr-ps2/stderr.log", "w", stderr);
+#ifdef CTTR_FIRST_RUN
+    // Before anything opens the screen, and before stdout goes to its log file (the setup screen
+    // is the libnx text console, which draws whatever is printed to stdout): when the game folder
+    // is not set up, show the setup screen, set it up from the player's ISO, then carry on.
+    std::setvbuf(stderr, nullptr, _IONBF, 0);
+    if (!cttr_first_run_setup()) return 0;
+#endif
     std::freopen("sdmc:/switch/cttr-ps2/stdout.log", "w", stdout);
     std::setvbuf(stderr, nullptr, _IONBF, 0);
     std::setvbuf(stdout, nullptr, _IOLBF, 0);
-#ifdef CTTR_FIRST_RUN
-    // Before anything opens the screen: when the game folder is not set up, show the setup screen
-    // on the text console, set it up from the player's ISO, then carry on into the game.
-    if (!cttr_first_run_setup()) return 0;
-#endif
 #ifdef CTTR_UPDATER
     cttr_update_init();  // no network: resumes an update downloaded on an earlier run, if any
 #endif
