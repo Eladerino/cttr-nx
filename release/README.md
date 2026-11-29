@@ -45,7 +45,7 @@ This build draws with the deko3d GPU renderer. Adding `PS2_GS=off` to `config.tx
 
 Controls follow the PC port's `keys.ini` in the game folder.
 
-`prompts.bin` turns the game's PlayStation button prompts into Nintendo Switch ones (art by Kenney, CC0). Quick menu (Minus + Plus) → Controller → Button layout switches between Switch labels (A = Cross, the default) and PlayStation positions (B = Cross), and the prompts change with it.
+`prompts.bin` turns the game's PlayStation button prompts into Nintendo Switch ones (art by Kenney, CC0). Quick menu (Minus + Plus) → Controller → Button layout switches between PlayStation positions (B = Cross, A = Circle, Y = Square, X = Triangle, the default) and Switch labels (A = Cross), and the prompts change with it.
 
 ## Known state
 

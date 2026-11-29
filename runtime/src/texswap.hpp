@@ -46,7 +46,7 @@ struct Known {
 inline std::vector<Entry> g_entries;
 inline std::vector<Known> g_known;  // small: one per distinct payload location seen this session
 inline std::uint32_t g_swapped = 0;
-inline int g_layout = 0;            // set before the game reads (the window, from keys.ini) and by set_layout()
+inline int g_layout = 1;            // set before the game reads (the window, from keys.ini) and by set_layout()
 inline std::atomic<int> g_replay{0};  // set by set_layout (any thread), taken by the GS thread (see the GS side below)
 inline bool g_log = true;
 

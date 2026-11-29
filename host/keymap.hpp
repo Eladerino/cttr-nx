@@ -40,7 +40,8 @@ struct Config {
     int vsync = -1;            // 1 on (the picture waits for the screen's refresh: no tearing), 0 off, -1 when the file has no line (off)
     int stick_deadzone = 0;    // 0 to 40 percent: a controller's stick closer to the middle than that counts as the middle (both sticks)
     int right_invert = 0;      // the controller's right stick turned round: 0 no, 1 left-right, 2 up-down, 3 both (the camera in most games)
-    int button_layout = 0;     // the face buttons: 0 by label (Cross on A, Circle on B, Square on X, Triangle on Y), 1 by position
+    int button_layout = 1;     // the face buttons: 1 by position, the default (Cross on B, Circle on A, Square on Y, Triangle on X,
+                               // where a PlayStation pad has them); 0 by label (Cross on A, Circle on B, Square on X, Triangle on Y)
                                // (Cross on the bottom button B, Circle on A, Square on Y, Triangle on X). The button prompts follow it.
 };
 

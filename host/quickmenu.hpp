@@ -58,7 +58,7 @@ struct Values {
     bool fullscreen = false;
     int deadzone = 0;        // percent
     int invert = 0;          // 0 no, 1 x, 2 y, 3 both
-    int button_layout = 0;   // 0 by label (Cross = A), 1 by position (Cross = B)
+    int button_layout = 1;   // 1 by position (Cross = B, the default), 0 by label (Cross = A)
     // the config.txt rows (class B: the value in the file, for the next start; the window reads them per drawing)
     bool reverb_on = true;        // PS2_SPU2_REVERB: the sound's reverb
     bool widescreen_on = true;    // PS2_WIDESCREEN: the entry's --widescreen flag
