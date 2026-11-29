@@ -13,6 +13,7 @@
 # Options: HWSRC=gpu_hw_stubs builds without the card path; CARD_SHADERS=source builds the shaders from
 # source (runtime/src/gs/gpu/card_shaders/build-all.sh) instead of staging the prebuilt set. UPDATER=0 builds
 # without the in-app updater (it needs switch-curl and switch-zlib's minizip from the devkitPro portlibs).
+# FIRST_RUN=0 builds without the first-start setup screen (extractor/src, switch/first_run.cpp).
 # The version comes from the VERSION file; release/package.sh turns the result into the release zip.
 cd "$(dirname "$0")" || exit 1
 export DEVKITPRO="${DEVKITPRO:-/opt/devkitpro}"
@@ -31,6 +32,7 @@ HOST_OBJ="${HOST_OBJ:-build-switch-host/obj}"
 GAME_LIB="${GAME_LIB:-build-switch-game/libps2game.a}"
 HWSRC="${HWSRC:-hwdraw_deko}"
 UPDATER="${UPDATER:-1}"
+FIRST_RUN="${FIRST_RUN:-1}"
 VERSION=$(tr -d ' \r\n' < VERSION)
 OUT=build-switch-deko
 rm -rf $OUT/obj $OUT/hostobj
@@ -43,6 +45,7 @@ RTFLAGS="$SYS -DPS2_NO_LIVE=1 -DPS2_CONFIG_FILE=1 -DPS2_SOFT_TLS=1 -fPIE -O3 -DN
 DEKO="-DPS2_GPU -DPS2_DEKO -I$DEVKITPRO/libnx/include -I$PWD/runtime/src/gs/gpu/deko_include"
 HOSTBASE="$SYS -I$DEVKITPRO/libnx/include -std=gnu++20 -fPIE -O2 -DPS2_NO_LIVE=1 -DPS2_CONFIG_FILE=1 -DPS2_WINDOW=1 -D__SWITCH__ -DPS2_DEKO -I$PWD/runtime/include -I$PWD/runtime/src -I$PWD/host -I$DEVKITPRO/portlibs/switch/include/SDL2 -I$DEVKITPRO/portlibs/switch/include -D_REENTRANT"
 [ "$UPDATER" = 1 ] && HOSTBASE="$HOSTBASE -DCTTR_UPDATER=1 -I$PWD/switch"
+[ "$FIRST_RUN" = 1 ] && HOSTBASE="$HOSTBASE -DCTTR_FIRST_RUN=1 -I$PWD/switch"
 HOSTTU="$HOSTBASE -DPS2_SOFT_TLS=1"
 
 fail=0
@@ -74,6 +77,13 @@ if [ "$UPDATER" = 1 ]; then
     cc switch/updater_cttr.cpp $OUT/obj/updater_cttr.o $HOSTBASE -DCTTR_NX_VERSION="\"$VERSION\""
     UPD_OBJS="$OUT/obj/self_updater.o $OUT/obj/updater_cttr.o"
     UPD_LIBS="-lcurl -lminizip -lz"
+fi
+if [ "$FIRST_RUN" = 1 ]; then
+    echo "=== first-run setup (the extractor's setup core) ==="
+    for src in switch/first_run.cpp extractor/src/setup_core.cpp extractor/src/iso9660.cpp extractor/src/pnach.cpp extractor/src/sha256.cpp; do
+        cc $src $OUT/obj/fr_$(basename $src .cpp).o $HOSTBASE -I$PWD/extractor/src
+        UPD_OBJS="$UPD_OBJS $OUT/obj/fr_$(basename $src .cpp).o"
+    done
 fi
 if [ $fail -ne 0 ]; then echo 'DEKO_BUILD_FAILED_AT_COMPILE'; exit 1; fi
 

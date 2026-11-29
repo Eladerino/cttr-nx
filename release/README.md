@@ -14,21 +14,17 @@ Current state, stated plainly: the game boots and plays on real hardware, throug
 
 - A modded Switch with Atmosphere and a way to launch homebrew as a full application (a title takeover or a forwarder). Applet mode does not have enough memory.
 - Your own copy of Crash Tag Team Racing for PS2, **US version (SLUS-21191)**. Only the US version is wired up in this build.
-- The PC port installed on a computer first (see Credits): cttr-nx uses the game files the PC port's installer creates from your disc. Nothing of the game is included in this download, and there is nowhere to download it from. If you do not have the disc, this port cannot help you, by design.
+- A disc image (`.iso`) you made from that disc. Nothing of the game is included in this download, and there is nowhere to download it from. If you do not have the disc, this port cannot help you, by design.
 
 ## Install
 
-1. Install the PC port on your computer and import your ISO, so you have its `engine/games/cttr_us/` folder.
-2. Unzip the release zip and copy its `switch` folder to the root of your SD card, merging it with the `switch` folder already there. You end up with `switch/cttr-ps2/` holding `cttr-nx.nro`, `config.txt`, `prompts.bin`, `cacert.pem`, the `shaders` folder and a `licenses` folder.
-3. Copy these files from the PC install's `engine/games/cttr_us/` into `switch/cttr-ps2/games/cttr_us/`, keeping the folder layout:
-   - `disc.iso` (the image of your own disc)
-   - `patched/SLUS_211.91`
-   - `patches.txt` and `patches_run.txt`
-   - `region.json`
-   - `keys.ini`
-   - `entries.txt` (it can be empty)
-   - `memcard.ps2` (your memory card file; your saves live in this file)
-4. Launch `cttr-nx` as a full application. The run's log is written to `switch/cttr-ps2/stderr.log` if you need it for a bug report.
+1. Unzip the release zip and copy its `switch` folder to the root of your SD card, merging it with the `switch` folder already there. You end up with `switch/cttr-ps2/` holding `cttr-nx.nro`, `config.txt`, `prompts.bin`, `cacert.pem`, the `shaders` folder and a `licenses` folder.
+2. Copy your `.iso` to the root of the SD card.
+3. Launch `cttr-nx` as a full application. The first time, it shows a setup screen: it finds your ISO, checks that it is the US disc this build was made from, moves it into `switch/cttr-ps2/games/cttr_us/disc.iso` and writes the few small files the game needs next to it. That takes a minute or so, then the game starts. Later launches skip straight to the game.
+
+If setup says the ISO cannot be used, it tells you why (wrong region, a different game, a bad dump) and nothing is changed. Already have a `games/cttr_us/` folder from the PC port? Copy it into `switch/cttr-ps2/games/` and setup is skipped. If you bring a `memcard.ps2` from the PC port, your saves come with it; otherwise the game makes a new one.
+
+The run's log is written to `switch/cttr-ps2/stderr.log` if you need it for a bug report.
 
 ## Updating
 

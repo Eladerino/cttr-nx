@@ -31,6 +31,9 @@
 #endif
 
 int ps2_host_main(int argc, char **argv);
+#ifdef CTTR_FIRST_RUN
+#include "first_run.hpp"  // first start: builds games/cttr_us/ from the player's own ISO on the SD card
+#endif
 #ifdef CTTR_UPDATER
 #include "updater_cttr.hpp"  // in-app updater: menu-triggered only; init just stores its config
 #endif
@@ -162,6 +165,11 @@ int main(int, char **) {
     std::freopen("sdmc:/switch/cttr-ps2/stdout.log", "w", stdout);
     std::setvbuf(stderr, nullptr, _IONBF, 0);
     std::setvbuf(stdout, nullptr, _IOLBF, 0);
+#ifdef CTTR_FIRST_RUN
+    // Before anything opens the screen: when the game folder is not set up, show the setup screen
+    // on the text console, set it up from the player's ISO, then carry on into the game.
+    if (!cttr_first_run_setup()) return 0;
+#endif
 #ifdef CTTR_UPDATER
     cttr_update_init();  // no network: resumes an update downloaded on an earlier run, if any
 #endif
