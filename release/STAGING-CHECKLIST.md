@@ -84,6 +84,17 @@ release contains code and documents only, no game data.
 
 ## Procedure
 
+`release/package.sh` does steps 4, 5, 7 and 8 for you: it assembles the
+stage from the repository (only the NRO comes from the build), checks it
+against a fixed list, checks the NRO's author and version strings, adds
+`cacert.pem` for the in-app updater, and writes
+`dist/cttr-nx-<version>.zip` plus its `.sha256`. The version lives in the
+`VERSION` file at the repo root; `deko-build.sh` stamps it into the NACP
+and the updater. Tag the GitHub release `v<version>` and attach the zip
+as it is: the updater looks for an asset named `cttr-nx-*.zip` and
+verifies it against the size and SHA-256 GitHub reports. The zip also
+carries `cacert.pem` and `licenses/` on top of the sets below.
+
 1. Decide the renderer for this release (audit item 1): CPU build, or a
    combined build once D2 has passed. Everything below follows that
    choice.

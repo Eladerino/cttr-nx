@@ -19,7 +19,7 @@ Current state, stated plainly: the game boots and plays on real hardware, throug
 ## Install
 
 1. Install the PC port on your computer and import your ISO, so you have its `engine/games/cttr_us/` folder.
-2. On your SD card, create `switch/cttr-ps2/` and copy `cttr-nx.nro`, `config.txt`, `prompts.bin` and the shader files from this release into it.
+2. Unzip the release zip and copy its `switch` folder to the root of your SD card, merging it with the `switch` folder already there. You end up with `switch/cttr-ps2/` holding `cttr-nx.nro`, `config.txt`, `prompts.bin`, `cacert.pem`, the `shaders` folder and a `licenses` folder.
 3. Copy these files from the PC install's `engine/games/cttr_us/` into `switch/cttr-ps2/games/cttr_us/`, keeping the folder layout:
    - `disc.iso` (the image of your own disc)
    - `patched/SLUS_211.91`
@@ -32,7 +32,11 @@ Current state, stated plainly: the game boots and plays on real hardware, throug
 
 ## Updating
 
-Replace `cttr-nx.nro` with the new one, and copy over any shader files the release notes name. That is the whole update unless a release's notes say other files changed, in which case the notes name them. Copy over the existing folder, merging; never delete and replace it. Your saves are in `games/cttr_us/memcard.ps2`; an update never touches that folder, and you should never need to replace it.
+From the game: open the quick menu (Minus + Plus), go to INFO and pick Check for updates. If a newer version is out, the row offers to download it; once it is downloaded, Restart to update writes your memory card, installs the new version and starts it again. Later keeps the download and asks again next time you start the game. The Switch needs an internet connection for this, and nothing is checked unless you press the row.
+
+The updater only replaces the port's own files. It never touches `games/` (your disc image, memory card and keys) and keeps your `config.txt`, so your settings stay as they were.
+
+By hand: download the new zip and copy its `switch` folder onto the SD card again, merging and overwriting. Skip `config.txt` if you want to keep your settings. Never delete the `cttr-ps2` folder first, since your game files and saves live in it.
 
 ## Settings
 

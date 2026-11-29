@@ -31,6 +31,9 @@
 #endif
 
 int ps2_host_main(int argc, char **argv);
+#ifdef CTTR_UPDATER
+#include "updater_cttr.hpp"  // in-app updater: menu-triggered only; init just stores its config
+#endif
 #ifdef __SWITCH__
 void switch_crash_report();  // host/switch_crash.cpp: prints the [crash] startup line
 
@@ -159,6 +162,9 @@ int main(int, char **) {
     std::freopen("sdmc:/switch/cttr-ps2/stdout.log", "w", stdout);
     std::setvbuf(stderr, nullptr, _IONBF, 0);
     std::setvbuf(stdout, nullptr, _IOLBF, 0);
+#ifdef CTTR_UPDATER
+    cttr_update_init();  // no network: resumes an update downloaded on an earlier run, if any
+#endif
 #ifdef __SWITCH__
     switch_crash_report();  // M3 passenger (ps22switch crash tooling): proves the fault handler is linked in
 #endif

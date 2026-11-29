@@ -39,6 +39,13 @@ built upon keeps its own licence and copyright.
 - **SDL2**, zlib licence - the host/windowing layer the engine builds on
   (downloaded at build time by the engine's fetch scripts, never
   committed; see `.gitignore`).
+- **libcurl** (curl licence) and **zlib / MiniZip** (zlib licence), from
+  the devkitPro portlibs - the in-app updater's HTTPS client and zip
+  reader. Their notices ship in the release under
+  `licenses/updater-third-party.txt`.
+- **cacert.pem**, the Mozilla CA bundle as published by the curl project,
+  MPL-2.0 - fetched by `release/package.sh` and shipped unmodified next to
+  the NRO so the updater can check github.com's certificate.
 
 ## Bundled art
 
