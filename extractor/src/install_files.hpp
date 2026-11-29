@@ -64,7 +64,7 @@ inline const SupportedGame kGameUs = {
     0xAA525269,
     "4d6b079858b5aa362507b5e5218aa54e41fff7715a60d5c6c54ef4badbd476c3",
     "374eb20c463d468acfad01e48c9b0b3847a75d95fa46b71f0c972e7fc58ae43d",
-    "0c61708e50100faa9b8958e88c6f1bb38947f31f765dbbcbf96b9503daf8976a",
+    "1b443e5697676a9876eda5996faba8519e7b27ebafdc4560e4d415bf6b49d1e1",  // widescreen + 60 FPS (the PSP unlock moved to CHEATS)
 };
 
 // games/cttr_us/region.json, byte-identical to the PC installer's
