@@ -37,7 +37,7 @@ die() { echo "package: $*" >&2; exit 1; }
 # The NACP sits in the NRO's asset section: name, author and version strings.
 grep -aq 'Nyxborn and Elad' "$NRO" || die "$NRO has no 'Nyxborn and Elad' author string (wrong NACP?)"
 grep -aq "$VERSION" "$NRO" || die "$NRO does not carry version $VERSION (rebuild after changing VERSION)"
-strings -n 8 "$NRO" | grep -q "cttr-nx-updater" || die "$NRO was built without the updater (switch/updater_cttr.cpp)"
+strings -n 8 "$NRO" | grep "cttr-nx-updater" >/dev/null || die "$NRO was built without the updater (switch/updater_cttr.cpp)"
 
 # --- the CA bundle --------------------------------------------------------
 mkdir -p "$WORK"
