@@ -1,4 +1,4 @@
-// hwdraw_deko.cpp: derived from hwdraw.cpp (the deko3d GPU layer of the card path).
+// hwdraw_deko.cpp: GENERATED from hwdraw.cpp by handoff-work/card-port/splice.py (the deko3d GPU layer of the card path).
 // ============================================================================================================================================================
 // EXPERIMENTAL: the hardware drawing path ("card path"). Off by default. Not faster than the painter yet.
 //
@@ -77,6 +77,7 @@
 #include <unordered_map>
 
 namespace ps2::gs::gpu::hw {
+bool blend2_on();  // PS2_GPU_HW_BLEND2 (C1b+C2 toggle): 0/unset = off (adopt11 behaviour); 1 = on; "ab" = blocks of 300 presents alternate off (even) / on (odd); defined by live_batch
 
 // The deko build keeps no memory log (PS2_GPU_HW_MEMLOG is a wgpu instrument).
 bool g_memlog = false;
@@ -335,6 +336,7 @@ enum Factor { kZero, kOne, kSrcA, kInvSrcA, kConst, kInvConst };
 struct Look {
     bool ok = false, skip = false, two_pass = false, alpha_out = false, zwrite = false, alpha_two = false;
     bool merge = false;  // a 16-bit picture with a partial frame mask: the shader merges with the copy of the picture (batch(): self-read batches only)
+    bool wrap = false;   // an add with the clamp off (abcd 0221 style): summed in the sum picture, added to the colours modulo 256 by a resolve pass
     const char *why = "";
     std::uint32_t src = kOne, dst = kZero, op = 0;  // blend: factors and operation (0 add, 1 subtract, 2 reverse subtract)
     bool blend = false;
@@ -344,7 +346,7 @@ struct Look {
     std::uint32_t mask = 15;  // colour write mask: 1 red, 2 green, 4 blue, 8 alpha
     float constant = 0;
     bool operator==(const Look &o) const {
-        return ok == o.ok && skip == o.skip && two_pass == o.two_pass && alpha_out == o.alpha_out && alpha_two == o.alpha_two && zwrite == o.zwrite && src == o.src && dst == o.dst && op == o.op && blend == o.blend && premul == o.premul && fix == o.fix && ztest == o.ztest && mask == o.mask && constant == o.constant && merge == o.merge;
+        return ok == o.ok && skip == o.skip && two_pass == o.two_pass && alpha_out == o.alpha_out && alpha_two == o.alpha_two && zwrite == o.zwrite && src == o.src && dst == o.dst && op == o.op && blend == o.blend && premul == o.premul && fix == o.fix && ztest == o.ztest && mask == o.mask && constant == o.constant && merge == o.merge && wrap == o.wrap;
     }
 };
 
@@ -392,6 +394,8 @@ bool blend_of(const std::uint32_t *s, Look &l) {
     else if (a == 0 && b == 1 && d == 2) l.src = cf, l.dst = cf, l.op = 1;
     else if (a == 0 && b == 2 && d == 2) exact ? (void)(l.src = kOne, l.dst = kZero, l.premul = 1) : (void)(l.src = cf, l.dst = kZero);
     else if (a == 1 && b == 2 && d == 0 && c == 2 && s[9] == 128) l.src = kOne, l.dst = kOne;  // (Cd - 0) * FIX + Cs with FIX = 1.0: Cs + Cd, exact
+    else if (blend2_on() && a == 1 && b == 0 && d == 2 && c == 2 && s[9] <= 128) l.src = cf, l.dst = cf, l.op = 2;  // C2: (Cd - Cs) * FIX/128 + 0 (reverse subtract); FIX <= 128, exact at 128, <=1 level elsewhere
+    else if (blend2_on() && a == 2 && b == 1 && d == 1) l.src = kZero, l.dst = ci;  // C2: (0 - Cd) * c + Cd = Cd * (1 - c); the chip cuts down, the card rounds (at most one level apart)
     else {
         { static char why[64]; std::snprintf(why, sizeof why, "blend equation abcd %u%u%u%u", a, b, c, d); l.why = why; }
         return false;
@@ -400,6 +404,7 @@ bool blend_of(const std::uint32_t *s, Look &l) {
     return true;
 }
 
+bool g_wrapadd = false;  // PS2_GPU_HW_WRAPADD (default on, 0 off): wrap-around adds on the card (needs card_fs_wrap and wrap_resolve_fs)
 Look classify(const std::uint32_t *s, bool decodable) {
     Look l;
     const std::uint32_t flags = s[0], modes = s[7], fpsm = s[3];
@@ -455,6 +460,13 @@ Look classify(const std::uint32_t *s, bool decodable) {
             static const int wrap_mode = [] { const std::string v = os::env("PS2_GPU_HW_WRAP"); return v.empty() ? 1 : std::atoi(v.c_str()); }();
             const std::uint32_t a = (modes >> 12) & 3u, b = (modes >> 14) & 3u, d = (modes >> 18) & 3u;
             const bool convex = (a == 0 && b == 1 && d == 1) || (a == 1 && b == 0 && d == 0) || (a == b && d != 2);
+            if (g_wrapadd && blend2_on() && !convex && a == 0 && b == 2 && d == 1 && ((modes >> 16) & 3u) != 1u && !(flags & 2u) && !(flags & 64u) && !(flags & 4096u) && !zwrite && !l.merge && (l.mask == 15 || l.mask == 7)) {
+                // Cs * C >> 7 + Cd with the clamp off: a sum modulo 256 does not depend on the order of the shapes, so the card adds the shapes' terms in a float picture
+                // and one pass adds that to the colours modulo 256 (32 per step for a 16-bit picture); the alpha is each shape's own, per texel in the sum picture (C1b: last shape wins, the chip's rule)
+                l.wrap = true, l.blend = false, l.premul = 0, l.src = kOne, l.dst = kZero, l.op = 0, l.fix = false, l.alpha_out = false, l.alpha_two = false, l.two_pass = false;
+                l.ok = true;
+                return l;
+            }
             if (wrap_mode == 0 || (wrap_mode == 1 && !convex)) {
                 static char why[96];
                 std::snprintf(why, sizeof why, "colour wrap-around (clamp off) with blending abcd %u%u%u%u", a, b, (modes >> 16) & 3u, d);
@@ -1068,6 +1080,7 @@ struct Block {
 struct Gpu {
     bool ok = false;
     DkMemBlock code = nullptr;
+    DkShader fs_wrap{}, wrap_resolve{};
     DkShader vs{}, fs{}, fs_dual{}, full_vs{}, load_z_fs{}, load_c_fs{}, store{}, store_z{}, display{};
     DkMemBlock desc_mem = nullptr;  // kDescs image descriptors, then one sampler descriptor
     DkImageDescriptor *img_desc = nullptr;
@@ -1092,6 +1105,7 @@ DkMemBlock make_mem(std::uint64_t size, std::uint32_t flags) {
     return dkMemBlockCreate(&m);
 }
 
+std::uint32_t g_img_extra = 0;  // extra memory block flags for the next make_img
 bool make_img(DekoImg &d, int w, int h, DkImageFormat fmt, std::uint32_t flags) {
     if (g_gpu.free_desc.empty()) return false;
     DkImageLayoutMaker lm;
@@ -1104,7 +1118,7 @@ bool make_img(DekoImg &d, int w, int h, DkImageFormat fmt, std::uint32_t flags) 
     dkImageLayoutInitialize(&layout, &lm);
     const std::uint64_t align = dkImageLayoutGetAlignment(&layout);
     const std::uint64_t size = (dkImageLayoutGetSize(&layout) + align - 1) & ~(align - 1);
-    d.mem = make_mem(size, DkMemBlockFlags_GpuCached | DkMemBlockFlags_Image);
+    d.mem = make_mem(size, DkMemBlockFlags_GpuCached | DkMemBlockFlags_Image | g_img_extra);
     if (!d.mem) return false;
     dkImageInitialize(&d.img, &layout, d.mem, 0);
     dkImageViewDefaults(&d.view, &d.img);
@@ -1123,7 +1137,7 @@ void free_img(DekoImg &d) {
 // the key of a draw state (blend, depth, mask, the shader's modes); the card's state is set again only when it changes
 std::uint32_t pipe_key(const Look &l, bool depth_only, bool alpha_only) {
     const bool dual = g_dual && l.alpha_two && !depth_only && !alpha_only;
-    return (l.blend ? 1u : 0u) | (l.src << 1) | (l.dst << 4) | (l.op << 7) | (l.ztest << 9) | ((l.zwrite ? 1u : 0u) << 11) | (l.mask << 12) | ((l.two_pass ? 1u : 0u) << 16) | ((depth_only ? 1u : 0u) << 17) | ((alpha_only ? 1u : 0u) << 18) | ((dual ? 1u : 0u) << 19) | (l.premul << 20) | ((l.fix ? 1u : 0u) << 22);
+    return (l.blend ? 1u : 0u) | (l.src << 1) | (l.dst << 4) | (l.op << 7) | (l.ztest << 9) | ((l.zwrite ? 1u : 0u) << 11) | (l.mask << 12) | ((l.two_pass ? 1u : 0u) << 16) | ((depth_only ? 1u : 0u) << 17) | ((alpha_only ? 1u : 0u) << 18) | ((dual ? 1u : 0u) << 19) | (l.premul << 20) | ((l.fix ? 1u : 0u) << 22) | ((l.wrap ? 1u : 0u) << 23);
 }
 std::set<std::uint32_t> g_pending;  // always empty here (no background pipelines)
 std::uint64_t g_async_ready = 0, g_async_done = 0, g_async_failed = 0;
@@ -1159,7 +1173,7 @@ bool load_shaders(const char *dir) {
         return true;
     };
     return load("card_vs", &g_gpu.vs) && load("card_fs", &g_gpu.fs) && load("card_fs_dual", &g_gpu.fs_dual) && load("full_vs", &g_gpu.full_vs) && load("load_z_fs", &g_gpu.load_z_fs) &&
-           load("load_c_fs", &g_gpu.load_c_fs) && load("card_store", &g_gpu.store) && load("card_store_z", &g_gpu.store_z) && load("card_display", &g_gpu.display);
+           load("load_c_fs", &g_gpu.load_c_fs) && load("card_store", &g_gpu.store) && load("card_store_z", &g_gpu.store_z) && load("card_display", &g_gpu.display) && ((g_wrapadd = os::env("PS2_GPU_HW_WRAPADD") != "0" && load("card_fs_wrap", &g_gpu.fs_wrap) && load("wrap_resolve_fs", &g_gpu.wrap_resolve)), true);
 }
 
 bool ensure_idx(std::uint32_t want) {
@@ -1239,8 +1253,10 @@ struct Gen {
     int w = 0, h = 0;
     std::uint64_t id = 0;
     DekoImg color, depth;
+    DekoImg accum;   // RGBA32F sums of a wrap-around add batch (zero between batches; made on first use)
     DekoImg shadow;  // a copy of a box of the colour picture, for batches that sample the picture they draw on (made on first use)
     ~Gen() {
+        free_img(accum);
         free_img(shadow);
         free_img(depth);
         free_img(color);
@@ -1262,7 +1278,8 @@ struct Tgt {
 };
 
 struct LOp {
-    enum Kind { Load, Store, StoreZ, LoadZ, Draw, Display, Copy } kind = Load;
+    enum Kind { Load, Store, StoreZ, LoadZ, Draw, Display, Copy, WrapResolve } kind = Load;
+    bool wrap = false;        // Draw: the shapes go to the sum picture (WrapResolve adds it to the colours after)
     std::uint32_t after = 0;  // number of compute commands of the submit that run before it
     Gen *g = nullptr;
     Gen *src = nullptr;       // Draw: the picture the shapes marked in setup word 41 sample (g itself: its shadow copy), or none
@@ -1426,11 +1443,21 @@ void make_shadow(Gen &g) {
     LV.bytes += static_cast<std::uint64_t>(g.w) * g.h * 4;
 }
 
+void make_accum(Gen &g, bool half) {  // half: RGBA16F (a 16-bit picture: terms below 32, exact for 66 full terms)
+    if (g.accum.mem) return;
+    g_img_extra = DkMemBlockFlags_ZeroFillInit;
+    if (!make_img(g.accum, g.w, g.h, half ? DkImageFormat_RGBA16_Float : DkImageFormat_RGBA32_Float, DkImageFlags_UsageRender))
+        std::fprintf(stderr, "[hw-live] could not make a %dx%d sum picture\n", g.w, g.h);
+    g_img_extra = 0;
+    LV.bytes += static_cast<std::uint64_t>(g.w) * g.h * 16;  // counted as 16 bytes either way (retire takes the same)
+}
+
 void purge_src(std::uint64_t) {}  // no cached bind groups on deko3d
 
 void retire(Tgt &t) {
     if (!t.g) return;
     if (t.g->shadow) LV.bytes -= static_cast<std::uint64_t>(t.g->w) * t.g->h * 4;
+    if (t.g->accum) LV.bytes -= static_cast<std::uint64_t>(t.g->w) * t.g->h * 16;
     LV.bytes -= static_cast<std::uint64_t>(t.g->w) * t.g->h * 8;
     LV.retired.push_back(std::move(t.g));
 }
@@ -1630,6 +1657,7 @@ struct LookEntry {
     std::uint32_t words[kSetupWords];
     Look look;
     bool used = false;
+    bool b2 = false;  // the BLEND2 block parity this entry was classified under (entry_of: a parity change is a cache miss)
     bool refine = false, has_alt = false;  // the setup can be refined; the refined look is usable (palette range known, pipelines ready)
     Look alt;
     AlphaRange rng;
@@ -1650,11 +1678,14 @@ void fill_alt(LookEntry &e, const std::uint32_t *s) {
     }
 }
 const LookEntry &entry_of(const std::uint32_t *s) {
+    // The look is a function of the setup words AND the BLEND2 block parity: the same setup classifies differently with the package on/off, so a parity change is a cache miss (else an OFF-block look would serve ON blocks and vice versa, and the in-boot A/B would measure nothing).
+    const bool b2 = blend2_on();
     std::uint64_t h = 1469598103934665603ull;
     for (std::uint32_t i = 0; i < kSetupWords; ++i) h = (h ^ s[i]) * 1099511628211ull;
     LookEntry &e = g_look_cache[(h ^ (h >> 29)) & 511u];
-    if (!e.used || std::memcmp(e.words, s, sizeof e.words) != 0) {
+    if (!e.used || e.b2 != b2 || std::memcmp(e.words, s, sizeof e.words) != 0) {
         std::memcpy(e.words, s, sizeof e.words);
+        e.b2 = b2;
         e.look = classify(s, decodable_of(s));
         e.used = true;
         e.refine = refinable(s, e.look);
@@ -1868,6 +1899,17 @@ bool batch(const LiveBatch &b) {
         if (l.zwrite) zw = true;
         if (l.zwrite || l.ztest != 0) need_z = true;
     }
+    bool any_wrap = false, all_wrap = true;
+    std::uint32_t wrap_set = 0;
+    for (std::uint32_t i = 0; i < b.prim_count; ++i) {  // C1b: a wrap-around add batch, per-shape alpha -- the resolve reads each texel's alpha from the sum picture (last shape wins, the chip's rule)
+        const std::uint32_t *r = b.prims + static_cast<std::size_t>(i) * kPrimWords;
+        const Look &l = looks[r[0]];
+        if (l.skip) continue;
+        if (!l.wrap) { all_wrap = false; continue; }
+        if (!any_wrap) wrap_set = r[0];
+        any_wrap = true;
+    }
+    if (any_wrap && !all_wrap) { ++LV.st.refused["wrap add: mixed with other draws"]; return false; }
     if (any_draw && !g_last_card && b.prim_count < g_switch_min) {  // would start a card stretch with a few shapes
         ++g_small_switch;
         return false;
@@ -2007,7 +2049,8 @@ bool batch(const LiveBatch &b) {
         std::memcpy(w, b.setups + static_cast<std::size_t>(i) * kSetupWords, kSetupWords * 4);
         if (fed[i] || !g_dec_card) w[24] = 0xFFFFFFFFu;  // a decoded copy (gpu.cpp planned it for a texture the card held nothing newer of) is read as it is; else memory
         w[40] = looks[i].alpha_out ? 1u : 0u;
-        w[41] = fed[i] ? 3u : 0u;  // the shader reads this setup's texels from the picture bound as src_tex, and those past its edge from memory
+        w[41] = fed[i] ? 3u : 0u;
+        w[43] = 0u;  // C1b: retired -- the resolve reads the per-texel alpha from the sum picture now, not a single batch alpha  // the shader reads this setup's texels from the picture bound as src_tex, and those past its edge from memory
         if (looks[i].merge) {  // bit 2: merge with the copy under the 16-bit mask in word 42 (pack16 of FBMSK, as the painter's write_frame)
             const std::uint32_t v = w[4];
             w[42] = ((v >> 3) & 0x1Fu) | (((v >> 11) & 0x1Fu) << 5) | (((v >> 19) & 0x1Fu) << 10) | ((v & 0x80000000u) ? 0x8000u : 0u);
@@ -2152,11 +2195,24 @@ bool batch(const LiveBatch &b) {
         } else if (S) {
             ++LV.st.fed_other;
         }
+        if (any_wrap) {  // C1: no Copy snapshot -- the resolve reads the picture itself (the wrap draw went to the sum picture, so the picture still holds the pre-batch colours); the Copy blit + its barrier are the removed overhead
+            make_accum(G, T.fpsm == 2 || T.fpsm == 0x0A);
+        }
         LOp &o = push_op(LOp::Draw, &G);
         o.src = S ? S->g.get() : merge_self ? &G : nullptr;
+        o.wrap = any_wrap;
         o.run_first = run_first;
         o.run_count = run_count;
         LV.st.runs += run_count;
+        if (any_wrap) {
+            const Rect c = clipped(G, B);
+            if (!c.empty()) {
+                LOp &rv = push_op(LOp::WrapResolve, &G);
+                rv.param = base + wrap_set;
+                rv.rect[0] = static_cast<std::uint32_t>(c.x0), rv.rect[1] = static_cast<std::uint32_t>(c.y0), rv.rect[2] = static_cast<std::uint32_t>(c.x1 - c.x0 + 1), rv.rect[3] = static_cast<std::uint32_t>(c.y1 - c.y0 + 1);
+            }
+            ++LV.st.refused["(card) wrap add batches"];
+        }
     }
     // 6. the picture is newer than memory where the batch drew
     T.drawn = unite(T.drawn, B);
@@ -2268,6 +2324,11 @@ void live_shape(int look, const std::uint32_t *setup, const std::uint32_t *rec, 
     feed_check(PRE.cur.run, PRE.buf, rec, g_check_chunk);
 }
 
+// PS2_GPU_HW_BLEND2 (C1b+C2 toggle): 0/unset = off (adopt11 behaviour); 1 = the C1b-wrap + C2-blend package on; "ab" = blocks of 300 presents alternate off (even) / on (odd).
+bool blend2_on() {
+    static const int mode = [] { const std::string v = os::env("PS2_GPU_HW_BLEND2"); return v == "ab" ? 2 : v == "1" ? 1 : 0; }();
+    return mode == 1 || (mode == 2 && g_ctx.presents && ((g_ctx.presents() / 300) & 1));
+}
 bool live_batch(const LiveBatch &b) {
     if (!live::LV.on) return false;
     {  // PS2_GPU_HW_AB=1: blocks of 300 pictures alternate painter (even) / card (odd); the painter takes every batch in an even block
@@ -2634,6 +2695,16 @@ void bind_rt(Enc &e, Gen &g) {
     for (std::uint32_t &v : e.sc) v = ~0u;
 }
 
+// the sum picture of g as the render target, with g's depth (a wrap-around add batch)
+void bind_rt_acc(Enc &e, Gen &g) {
+    DkImageView const *cols[1] = {&g.accum.view};
+    dkCmdBufBindRenderTargets(e.cb, cols, 1, &g.depth.view);
+    const DkViewport vp = {0.0f, 0.0f, static_cast<float>(g.w), static_cast<float>(g.h), 0.0f, 1.0f};
+    dkCmdBufSetViewports(e.cb, 0, &vp, 1);
+    e.rt = nullptr;
+    for (std::uint32_t &v : e.sc) v = ~0u;
+}
+
 void set_scissor(Enc &e, const std::uint32_t r[4]) {
     if (std::memcmp(e.sc, r, sizeof e.sc) == 0) return;
     const DkScissor s = {r[0], r[1], r[2], r[3]};
@@ -2651,8 +2722,8 @@ void bind_tex(Enc &e, const DekoImg *t) {
 void bind_gfx_shaders(Enc &e, int which) {
     if (e.shaders == which) return;
     const DkShader *s[2];
-    s[0] = which >= 2 ? &g_gpu.full_vs : &g_gpu.vs;
-    s[1] = which == 0 ? &g_gpu.fs : which == 1 ? &g_gpu.fs_dual : which == 2 ? &g_gpu.load_c_fs : &g_gpu.load_z_fs;
+    s[0] = (which == 2 || which == 3 || which == 5) ? &g_gpu.full_vs : &g_gpu.vs;
+    s[1] = which == 0 ? &g_gpu.fs : which == 1 ? &g_gpu.fs_dual : which == 2 ? &g_gpu.load_c_fs : which == 3 ? &g_gpu.load_z_fs : which == 4 ? &g_gpu.fs_wrap : &g_gpu.wrap_resolve;
     dkCmdBufBindShaders(e.cb, DkStageFlag_GraphicsMask, s, 2);
     e.shaders = which;
 }
@@ -2662,6 +2733,33 @@ void apply(Enc &e, Gen &g, const Look &l, bool depth_only, bool alpha_only) {
     const std::uint32_t key = pipe_key(l, depth_only, alpha_only);
     if (e.key == key) return;
     const bool dual = g_dual && l.alpha_two && !depth_only && !alpha_only;
+    if (l.wrap) {  // the shapes' terms summed in the sum picture (float, no saturation), depth tested, never written; C1b: the sum picture's alpha carries each shape's alpha (last shape wins)
+        bind_gfx_shaders(e, 4);
+        DkBlendState bs;
+        dkBlendStateDefaults(&bs);
+        bs.colorBlendOp = DkBlendOp_Add, bs.srcColorBlendFactor = DkBlendFactor_One, bs.dstColorBlendFactor = DkBlendFactor_One;
+        bs.alphaBlendOp = DkBlendOp_Add, bs.srcAlphaBlendFactor = DkBlendFactor_One, bs.dstAlphaBlendFactor = DkBlendFactor_Zero;  // C1b: the sum picture's alpha replaces (last shape wins); the colour still adds
+        DkColorState cs;
+        dkColorStateDefaults(&cs);
+        cs.blendEnableMask = 1u;
+        dkCmdBufBindColorState(e.cb, &cs);
+        dkCmdBufBindBlendState(e.cb, 0, &bs);
+        DkColorWriteState cw;
+        dkColorWriteStateDefaults(&cw);
+        dkColorWriteStateSetMask(&cw, 0, l.mask);  // C1b: a mask-7 shape writes RGB only -- it must not overwrite the accum alpha
+        dkCmdBufBindColorWriteState(e.cb, &cw);
+        DkDepthStencilState ds;
+        dkDepthStencilStateDefaults(&ds);
+        ds.depthTestEnable = 1;
+        ds.depthWriteEnable = 0;
+        ds.depthCompareOp = l.ztest == 0 ? DkCompareOp_Always : l.ztest == 1 ? DkCompareOp_Gequal : DkCompareOp_Greater;
+        dkCmdBufBindDepthStencilState(e.cb, &ds);
+        ViewBlock v{};
+        v.view[0] = static_cast<float>(g.w), v.view[1] = static_cast<float>(g.h), v.view[2] = 0.0f, v.view[3] = g_round;
+        push_view(e, v);
+        e.key = key;
+        return;
+    }
     bind_gfx_shaders(e, dual ? 1 : 0);
     DkBlendState bs;
     dkBlendStateDefaults(&bs);
@@ -2765,7 +2863,7 @@ void live_encode_deko(DkCmdBuf cb, std::uint32_t upto, bool (*room)(void *, std:
         struct TsOp {
             explicit TsOp(int s) { if (g_card_ts) g_card_ts(g_card_ts_user, s); }
             ~TsOp() { if (g_card_ts) g_card_ts(g_card_ts_user, -1); }
-        } ts_op(op.kind == LOp::Store ? 0 : op.kind == LOp::StoreZ ? 1 : op.kind == LOp::Display ? 2 : op.kind == LOp::Load ? 3 : op.kind == LOp::LoadZ ? 4 : op.kind == LOp::Copy ? 5 : op.src ? 7 : 6);
+        } ts_op(op.kind == LOp::Store ? 0 : op.kind == LOp::StoreZ ? 1 : op.kind == LOp::Display ? 2 : op.kind == LOp::Load ? 3 : op.kind == LOp::LoadZ ? 4 : op.kind == LOp::Copy || op.kind == LOp::WrapResolve ? 5 : op.src ? 7 : 6);
         switch (op.kind) {
         case LOp::Store:
             compute(e, g_gpu.store, op.param, op.x, op.y, &op.g->color);
@@ -2797,13 +2895,50 @@ void live_encode_deko(DkCmdBuf cb, std::uint32_t upto, bool (*room)(void *, std:
             }
             break;
         }
+        case LOp::WrapResolve: {  // colours + sums modulo 256 (32 per step for a 16-bit picture) where a shape drew; the sums back to zero (C1: src_tex is the picture itself, not a shadow copy)
+            Gen &g = *op.g;
+            need(e, 6);
+            barrier(e);
+            gfx_setup(e);
+            DkImageView const *cols[2] = {&g.color.view, &g.accum.view};
+            dkCmdBufBindRenderTargets(cb, cols, 2, nullptr);
+            const DkViewport vps[2] = {{0.0f, 0.0f, static_cast<float>(g.w), static_cast<float>(g.h), 0.0f, 1.0f}, {0.0f, 0.0f, static_cast<float>(g.w), static_cast<float>(g.h), 0.0f, 1.0f}};
+            dkCmdBufSetViewports(cb, 0, vps, 2);
+            e.rt = nullptr;
+            for (std::uint32_t &v : e.sc) v = ~0u;
+            set_scissor(e, op.rect);
+            bind_gfx_shaders(e, 5);
+            DkColorState cs;
+            dkColorStateDefaults(&cs);
+            dkCmdBufBindColorState(cb, &cs);
+            DkColorWriteState cw;
+            dkColorWriteStateDefaults(&cw);
+            dkColorWriteStateSetMask(&cw, 0, 15u);
+            dkColorWriteStateSetMask(&cw, 1, 15u);
+            dkCmdBufBindColorWriteState(cb, &cw);
+            DkDepthStencilState ds;
+            dkDepthStencilStateDefaults(&ds);
+            ds.depthTestEnable = 0;
+            ds.depthWriteEnable = 0;
+            dkCmdBufBindDepthStencilState(cb, &ds);
+            const DkResHandle h[2] = {dkMakeTextureHandle(g.color.desc, 0), dkMakeTextureHandle(g.accum.desc, 0)};  // C1: the resolve reads the picture itself, not a shadow copy (no Copy snapshot)
+            dkCmdBufBindTextures(cb, DkStage_Fragment, 0, h, 2);
+            e.tex = nullptr;
+            ViewBlock v{};
+            v.view[0] = static_cast<float>(g.w), v.view[1] = static_cast<float>(g.h), v.view[2] = static_cast<float>(op.param), v.view[3] = g_round;
+            push_view(e, v);
+            dkCmdBufDraw(cb, DkPrimitive_Triangles, 3, 1, 0, 0);
+            e.key = ~0u;
+            break;
+        }
         case LOp::Draw: {
             Gen &g = *op.g;
             const DekoImg *src = op.src ? (op.src == op.g ? &g.shadow : &op.src->color) : nullptr;
             const auto start = [&] {
                 barrier(e);
                 gfx_setup(e);
-                bind_rt(e, g);
+                if (op.wrap) bind_rt_acc(e, g);
+                else bind_rt(e, g);
                 bind_tex(e, src);
             };
             need(e, 6);
@@ -2863,7 +2998,7 @@ void live_encode_deko(DkCmdBuf cb, std::uint32_t upto, bool (*room)(void *, std:
                         piece(first, at - first);
                     }
                 }
-                if (g_merge_passes && LV.cursor < LV.ops.size() && LV.ops[LV.cursor].kind == LOp::Draw && LV.ops[LV.cursor].g == op.g && LV.ops[LV.cursor].src == op.src && LV.ops[LV.cursor].after == cur_op->after) {
+                if (g_merge_passes && LV.cursor < LV.ops.size() && LV.ops[LV.cursor].kind == LOp::Draw && LV.ops[LV.cursor].g == op.g && LV.ops[LV.cursor].src == op.src && LV.ops[LV.cursor].wrap == op.wrap && LV.ops[LV.cursor].after == cur_op->after) {
                     cur_op = &LV.ops[LV.cursor++];
                     continue;
                 }

@@ -1,7 +1,7 @@
 // A wrap-around add (the chip's ((Cs - 0) * C >> 7) + Cd with the clamp off): this shape's term, summed by the blender in the sum picture.
 // Untextured shapes only, no alpha test (classify): the colour is the vertex colour (and fog), as card_common's shade() makes it, without its texture path.
 // A 16-bit picture keeps 5 bits per step, and (x + v) >> 3 = x / 8 + (v >> 3) for x a multiple of 8, so its term is v >> 3. The sum is wanted modulo 256
-// (32), so the term is cut to that first (the float sum stays exact for more shapes). Alpha counts the shapes (the resolve: drawn or not).
+// (32), so the term is cut to that first (the float sum stays exact for more shapes). Alpha is the shape's own, encoded (a+1)/256 so 0 still reads as drawn (the resolve: drawn or not, and whose alpha).
 layout(location = 0) out vec4 o_c;
 void main() {
     uint b = v_si * STRIDE;
@@ -23,5 +23,5 @@ void main() {
     uint fpsm = setups[b + 3u];
     if (fpsm == 0x02u || fpsm == 0x0Au) v = (v >> 3u) & uvec3(31u);
     else v = v & uvec3(255u);
-    o_c = vec4(vec3(v), 1.0);
+    o_c = vec4(vec3(v), float(a + 1) / 256.0);  // C1b: per-shape alpha in the sum picture (last shape wins; the resolve reads it back)
 }
