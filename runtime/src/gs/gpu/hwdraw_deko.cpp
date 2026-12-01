@@ -512,6 +512,7 @@ struct Run {  // consecutive shapes drawn with the same state
     std::uint32_t scissor[4] = {};  // x, y, width, height
     std::uint32_t raw_scissor[2] = {};  // the setup's scissor words 10 and 11 (what makes two shapes one run, the same for batch() and for the checks started in draw())
     std::vector<std::uint8_t> counts;  // vertices of each shape (3 or 6)
+    bool pal = false;  // every setup of its batch fits card_fs_pal
     std::vector<std::uint32_t> setups_of;  // the setup (within its batch) of each shape, so a run can be split by the texture source
     // the two-pass alpha test draws every shape's colour first and every shape's depth after, which is the chip's order only when no shape's
     // depth result depends on an earlier shape of the run. serial = id of the run's pixel stamps; flat = all shapes at one depth so far; overlap = two shapes touched one pixel.
@@ -1081,6 +1082,8 @@ struct Gpu {
     bool ok = false;
     DkMemBlock code = nullptr;
     DkShader fs_wrap{}, wrap_resolve{};
+    DkShader fs_pal{};
+    bool fs_pal_ok = false;
     DkShader vs{}, fs{}, fs_dual{}, full_vs{}, load_z_fs{}, load_c_fs{}, store{}, store_z{}, display{};
     DkMemBlock desc_mem = nullptr;  // kDescs image descriptors, then one sampler descriptor
     DkImageDescriptor *img_desc = nullptr;
@@ -1172,6 +1175,11 @@ bool load_shaders(const char *dir) {
         offset += static_cast<std::uint32_t>(size);
         return true;
     };
+    {
+        const std::string pp = std::string(dir) + "/card_fs_pal.dksh";
+        if (std::FILE *pf = std::fopen(pp.c_str(), "rb")) { std::fclose(pf); g_gpu.fs_pal_ok = load("card_fs_pal", &g_gpu.fs_pal); }
+        std::fprintf(stderr, "[hw-live] card_fs_pal %s\n", g_gpu.fs_pal_ok ? "loaded" : "absent");
+    }
     return load("card_vs", &g_gpu.vs) && load("card_fs", &g_gpu.fs) && load("card_fs_dual", &g_gpu.fs_dual) && load("full_vs", &g_gpu.full_vs) && load("load_z_fs", &g_gpu.load_z_fs) &&
            load("load_c_fs", &g_gpu.load_c_fs) && load("card_store", &g_gpu.store) && load("card_store_z", &g_gpu.store_z) && load("card_display", &g_gpu.display) && ((g_wrapadd = os::env("PS2_GPU_HW_WRAPADD") != "0" && load("card_fs_wrap", &g_gpu.fs_wrap) && load("wrap_resolve_fs", &g_gpu.wrap_resolve)), true);
 }
@@ -2057,6 +2065,13 @@ bool batch(const LiveBatch &b) {
             w[41] |= 4u;
         }
     }
+    bool pal_batch = true;
+    for (std::uint32_t i = 0; i < nset && pal_batch; ++i) {
+        const std::uint32_t *w = LV.setups.data() + static_cast<std::size_t>(base + i) * kHwSetup;
+        const std::uint32_t tp = w[14];
+        const bool paletted = tp == 0x13u || tp == 0x1Bu || tp == 0x14u || tp == 0x24u || tp == 0x2Cu;
+        pal_batch = w[41] == 0u && (!(w[0] & 2u) || (paletted && w[24] == 0xFFFFFFFFu));
+    }
     const std::uint32_t run_first = static_cast<std::uint32_t>(LV.runs.size());
     Run cur;
     bool open = false;
@@ -2133,6 +2148,7 @@ bool batch(const LiveBatch &b) {
             }
             close();
             cur.look = l;
+            cur.pal = pal_batch;
             cur.first_vertex = static_cast<std::uint32_t>(LV.vertices.size());
             std::memcpy(cur.scissor, bx.v, sizeof cur.scissor);
             cur.raw_scissor[0] = rs[0], cur.raw_scissor[1] = rs[1];
@@ -2723,7 +2739,7 @@ void bind_gfx_shaders(Enc &e, int which) {
     if (e.shaders == which) return;
     const DkShader *s[2];
     s[0] = (which == 2 || which == 3 || which == 5) ? &g_gpu.full_vs : &g_gpu.vs;
-    s[1] = which == 0 ? &g_gpu.fs : which == 1 ? &g_gpu.fs_dual : which == 2 ? &g_gpu.load_c_fs : which == 3 ? &g_gpu.load_z_fs : which == 4 ? &g_gpu.fs_wrap : &g_gpu.wrap_resolve;
+    s[1] = which == 0 ? &g_gpu.fs : which == 1 ? &g_gpu.fs_dual : which == 2 ? &g_gpu.load_c_fs : which == 3 ? &g_gpu.load_z_fs : which == 4 ? &g_gpu.fs_wrap : which == 6 ? &g_gpu.fs_pal : &g_gpu.wrap_resolve;
     dkCmdBufBindShaders(e.cb, DkStageFlag_GraphicsMask, s, 2);
     e.shaders = which;
 }
@@ -2971,6 +2987,13 @@ void live_encode_deko(DkCmdBuf cb, std::uint32_t upto, bool (*room)(void *, std:
                             state();
                         }
                         apply(e, g, r.look, depth_only, alpha_only);
+                        if (g_gpu.fs_pal_ok) {
+                            static const int fpm = [] { const std::string v = os::env("PS2_GPU_HW_FSPAL"); return v.empty() ? 1 : std::atoi(v.c_str()); }();
+                            const bool on = fpm == 1 || (fpm == 2 && g_ctx.presents && ((g_ctx.presents() / 300) & 1));
+                            const bool dual_now = g_dual && r.look.alpha_two && !depth_only && !alpha_only;
+                            if (on && r.pal && !r.look.wrap && !dual_now) bind_gfx_shaders(e, 6);
+                            else if (e.shaders == 6) bind_gfx_shaders(e, dual_now ? 1 : 0);
+                        }
                         dkCmdBufDraw(cb, DkPrimitive_Triangles, vertices, 1, first, 0);
                         ++LV.st.draws;
                     };
