@@ -11,6 +11,9 @@
 #   GAME_LIB  the recompiled game library        (default build-switch-game/libps2game.a; built from your
 #             own disc, never committed: see docs/switch-build.md for the VU steps it needs)
 #   DEKO3D_LIB the folder with the release libdeko3d.a (default build-deko3d/lib, from scripts/build-deko3d.sh)
+#   PS2_PGO_GEN=1 for the first step of the profile-guided build: links host/pgo_dump.cpp and the profile library
+#             (PGO_RT_LIB, default build-pgo/libclang_rt.profile-aarch64.a, from scripts/build-profile-rt.sh) with a game
+#             library built with the CMake option PS2_PGO_GENERATE
 # Options: HWSRC=gpu_hw_stubs builds without the card path; CARD_SHADERS=source builds the shaders from
 # source (runtime/src/gs/gpu/card_shaders/build-all.sh) instead of staging the prebuilt set.
 cd "$(dirname "$0")" || exit 1
@@ -29,6 +32,7 @@ REL_LIB="${REL_LIB:-build-switch-rel/libps2runtime.a}"
 HOST_OBJ="${HOST_OBJ:-build-switch-host/obj}"
 GAME_LIB="${GAME_LIB:-build-switch-game/libps2game.a}"
 DEKO3D_LIB="${DEKO3D_LIB:-build-deko3d/lib}"
+PGO_RT_LIB="${PGO_RT_LIB:-build-pgo/libclang_rt.profile-aarch64.a}"
 HWSRC="${HWSRC:-hwdraw_deko}"
 OUT=build-switch-deko
 rm -rf $OUT/obj $OUT/hostobj
@@ -64,6 +68,12 @@ echo '=== host: menu, window, keys, cheats; entry and crash report ==='
 for t in window quickmenu keymap cheats; do cc host/$t.cpp $OUT/hostobj/host_$t.o $HOSTTU; done
 cc switch/switch_entry.cpp $OUT/obj/switch_entry.o $HOSTBASE
 cc host/switch_crash.cpp $OUT/obj/switch_crash.o $HOSTBASE
+PGO_LINK=""
+if [ "${PS2_PGO_GEN:-0}" = 1 ]; then
+    [ -f "$PGO_RT_LIB" ] || { echo "missing $PGO_RT_LIB (run scripts/build-profile-rt.sh first, or set PGO_RT_LIB)" >&2; exit 1; }
+    cc host/pgo_dump.cpp $OUT/obj/pgo_dump.o $HOSTBASE
+    PGO_LINK="$OUT/obj/pgo_dump.o $PGO_RT_LIB"
+fi
 if [ $fail -ne 0 ]; then echo 'DEKO_BUILD_FAILED_AT_COMPILE'; exit 1; fi
 
 echo '=== archive surgery ==='
@@ -77,7 +87,7 @@ echo '=== link ==='
 GPP=$DEVKITPRO/devkitA64/bin/aarch64-none-elf-g++
 $GPP -specs=$DEVKITPRO/libnx/switch.specs -march=armv8-a+fp+simd -mtune=cortex-a57 -mtp=soft -fPIE \
   $OUT/hostobj/*.o $OUT/obj/switch_entry.o $OUT/obj/switch_crash.o \
-  -Wl,--start-group "$GAME_LIB" $OUT/libps2runtime.a \
+  -Wl,--start-group "$GAME_LIB" $PGO_LINK $OUT/libps2runtime.a \
   $DEVKITPRO/portlibs/switch/lib/libSDL2.a \
   -L$DEVKITPRO/portlibs/switch/lib -L$DEKO3D_LIB -L$DEVKITPRO/libnx/lib \
   -lnx -lsysbase -ldeko3d -lEGL -lglapi -ldrm_nouveau -Wl,--end-group \

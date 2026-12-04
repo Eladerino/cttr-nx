@@ -29,6 +29,10 @@ option(PS2_NO_STORE_WATCH "Compile out the PS2_WATCH store watch" ${PS2_SWITCH})
 # the long generated functions) and direct access to external data (no GOT load for each guest global; the Switch NRO is one
 # position-independent image, so the linker resolves them directly).
 option(PS2_GAME_DIRECT_FLAGS "Game library: -mllvm -disable-constant-hoisting -fdirect-access-external-data" ${PS2_SWITCH})
+# Profile-guided game library, two steps (docs/switch-build.md): PS2_PGO_GENERATE builds it with counters, PS2_PGO_USE builds it
+# again with the merged profile of a run. The profile comes from your own game and is never committed.
+option(PS2_PGO_GENERATE "Game library: -fprofile-generate (profile-guided build, first step)" OFF)
+set(PS2_PGO_USE "" CACHE FILEPATH "Game library: -fprofile-use with this .profdata (profile-guided build, second step)")
 
 if(WIN32)
     add_link_options(-static-libgcc -static-libstdc++)
@@ -444,6 +448,14 @@ if(PS2_GENERATED)
     target_compile_options(ps2game PRIVATE -Wno-unused-label -Wno-unused-variable)
     if(PS2_GAME_DIRECT_FLAGS)
         target_compile_options(ps2game PRIVATE "SHELL:-mllvm -disable-constant-hoisting" -fdirect-access-external-data)
+    endif()
+    # value profiling is off in both steps: the bare-metal profile library (scripts/build-profile-rt.sh) does not collect it
+    if(PS2_PGO_GENERATE AND PS2_PGO_USE)
+        message(FATAL_ERROR "PS2_PGO_GENERATE and PS2_PGO_USE are the two steps of the profile-guided build: set only one of them")
+    elseif(PS2_PGO_GENERATE)
+        target_compile_options(ps2game PRIVATE -fprofile-generate "SHELL:-mllvm -disable-vp")
+    elseif(PS2_PGO_USE)
+        target_compile_options(ps2game PRIVATE "-fprofile-use=${PS2_PGO_USE}" "SHELL:-mllvm -disable-vp")
     endif()
 
     if(EMSCRIPTEN)

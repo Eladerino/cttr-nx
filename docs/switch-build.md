@@ -53,6 +53,17 @@ With `switch-toolchain.cmake` two CMake options are on by default:
   archive and the game library must be built with the option on as well.
 - `PS2_GAME_DIRECT_FLAGS` compiles the game library with `-mllvm -disable-constant-hoisting -fdirect-access-external-data`.
 
+## Profile-guided game library
+
+Optional, in two steps, with a profile made from your own game (it never goes into the repository):
+
+1. Build the game library with the CMake option `PS2_PGO_GENERATE=ON`, the profile library with `scripts/build-profile-rt.sh`
+   (compiler-rt's profile sources of the same LLVM release as the clang in use, fetched and checked by sha256), and the NRO with
+   `PS2_PGO_GEN=1 ./deko-build.sh`. It links `host/pgo_dump.cpp`, which writes the counters to
+   `sdmc:/switch/cttr-ps2/pgo-<n>.profraw` every 60 seconds (the newest file holds the whole run).
+2. Play the parts of the game to optimise, then `llvm-profdata merge -o game.profdata pgo-<n>.profraw` and build the game library
+   again with `PS2_PGO_USE=<path to game.profdata>` and the normal `./deko-build.sh`.
+
 ## The game library's VU code
 
 The game library is generated from your disc and is never committed, but the steps are:
