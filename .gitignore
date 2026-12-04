@@ -84,6 +84,7 @@ __pycache__/
 
 # Switch build output folders and experiment scratch (whole trees)
 /build-switch*/
+/build-deko3d/
 /spike-scratch/
 
 # Extractor build and output folders. The upstream .gitignore's /build/

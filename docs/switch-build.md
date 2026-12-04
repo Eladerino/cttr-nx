@@ -19,6 +19,9 @@ Inputs from the full build (override with `REL_LIB`, `HOST_OBJ`, `GAME_LIB`): `b
 `build-switch-host/obj/`, and `build-switch-game/libps2game.a`, the game library recompiled from your own disc. Nothing of
 the game is in this repository.
 
+It also links the release deko3d library from `scripts/build-deko3d.sh` (`build-deko3d/lib/libdeko3d.a`, override with
+`DEKO3D_LIB`): deko3d 0.5.0 with two local fixes, built with `-mtp=soft` (`switch/deko3d/README.md`).
+
 ## What it compiles
 
 - **Renderer**: `gs.cpp`, `gpu.cpp`, `tiles.cpp`, `hwstat.cpp` and the card path `hwdraw_deko.cpp` (draws on the GPU with

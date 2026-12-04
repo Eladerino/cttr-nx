@@ -10,6 +10,7 @@
 #   HOST_OBJ  the host object folder             (default build-switch-host/obj)
 #   GAME_LIB  the recompiled game library        (default build-switch-game/libps2game.a; built from your
 #             own disc, never committed: see docs/switch-build.md for the VU steps it needs)
+#   DEKO3D_LIB the folder with the release libdeko3d.a (default build-deko3d/lib, from scripts/build-deko3d.sh)
 # Options: HWSRC=gpu_hw_stubs builds without the card path; CARD_SHADERS=source builds the shaders from
 # source (runtime/src/gs/gpu/card_shaders/build-all.sh) instead of staging the prebuilt set.
 cd "$(dirname "$0")" || exit 1
@@ -27,11 +28,13 @@ DKA64="${DEVKITPRO}/devkitA64"
 REL_LIB="${REL_LIB:-build-switch-rel/libps2runtime.a}"
 HOST_OBJ="${HOST_OBJ:-build-switch-host/obj}"
 GAME_LIB="${GAME_LIB:-build-switch-game/libps2game.a}"
+DEKO3D_LIB="${DEKO3D_LIB:-build-deko3d/lib}"
 HWSRC="${HWSRC:-hwdraw_deko}"
 OUT=build-switch-deko
 rm -rf $OUT/obj $OUT/hostobj
 mkdir -p $OUT/obj $OUT/hostobj
 for f in "$REL_LIB" "$GAME_LIB"; do [ -f "$f" ] || { echo "missing $f (run the full build first, or set REL_LIB / GAME_LIB)" >&2; exit 1; }; done
+[ -f "$DEKO3D_LIB/libdeko3d.a" ] || { echo "missing $DEKO3D_LIB/libdeko3d.a (run scripts/build-deko3d.sh first, or set DEKO3D_LIB)" >&2; exit 1; }
 [ -d "$HOST_OBJ" ] || { echo "missing $HOST_OBJ (run the full build first, or set HOST_OBJ)" >&2; exit 1; }
 
 SYS="--target=aarch64-none-elf --sysroot=$DKA64/aarch64-none-elf -I$DKA64/aarch64-none-elf/include/c++/16.1.0 -I$DKA64/aarch64-none-elf/include/c++/16.1.0/aarch64-none-elf -I$DKA64/aarch64-none-elf/include -Wno-invalid-constexpr"
@@ -76,8 +79,8 @@ $GPP -specs=$DEVKITPRO/libnx/switch.specs -march=armv8-a+fp+simd -mtune=cortex-a
   $OUT/hostobj/*.o $OUT/obj/switch_entry.o $OUT/obj/switch_crash.o \
   -Wl,--start-group "$GAME_LIB" $OUT/libps2runtime.a \
   $DEVKITPRO/portlibs/switch/lib/libSDL2.a \
-  -L$DEVKITPRO/portlibs/switch/lib -L$DEVKITPRO/libnx/lib \
-  -lnx -lsysbase -ldeko3dd -lEGL -lglapi -ldrm_nouveau -Wl,--end-group \
+  -L$DEVKITPRO/portlibs/switch/lib -L$DEKO3D_LIB -L$DEVKITPRO/libnx/lib \
+  -lnx -lsysbase -ldeko3d -lEGL -lglapi -ldrm_nouveau -Wl,--end-group \
   -o $OUT/cttr-nx.elf 2> $OUT/link.txt
 echo "LINK_EXIT=$?"
 grep 'undefined' $OUT/link.txt | sed 's/.*undefined reference to //' | sort -u | head -40
