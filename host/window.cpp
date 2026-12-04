@@ -103,6 +103,26 @@ ps2sound::SoundPipe *g_pipe = nullptr;  // the game's sound: pushed by the emula
 SDL_GameController *g_pads[2] = {};
 // PS2_PAD_LOG=1 prints every change of what the two controller ports send to the game, and every rumble request
 bool g_pad_log = false;
+
+// --- pad routing: the ports follow the controllers that are actually driven ---
+//
+// SDL on Switch always lists 8 devices (one per npad slot) and open_pad used to take the first
+// two in enumeration order for the two guest ports. A PS2_PAD_LOG run showed that is wrong: a
+// virtual pad's presses reached neither assigned port, so its input was invisible even to the
+// host logger. Which npad slot a pad occupies is not visible from here, so the ports follow
+// ACTIVITY instead of enumeration order: every
+// game-controller device is opened as a candidate, and each frame the two ports are given to the
+// two most recently active distinct candidates (any button down, or any stick/trigger past a
+// quarter of its travel). With no activity yet the ranking is by device index, so a quiet boot
+// behaves exactly as before (devices 0 and 1). A device that becomes live later (a controller
+// plugged in after startup, the virtual pad attaching) takes a port as soon as it moves, with no
+// replug and no restart. If the virtual pad is on an npad slot SDL never reports, no candidate
+// ever shows activity and the ports stay on devices 0 and 1; the candidate lines below make
+// that visible in a PS2_PAD_LOG run instead of silent.
+static constexpr int kPadCandidates = 8;  // SDL on Switch lists 8 npad slots; a PC rarely has more
+SDL_GameController *g_pad_candidates[kPadCandidates] = {};
+int g_pad_device[kPadCandidates] = {};  // the SDL device index each candidate was opened from
+std::uint64_t g_pad_last_active[kPadCandidates] = {};  // SDL_GetTicks() of the last seen input, 0 = never
 std::uint32_t g_tex_w = 0, g_tex_h = 0;
 std::uint64_t g_last = 0;
 std::vector<std::uint32_t> g_pixels;
@@ -320,28 +340,72 @@ const char *pad_kind(SDL_GameController *pad) {
 
 const char *or_unknown(const char *name) { return name ? name : "a controller"; }
 
-// a new controller takes the first free port, the second one plugs in player 2
+// a new controller becomes a candidate for the two guest ports; route_pads() (called every
+// frame from poll()) gives the ports to the two most recently active candidates, so the first
+// two in enumeration order no longer win by default
 void open_pad(int device) {
     const SDL_JoystickID id = SDL_JoystickGetDeviceInstanceID(device);
-    for (SDL_GameController *pad : g_pads)
+    for (SDL_GameController *pad : g_pad_candidates)
         if (pad && SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(pad)) == id) return;
-    for (int port = 0; port < 2; ++port)
-        if (!g_pads[port]) {
-            g_pads[port] = SDL_GameControllerOpen(device);
-            if (g_pads[port]) std::fprintf(stderr, "[pad] %s (%s) in port %d\n", or_unknown(SDL_GameControllerName(g_pads[port])), pad_kind(g_pads[port]), port + 1);
-            else std::fprintf(stderr, "[pad] cannot open controller %d: %s\n", device, SDL_GetError());
+    for (int i = 0; i < kPadCandidates; ++i)
+        if (!g_pad_candidates[i]) {
+            g_pad_candidates[i] = SDL_GameControllerOpen(device);
+            if (g_pad_candidates[i]) {
+                g_pad_device[i] = device;
+                std::fprintf(stderr, "[pad] %s (%s) device %d is a candidate\n", or_unknown(SDL_GameControllerName(g_pad_candidates[i])), pad_kind(g_pad_candidates[i]), device);
+            } else std::fprintf(stderr, "[pad] cannot open controller %d: %s\n", device, SDL_GetError());
             return;
         }
-    std::fprintf(stderr, "[pad] %s is not used: both ports have a controller\n", or_unknown(SDL_GameControllerNameForIndex(device)));
+    std::fprintf(stderr, "[pad] %s is not used: no candidate slot is free\n", or_unknown(SDL_GameControllerNameForIndex(device)));
 }
 
 void close_pad(SDL_JoystickID id) {
-    for (int port = 0; port < 2; ++port) {
-        SDL_GameController *&pad = g_pads[port];
+    for (int i = 0; i < kPadCandidates; ++i) {
+        SDL_GameController *pad = g_pad_candidates[i];
         if (!pad || SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(pad)) != id) continue;
-        std::fprintf(stderr, "[pad] %s unplugged from port %d\n", or_unknown(SDL_GameControllerName(pad)), port + 1);
+        std::fprintf(stderr, "[pad] %s unplugged (was candidate %d)\n", or_unknown(SDL_GameControllerName(pad)), i);
         SDL_GameControllerClose(pad);
-        pad = nullptr;
+        g_pad_candidates[i] = nullptr;
+        g_pad_device[i] = 0;
+        g_pad_last_active[i] = 0;
+        for (int port = 0; port < 2; ++port)
+            if (g_pads[port] == pad) g_pads[port] = nullptr;  // route_pads() reassigns the port next frame
+    }
+}
+
+// every frame, give the two guest ports to the two most recently active distinct candidates.
+// Activity is any button held down or any stick/trigger past a quarter of its travel, read from
+// the fresh per-frame SDL state (SDL_PollEvent above already pumped it). A held button keeps
+// refreshing, so a hold keeps its port. The ranking is by the tick of the last activity, ties
+// broken by candidate index, so with no activity at all the ports are candidates 0 and 1, the
+// old behaviour. A change of assignment is logged.
+void route_pads() {
+    for (int i = 0; i < kPadCandidates; ++i) {
+        SDL_GameController *pad = g_pad_candidates[i];
+        if (!pad) continue;
+        bool active = false;
+        for (int b = 0; b < SDL_CONTROLLER_BUTTON_MAX && !active; ++b)
+            if (SDL_GameControllerGetButton(pad, static_cast<SDL_GameControllerButton>(b))) active = true;
+        for (int a = 0; a < SDL_CONTROLLER_AXIS_MAX && !active; ++a)
+            if (std::abs(static_cast<int>(SDL_GameControllerGetAxis(pad, static_cast<SDL_GameControllerAxis>(a)))) > 8000) active = true;
+        if (active) g_pad_last_active[i] = SDL_GetTicks();
+    }
+    int order[kPadCandidates];
+    for (int i = 0; i < kPadCandidates; ++i) order[i] = i;
+    std::sort(order, order + kPadCandidates, [](int a, int b) {
+        if (g_pad_last_active[a] != g_pad_last_active[b]) return g_pad_last_active[a] > g_pad_last_active[b];
+        return a < b;
+    });
+    int want[2] = {-1, -1};
+    int found = 0;
+    for (int k = 0; k < kPadCandidates && found < 2; ++k)
+        if (g_pad_candidates[order[k]]) want[found++] = order[k];
+    for (int port = 0; port < 2; ++port) {
+        SDL_GameController *next = want[port] >= 0 ? g_pad_candidates[want[port]] : nullptr;
+        if (g_pads[port] == next) continue;
+        if (next) std::fprintf(stderr, "[pad] %s (%s) device %d now drives port %d\n", or_unknown(SDL_GameControllerName(next)), pad_kind(next), g_pad_device[want[port]], port + 1);
+        else std::fprintf(stderr, "[pad] port %d has no controller now\n", port + 1);
+        g_pads[port] = next;
     }
 }
 
@@ -1758,6 +1822,7 @@ void poll() {
     }
     window_stage("reading the controllers");
     const auto after_events = ps2::hitch::on() ? ps2::hitch::Clock::now() : ps2::hitch::Clock::time_point{};
+    route_pads();
     poll_port(0);
     poll_port(1);
     show_notice();
