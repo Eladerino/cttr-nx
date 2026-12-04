@@ -41,6 +41,15 @@ variants) and `prebuilt/`, the 13 DKSH files the build stages by default (`SHA25
 `raster` / `raster_mip` rebuild byte-identical; `raster_lite` and `raster_tc` were compiled from earlier states of the `lite`
 and `tc` sources, so the prebuilt files stay the reference for those two until their sources are pinned again.
 
+## Build options
+
+With `switch-toolchain.cmake` two CMake options are on by default:
+
+- `PS2_NO_STORE_WATCH` compiles out the `PS2_WATCH` store watch (`ps2/memory.hpp`): `g_watch_on` becomes a constant false and the
+  check in every guest store folds away. `deko-build.sh` compiles its runtime units with the same define, so the Release runtime
+  archive and the game library must be built with the option on as well.
+- `PS2_GAME_DIRECT_FLAGS` compiles the game library with `-mllvm -disable-constant-hoisting -fdirect-access-external-data`.
+
 ## The game library's VU code
 
 The game library is generated from your disc and is never committed, but the steps are:

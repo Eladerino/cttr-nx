@@ -35,7 +35,7 @@ for f in "$REL_LIB" "$GAME_LIB"; do [ -f "$f" ] || { echo "missing $f (run the f
 [ -d "$HOST_OBJ" ] || { echo "missing $HOST_OBJ (run the full build first, or set HOST_OBJ)" >&2; exit 1; }
 
 SYS="--target=aarch64-none-elf --sysroot=$DKA64/aarch64-none-elf -I$DKA64/aarch64-none-elf/include/c++/16.1.0 -I$DKA64/aarch64-none-elf/include/c++/16.1.0/aarch64-none-elf -I$DKA64/aarch64-none-elf/include -Wno-invalid-constexpr"
-RTFLAGS="$SYS -DPS2_NO_LIVE=1 -DPS2_CONFIG_FILE=1 -DPS2_SOFT_TLS=1 -fPIE -O3 -DNDEBUG -std=gnu++20 -Wall -Wextra -I$PWD/recomp -I$PWD/runtime/include"
+RTFLAGS="$SYS -DPS2_NO_LIVE=1 -DPS2_CONFIG_FILE=1 -DPS2_SOFT_TLS=1 -fPIE -O3 -DNDEBUG -DPS2_NO_STORE_WATCH -std=gnu++20 -Wall -Wextra -I$PWD/recomp -I$PWD/runtime/include"
 DEKO="-DPS2_GPU -DPS2_DEKO -I$DEVKITPRO/libnx/include -I$PWD/runtime/src/gs/gpu/deko_include"
 HOSTBASE="$SYS -I$DEVKITPRO/libnx/include -std=gnu++20 -fPIE -O2 -DPS2_NO_LIVE=1 -DPS2_CONFIG_FILE=1 -DPS2_WINDOW=1 -D__SWITCH__ -DPS2_DEKO -I$PWD/runtime/include -I$PWD/runtime/src -I$PWD/host -I$DEVKITPRO/portlibs/switch/include/SDL2 -I$DEVKITPRO/portlibs/switch/include -D_REENTRANT"
 HOSTTU="$HOSTBASE -DPS2_SOFT_TLS=1"

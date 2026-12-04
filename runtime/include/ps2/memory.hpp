@@ -25,7 +25,11 @@ extern std::uint8_t g_spr[];
 #define PS2_SPR g_spr
 #endif
 
+#ifdef PS2_NO_STORE_WATCH
+inline constexpr bool g_watch_on = false;  // store watch compiled out (Switch build)
+#else
 extern bool g_watch_on;
+#endif
 extern std::uint32_t g_watch_base, g_watch_end;
 void watch_hit(std::uint32_t a, std::uint32_t v, const char *via);
 void watch_span(std::uint32_t a, std::uint32_t n, const char *via);

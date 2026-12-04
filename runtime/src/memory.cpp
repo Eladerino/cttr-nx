@@ -26,10 +26,13 @@ enum class Region { Ram, Scratchpad, Io, Vu, Rom, None };
 // A watchpoint for porting work: PS2_WATCH=base,len makes every write into
 // that range of main memory print itself, guest store or bulk copy, with the
 // frame and the cpu state at the time.
+#ifndef PS2_NO_STORE_WATCH
 bool g_watch_on = false;
+#endif
 std::uint32_t g_watch_base = 0, g_watch_end = 0;
 
 void init_watch() {
+#ifndef PS2_NO_STORE_WATCH
     if (const char *spec = std::getenv("PS2_WATCH")) {
         std::uint32_t base = 0, len = 0;
         if (std::sscanf(spec, "%x,%x", &base, &len) == 2 && len) {
@@ -39,6 +42,7 @@ void init_watch() {
             std::fprintf(stderr, "[watch] writes to 0x%08X..0x%08X will print\n", g_watch_base, g_watch_end);
         }
     }
+#endif
 }
 
 void watch_hit(std::uint32_t a, std::uint32_t v, const char *via) {

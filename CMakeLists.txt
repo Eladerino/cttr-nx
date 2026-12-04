@@ -16,6 +16,20 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(PS2_GENERATED "" CACHE PATH "Folder with the C++ generated for a game")
 set(PS2_RUNTIME_LIB "" CACHE FILEPATH "libps2runtime.a built earlier from this source tree (scripts/runtime.sh); a game links it instead of compiling the runtime again")
 
+# The Switch build (switch-toolchain.cmake: a Generic aarch64 target) turns the next options on by default; elsewhere they are off.
+if(CMAKE_SYSTEM_NAME STREQUAL "Generic" AND CMAKE_SYSTEM_PROCESSOR STREQUAL "aarch64")
+    set(PS2_SWITCH ON)
+else()
+    set(PS2_SWITCH OFF)
+endif()
+# The PS2_WATCH store watch (ps2/memory.hpp) compiled out: g_watch_on becomes a constant false, so the check in every guest store
+# folds away. A prebuilt PS2_RUNTIME_LIB must have been built with the same setting.
+option(PS2_NO_STORE_WATCH "Compile out the PS2_WATCH store watch" ${PS2_SWITCH})
+# Game library code generation: no constant hoisting (the hoisted guest addresses cost more registers and spills than they save in
+# the long generated functions) and direct access to external data (no GOT load for each guest global; the Switch NRO is one
+# position-independent image, so the linker resolves them directly).
+option(PS2_GAME_DIRECT_FLAGS "Game library: -mllvm -disable-constant-hoisting -fdirect-access-external-data" ${PS2_SWITCH})
+
 if(WIN32)
     add_link_options(-static-libgcc -static-libstdc++)
 endif()
@@ -112,6 +126,9 @@ if(NOT WIN32 AND NOT EMSCRIPTEN)
     target_link_libraries(ps2runtime ${PS2_API} ${CMAKE_DL_LIBS})  # vu_live.cpp loads libraries with dlopen
 endif()
 target_include_directories(ps2runtime ${PS2_API} "${CMAKE_CURRENT_SOURCE_DIR}/runtime/include")
+if(PS2_NO_STORE_WATCH)
+    target_compile_definitions(ps2runtime ${PS2_API} PS2_NO_STORE_WATCH)
+endif()
 
 # the IOP thread manager tested through a synthetic module, no game needed: ninja ps2thbasetest
 if(NOT EMSCRIPTEN)
@@ -425,6 +442,9 @@ if(PS2_GENERATED)
     target_include_directories(ps2game PRIVATE "${PS2_GENERATED}")
     target_link_libraries(ps2game PUBLIC ps2runtime)
     target_compile_options(ps2game PRIVATE -Wno-unused-label -Wno-unused-variable)
+    if(PS2_GAME_DIRECT_FLAGS)
+        target_compile_options(ps2game PRIVATE "SHELL:-mllvm -disable-constant-hoisting" -fdirect-access-external-data)
+    endif()
 
     if(EMSCRIPTEN)
         set(PS2_WEB_ELF "" CACHE FILEPATH "Game executable preloaded as /game/core.elf")
