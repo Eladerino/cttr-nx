@@ -74,3 +74,24 @@ The game library is generated from your disc and is never committed, but the ste
    back through the interpreter.
 4. Compile the result into the game library with `runtime/include/ps2/vu_ops.hpp` (its AArch64 path sets FPCR.FZ for the VU's
    denormals-are-zero behaviour).
+
+### Regenerating the resting VU1 table
+
+The resting game library's VU1 table was not made by the generator line in `recomp/`. It is reproduced only by a
+pinned generator build and a fixed compile recipe, recorded here because the inputs and outputs are game-derived
+and never enter this repository:
+
+1. Take the recorded VU1 microprogram images of the resting capture set (recorded with `PS2_VU_RECORD`).
+2. Run the pinned generator `vurecomp-v13` (sha256 `d26575c405730218768fe18f6f55d452ad031245120b69d39ce1d75497c57845`)
+   over the recordings and keep its plain output: 11 `vu1_*.cpp` sources and a `vu1_table.cpp` of 167 programs.
+   Do not run the localdisp pass of step 3 above on it. With the compile recipe of step 3, the pinned build
+   reproduces the previous resting objects 11 of 11 byte-identical; the current `recomp/vurecomp_gen.cpp` line,
+   the v14 build, and any localdisp variant manage 1 of 11 or fewer, so none of them can regenerate the resting
+   table.
+3. Compile the generated sources with clang 23.1.5 (the llvm-mingw build used for the game library):
+   `--target=aarch64-none-elf`, the devkitA64 sysroot, `-O3 -std=gnu++20 -fPIE -DPS2_NO_LIVE=1 -DPS2_CONFIG_FILE=1`,
+   and an include overlay ahead of `runtime/include` whose copy of `ps2/vu_ops.hpp` carries the `PS2_VU_DAZ` gate
+   (the vudaz overlay). This produces 12 objects: the 11 program objects and the table object.
+4. Swap them into the profile-guided game library: delete its 11 `rvu1` members and add the 12 regenerated
+   objects. Every other member stays byte-identical and in the same order, and the swapped library's table
+   still holds 167 programs.
