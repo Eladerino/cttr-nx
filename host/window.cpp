@@ -1056,7 +1056,7 @@ void menu_paint(bool show_again = true) {
         v.widescreen_on = ps2::os::env("PS2_WIDESCREEN") != "0";
         v.pace = ps2::os::env("PS2_PACE").empty() ? "30" : ps2::os::env("PS2_PACE");
         v.deinterlace_on = ps2::os::env("PS2_NO_DEINTERLACE") != "1";
-        v.menu_pit_board = ps2::os::env("PS2_MENU_STYLE") == "pit";
+        v.menu_cartoon = ps2::os::env("PS2_MENU_STYLE") == "cartoon";
         v.renderer_gpu = ps2::os::env("PS2_GS") != "off";  // the Renderer row's chip: the config value, what the next start applies (not the renderer in force — that is v.session below)
         v.mipmaps_on = ps2::os::env("PS2_MIPMAP") != "0";
         v.decode_on = ps2::os::env("PS2_DECODE") != "0";
@@ -1392,7 +1392,7 @@ void menu_command(quickmenu::Command c, int step) {
     case Command::pace: menu_set_config("PS2_PACE", ps2::os::env("PS2_PACE") == "60" ? "30" : "60"); break;
     case Command::deinterlace: menu_flip_config("PS2_NO_DEINTERLACE", -1); break;
     // Unlike the rows above, the look is the menu's own: the next panel is drawn from the store, so it changes at once.
-    case Command::menu_style: menu_set_config("PS2_MENU_STYLE", ps2::os::env("PS2_MENU_STYLE") == "pit" ? "classic" : "pit"); break;
+    case Command::menu_style: menu_set_config("PS2_MENU_STYLE", ps2::os::env("PS2_MENU_STYLE") == "cartoon" ? "classic" : "cartoon"); break;
     case Command::renderer: menu_set_config("PS2_GS", ps2::os::env("PS2_GS") == "off" ? "gpu" : "off"); break;
     case Command::mipmaps: menu_flip_config("PS2_MIPMAP", 0); break;
     case Command::decode: menu_flip_config("PS2_DECODE", 0); break;

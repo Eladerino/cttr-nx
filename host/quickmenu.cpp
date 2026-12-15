@@ -266,11 +266,15 @@ constexpr std::uint32_t kPanel = rgba(20, 24, 29, 238), kPanel2 = rgba(28, 35, 4
                         kTabHole = rgba(11, 13, 16, 255), kTabHoleEdge = rgba(74, 90, 102, 255), kChipBg = rgba(42, 51, 61, 255),
                         kBadgeBg = rgba(74, 46, 18, 255), kWumpaRed = rgba(227, 62, 43, 255), kWumpaLight = rgba(255, 138, 112, 255),
                         kWumpaDark = rgba(183, 42, 27, 255), kLeaf = rgba(88, 185, 71, 255), kClear = rgba(0, 0, 0, 0);
-// The Pit board look (PS2_MENU_STYLE=pit) adds only these. Asphalt is the selected row's band; the board is the help
-// panel's near-black, dark enough that the help text can go up to kTitle and still read on the handheld screen,
-// which kHintText on kPanel2 did not; the lane is the dashed line painted down the selected row.
-constexpr std::uint32_t kAsphalt = rgba(46, 50, 55, 255), kBoard = rgba(13, 15, 18, 255), kLane = rgba(255, 214, 64, 255),
-                        kChecker = rgba(236, 240, 243, 255), kLampOff = rgba(58, 40, 36, 255),
+// The Cartoon look (PS2_MENU_STYLE=cartoon) adds only these: a warm dusk purple behind everything, a dark brown ink
+// for every outline (the bold cartoon keyline), a cream sign for help, and a yellow-to-orange band for the selected row.
+// All drawn by the port; nothing here is sampled from the game.
+constexpr std::uint32_t kToonSkyTop = rgba(70, 46, 128, 246), kToonSkyBottom = rgba(34, 30, 86, 246), kToonSpot = rgba(84, 60, 146, 246),
+                        kToonInk = rgba(44, 20, 12, 255), kToonShade = rgba(18, 10, 30, 200), kToonRows = rgba(50, 34, 100, 255),
+                        kToonCream = rgba(255, 243, 214, 255), kToonCreamDark = rgba(232, 208, 160, 255), kToonBrown = rgba(78, 44, 24, 255),
+                        kToonTan = rgba(150, 110, 78, 255), kToonYellow = rgba(255, 214, 58, 255), kToonOrange = rgba(255, 138, 28, 255),
+                        kToonLabel = rgba(248, 240, 255, 255), kToonLilac = rgba(204, 190, 240, 255), kToonTab = rgba(104, 74, 164, 255),
+                        kToonRed = rgba(222, 62, 40, 255), kToonRust = rgba(190, 78, 12, 255), kToonShine = rgba(255, 255, 255, 255),
                         kCrate = rgba(196, 122, 52, 255), kCrateDark = rgba(110, 58, 22, 255), kCrateLight = rgba(236, 170, 92, 255);
 
 // --- Wumpa selection marker: loaded at runtime from the user's own game files ---
@@ -714,6 +718,73 @@ struct Canvas {
             x += 6 * s;
         }
     }
+    // --- Cartoon look helpers ---
+    // A rounded box, filled one row at a time from the corner circle (radius r), with a top-to-bottom colour mix.
+    void round_fill(int x, int y, int w, int h, int r, std::uint32_t top, std::uint32_t bottom) {
+        r = std::max(0, std::min(r, std::min(w, h) / 2));
+        for (int j = 0; j < h; ++j) {
+            int inset = 0;
+            const int k = j < r ? r - j : (j >= h - r ? j - (h - r) + 1 : 0);
+            if (k > 0) inset = r - static_cast<int>(std::sqrt(std::max(0.0, static_cast<double>(r * r) - (k - 0.5) * (k - 0.5))));
+            const int d = h > 1 ? h - 1 : 1;
+            const auto mix = [&](int sh) {
+                const int a = static_cast<int>((top >> sh) & 0xFFu), b = static_cast<int>((bottom >> sh) & 0xFFu);
+                return static_cast<std::uint32_t>((a * (d - j) + b * j) / d) << sh;
+            };
+            fill(x + inset, y + j, w - 2 * inset, 1, mix(0) | mix(8) | mix(16) | mix(24));
+        }
+    }
+    void round_fill(int x, int y, int w, int h, int r, std::uint32_t color) { round_fill(x, y, w, h, r, color, color); }
+    // The cartoon box: a soft shadow down-right, a dark ink outline t thick, then the face. Every panel, tab and chip
+    // in the Cartoon look is one of these, which is most of what makes it read hand-inked rather than ruled.
+    void toon_box(int x, int y, int w, int h, int r, int t, std::uint32_t face_top, std::uint32_t face_bottom, int shadow) {
+        if (shadow > 0) round_fill(x + shadow, y + shadow, w, h, r, kToonShade);
+        round_fill(x, y, w, h, r, kToonInk);
+        round_fill(x + t, y + t, w - 2 * t, h - 2 * t, std::max(0, r - t), face_top, face_bottom);
+    }
+    void toon_box(int x, int y, int w, int h, int r, int t, std::uint32_t face, int shadow) { toon_box(x, y, w, h, r, t, face, face, shadow); }
+    // Bubble letters: every lit pixel of the 5 x 8 font becomes a disc, so the pixel font reads as fat, rounded, inked
+    // lettering. Three passes: a shadow, the ink outline, then the face. `bounce` lifts every other letter by that many
+    // window px and `tilt` (window px per letter) walks the baseline up or down, for the hand-lettered wobble.
+    // Advance stays 6 font px, so width_of() still measures it.
+    void bubble(int x, int y, int s, const std::string &line, std::uint32_t face, int bounce = 0, int tilt = 0) {
+        const int rf = std::max(1, s * 6 / 10), ri = rf + std::max(1, s / 2), sh = std::max(1, s / 2);
+        for (int pass = 0; pass < 3; ++pass) {
+            int lx = x, i = 0;
+            for (unsigned c : letters(line)) {
+                const char *glyph = glyph_of(c);
+                const int ly = y + ((i % 2) ? -bounce : 0) + i * tilt;
+                for (int row = 0; row < 8; ++row)
+                    for (int col = 0; col < 5; ++col) {
+                        if (glyph[row * 6 + col] != '#') continue;
+                        const int cx = lx + col * s + s / 2, cy = ly + row * s + s / 2;
+                        if (pass == 0) disc(cx + sh, cy + sh, ri, kToonShade);
+                        else if (pass == 1) disc(cx, cy, ri, kToonInk);
+                        else {  // the face: the pixel square plus a disc, so neighbouring pixels always merge (no dotted look)
+                            fill(lx + col * s, ly + row * s, s, s, face);
+                            disc(cx, cy, rf, face);
+                        }
+                    }
+                lx += 6 * s;
+                ++i;
+            }
+        }
+    }
+    // a lamp with an ink ring and a white glint, top-left (the start lights, toon style)
+    void toon_lamp(int cx, int cy, int r, std::uint32_t color, int s) {
+        disc(cx, cy, r + std::max(1, s / 2), kToonInk);
+        disc(cx, cy, r, color);
+        disc(cx - r / 3, cy - r / 3, std::max(1, r / 3), kToonShine);
+    }
+    // a little wooden crate, inked (the tab's page number sits on it)
+    void crate(int bx, int by, int bw, int s) {
+        round_fill(bx, by, bw, bw, s, kToonInk);
+        round_fill(bx + s / 2 + 1, by + s / 2 + 1, bw - s - 2, bw - s - 2, s / 2, kCrate);
+        fill(bx + s, by + s, bw - 2 * s, std::max(1, s / 2), kCrateLight);
+        fill(bx + s, by + bw / 2, bw - 2 * s, std::max(1, s / 3), kCrateDark);
+        for (const int cx : {bx + s, bx + bw - 2 * s})
+            for (const int cy : {by + s, by + bw - 2 * s}) fill(cx, cy, s, s, kCrateDark);
+    }
 };
 
 // The skin splits each row into a label, an optional value chip and an optional RESTART badge (§1.8 / E9).
@@ -806,7 +877,7 @@ std::string entry_value(Command c, const Values &v) {
     case Command::widescreen: return "< " + (v.widescreen_on ? on : off) + " >";
     case Command::pace: return "< " + std::string(v.pace == "60" ? tr("Double 60", "Dobles 60") : tr("Native 30", "Nativos 30")) + " >";
     case Command::deinterlace: return "< " + (v.deinterlace_on ? on : off) + " >";
-    case Command::menu_style: return "< " + std::string(v.menu_pit_board ? tr("Pit board", "Pizarra") : tr("Classic", "Clásico")) + " >";
+    case Command::menu_style: return "< " + std::string(v.menu_cartoon ? tr("Cartoon", "Animado") : tr("Classic", "Clásico")) + " >";
     case Command::renderer: return "< " + std::string(v.renderer_gpu ? "GPU" : tr("CPU software", "CPU por programa")) + " >";
     case Command::mipmaps: return "< " + (v.mipmaps_on ? on : off) + " >";
     case Command::decode: return "< " + (v.decode_on ? on : off) + " >";
@@ -859,8 +930,8 @@ std::string help_text(Command c) {
     case Command::look: return tr("How the picture is smoothed. Applies at once.", "Cómo se suaviza la imagen. Se aplica al momento.");
     case Command::pace: return tr("Native 30 is the safe speed. Double 60 needs twice the work.", "Nativos 30 es la velocidad segura. Dobles 60 necesita el doble de trabajo.");
     case Command::deinterlace: return tr("Smooths interlaced pictures.", "Suaviza las imágenes entrelazadas.");
-    case Command::menu_style: return tr("How this menu looks. Pit board adds the race dressing and puts help on a brighter board. Changes at once.",
-                                        "Cómo se ve este menú. Pizarra añade la decoración de carrera y pone la ayuda en una pizarra más clara. Cambia al momento.");
+    case Command::menu_style: return tr("How this menu looks. Cartoon is rounder, warmer and bouncier, with help on a cream sign. Changes at once.",
+                                        "Cómo se ve este menú. Animado es más redondo, cálido y alegre, con la ayuda en un cartel crema. Cambia al momento.");
     case Command::renderer: return tr("GPU draws with the deko painter. CPU software is the compatibility fallback: complete, and much slower.", "La GPU dibuja con el pintor deko. CPU por programa es la alternativa de compatibilidad: completa, y mucho más lenta.");
     case Command::scale: return tr("Inner resolution. 1x is the safe value.", "Resolución interna. 1x es el valor seguro.");
     case Command::mipmaps: return tr("Smaller copies of textures for far away.", "Copias pequeñas de las texturas para lo lejano.");
@@ -1319,6 +1390,10 @@ void Menu::draw(int window_width, int window_height, const Values &values, Pictu
         draw_keys(window_width, window_height, values, out);
         return;
     }
+    if (values.menu_cartoon) {  // the Cartoon look (PS2_MENU_STYLE=cartoon) is its own painter over the same geometry
+        draw_cartoon(window_width, window_height, values, out);
+        return;
+    }
     const int page = page_index(), rows = page_row_count(page), sel_row = page_row_of_selectable(page, selected_);
     // Geometry in font pixels (E6): the panel is content-sized and centred. Rows panel 60% of content, help the
     // rest with an 8-font-px gap; body height is fixed at the tallest page (13 rows: CHEATS, bottom 202) so `s`
@@ -1341,21 +1416,6 @@ void Menu::draw(int window_width, int window_height, const Values &values, Pictu
     out.rgba.assign(static_cast<std::size_t>(out.width) * out.height, kPanel);
     Canvas c{out};
     c.frame_box(s);
-    // Both looks share every position below, so a row, a tab or a click lands in the same place in either; Pit board
-    // only paints differently. That keeps select_at() and the A/B pictures honest.
-    const bool pit = values.menu_pit_board;
-    if (pit) {  // a dark keyline just inside the orange frame, the bold-outline look of the game's own menus
-        c.fill(s, s, out.width - 2 * s, s / 2 + 1, kFrameDark);
-        c.fill(s, out.height - s - (s / 2 + 1), out.width - 2 * s, s / 2 + 1, kFrameDark);
-        c.fill(s, s, s / 2 + 1, out.height - 2 * s, kFrameDark);
-        c.fill(out.width - s - (s / 2 + 1), s, s / 2 + 1, out.height - 2 * s, kFrameDark);
-    }
-    if (pit) {  // a checkered strip along the top, in the pad above the title (2 rows of 2-font-px squares)
-        const int sq = 2 * s, y0 = s + s / 2;
-        for (int row = 0; row < 2; ++row)
-            for (int i = 0, x = s; x < out.width - s; ++i, x += sq)
-                if ((i + row) % 2 == 0) c.fill(x, y0 + row * sq, std::min(sq, out.width - s - x), sq, kChecker);
-    }
     const int text_x = (pad + bar_pad) * s;
     int y = pad * s;
     // Header (E3): title at 2x scale, CTTR near-white, NX orange; the entrant line on the same baseline.
@@ -1369,16 +1429,10 @@ void Menu::draw(int window_width, int window_height, const Values &values, Pictu
         c.capsule(hx, hy, hw, hh, kEdge);
         c.capsule(hx + 1, hy + 1, hw - 2, hh - 2, kTabHole);
         const int cx0 = hx + 5 * s + lamp_r;
-        // Pit board: the lights have counted down, so red and amber are out and the green one says GO.
-        c.disc(cx0, cy, lamp_r, pit ? kLampOff : kWumpaRed);
-        c.disc(cx0 + 11 * s, cy, lamp_r, pit ? kLampOff : kAmber);
+        c.disc(cx0, cy, lamp_r, kWumpaRed);
+        c.disc(cx0 + 11 * s, cy, lamp_r, kAmber);
         c.disc(cx0 + 22 * s, cy, lamp_r, kLeaf);
-        int rule_x = hx + hw + 6 * s;
-        if (pit) {
-            c.text(rule_x, hy + 2 * s, s, "GO", kLeaf);
-            rule_x += width_of("GO ") * 6 * s;
-        }
-        c.fill(rule_x, cy, out.width - pad * s - rule_x, 1, pit ? kFrameDark : kEdge);
+        c.fill(hx + hw + 6 * s, cy, out.width - pad * s - (hx + hw + 6 * s), 1, kEdge);
     }
     y += 12 * s + 2 * s;
     // Page tabs (E5): punched-tag pills, hole + ring, active orange with dark text.
@@ -1388,24 +1442,10 @@ void Menu::draw(int window_width, int window_height, const Values &values, Pictu
             const std::string tab = page_tab(p);
             const bool active = p == page;
             const int pill_w = (14 + width_of(tab) * 6 + 14) * s, pill_h = 12 * s;
-            if (pit) {
-                // a race-number board: square plate, and the page's number on a white roundel where the punched hole was
-                c.fill(tx, y, pill_w, pill_h, active ? kFrameDark : kEdge);
-                c.fill(tx + 1, y + 1, pill_w - 2, pill_h - 2, active ? kAccent : kTabBg);
-                // the page number stencilled on a little wooden crate: planks, a dark rim and the corner straps
-                const int bx = tx + 2 * s, by = y + s, bw = 10 * s, bh = 10 * s;
-                c.fill(bx, by, bw, bh, kCrateDark);
-                c.fill(bx + s, by + s, bw - 2 * s, bh - 2 * s, kCrate);
-                c.fill(bx + s, by + s, bw - 2 * s, s / 2 + 1, kCrateLight);
-                for (const int cx : {bx + s, bx + bw - 2 * s})
-                    for (const int cy : {by + s, by + bh - 2 * s}) c.fill(cx, cy, s, s, kCrateDark);
-                c.text(bx + 2 * s + s / 2, by + s, s, std::to_string(p + 1), kPanel);
-            } else {
             c.capsule(tx, y, pill_w, pill_h, active ? kFrameDark : kEdge);
             c.capsule(tx + 1, y + 1, pill_w - 2, pill_h - 2, active ? kAccent : kTabBg);
             c.disc(tx + 7 * s, y + 6 * s, 7 * s / 2, active ? kFrameDark : kTabHoleEdge);
             c.disc(tx + 7 * s, y + 6 * s, 5 * s / 2, kTabHole);
-            }
             c.text(tx + 14 * s, y + 2 * s, s, tab, active ? kPanel : kDim);
             tx += pill_w + 5 * s;
         }
@@ -1416,16 +1456,9 @@ void Menu::draw(int window_width, int window_height, const Values &values, Pictu
     const int rows_x = body_x, rows_w_px = rows_w * s;
     const int help_x = body_x + (rows_w + gap_cols) * s, help_w_px = help_w * s;
     c.fill(rows_x, body_y, rows_w_px, body_h * s, kPanel2);
-    if (pit) {
-        // Pit board drops the dashed borders (with the frame they read as double lines) and puts help on the board:
-        // an orange plate around a near-black face, its header strip carrying the row's name.
-        c.fill(help_x, body_y, help_w_px, body_h * s, kAccent);
-        c.fill(help_x + 2 * s, body_y + 14 * s, help_w_px - 4 * s, body_h * s - 16 * s, kBoard);
-    } else {
     c.dash_rect(rows_x, body_y, rows_w_px, body_h * s, s, kEdge);
     c.fill(help_x, body_y, help_w_px, body_h * s, kPanel2);
     c.dash_rect(help_x, body_y, help_w_px, body_h * s, s, kEdge);
-    }
     const int rows_ix = rows_x + sub_pad * s, rows_iw = rows_w_px - 2 * sub_pad * s;
     const int row_text_x = rows_ix + 22 * s, marker_x = rows_ix + 4 * s;
     const int centre = page_centre_offset(page);  // Direction A: rows vertically centred in the body
@@ -1441,16 +1474,9 @@ void Menu::draw(int window_width, int window_height, const Values &values, Pictu
         }
         const Command cmd = page_row_command(page, r);
         const bool lit = r == sel_row;
-        if (lit && pit) {  // a stretch of asphalt with a dashed lane line down its middle, under the label
-            c.fill(rows_ix + 2, ry + 2, rows_iw, bar_h * s, kTabHole);
-            c.fill(rows_ix, ry, rows_iw, bar_h * s, kAsphalt);
-            for (int x = rows_ix + 22 * s, i = 0; x < rows_ix + rows_iw - 2 * s; x += 4 * s, ++i)
-                if (i % 2 == 0) c.fill(x, ry + bar_h * s - 2 * s, std::min(4 * s, rows_ix + rows_iw - 2 * s - x), s, kLane);
-            c.fill(rows_ix, ry, 3 * s, bar_h * s, kAccent);
-        }
-        if (lit && !pit) c.capsule(rows_ix + 2, ry + 2, rows_iw, bar_h * s, kTabHole);  // band shadow, 2 px down-right behind the band (JSRF +2u), capsule like the band (mock ::before)
-        if (lit && !pit) c.capsule(rows_ix, ry, rows_iw, bar_h * s, kBarTop, kBarBottom);  // Direction A: capsule band + stepped vertical gradient (mock #3A4D5A -> #2A3844)
-        if (lit && !pit) {  // orange chunk at the band head (JSRF 3u): the band's left 3 font px, its left edge following the capsule curve (mock border-radius 999px 0 0 999px)
+        if (lit) c.capsule(rows_ix + 2, ry + 2, rows_iw, bar_h * s, kTabHole);  // band shadow, 2 px down-right behind the band (JSRF +2u), capsule like the band (mock ::before)
+        if (lit) c.capsule(rows_ix, ry, rows_iw, bar_h * s, kBarTop, kBarBottom);  // Direction A: capsule band + stepped vertical gradient (mock #3A4D5A -> #2A3844)
+        if (lit) {  // orange chunk at the band head (JSRF 3u): the band's left 3 font px, its left edge following the capsule curve (mock border-radius 999px 0 0 999px)
             const int cr = bar_h * s / 2;  // 14 window px
             for (int j = 0; j < bar_h * s; ++j) {
                 const double dy = (j + 0.5) - cr;
@@ -1474,13 +1500,8 @@ void Menu::draw(int window_width, int window_height, const Values &values, Pictu
         if (!value.empty()) {
             const int chip_w = (width_of(value) * 6 + 2 * 5) * s;
             const int chip_x = chip_right - chip_w;
-            if (pit) {  // an amber timing-screen box: square, black face, dark orange rim
-                c.fill(chip_x, ry + 2 * s, chip_w, 10 * s, kFrameDark);
-                c.fill(chip_x + 1, ry + 2 * s + 1, chip_w - 2, 10 * s - 2, kTabHole);
-            } else {
             c.capsule(chip_x, ry + 2 * s, chip_w, 10 * s, kEdge);
             c.capsule(chip_x + 1, ry + 2 * s + 1, chip_w - 2, 10 * s - 2, kChipBg);
-            }
             c.text(chip_x + 5 * s, ry + 3 * s, s, value, kAmber);
             chip_right = chip_x - 2 * s;
         }
@@ -1505,19 +1526,10 @@ void Menu::draw(int window_width, int window_height, const Values &values, Pictu
             heading = upper_label(entry_label(sel_cmd, values, quit_armed_));
             body = help_text(sel_cmd);
         }
-        if (pit) {
-            // The header strip is 14 font px of the orange plate: "PIT BOARD" is left out when the row's name is
-            // long, so the name never runs off the board.
-            const int fit = help_iw / (6 * s);
-            const std::string board = width_of("PIT: " + heading) <= fit ? "PIT: " + heading : heading;
-            c.text(help_ix, body_y + 3 * s, s, board, kPanel);
-            hy = body_y + 14 * s + 5 * s;
-        } else {
         c.text(help_ix, hy, s, heading, kTitle);
         hy += 8 * s + 4 * s;
-        }
         for (const std::string &line : wrap(body, help_iw / (6 * s))) {
-            c.text(help_ix, hy, s, line, pit ? kTitle : kHintText);
+            c.text(help_ix, hy, s, line, kHintText);
             hy += 10 * s;
         }
         if (has_restart_badge(sel_cmd, values)) {
@@ -1535,7 +1547,7 @@ void Menu::draw(int window_width, int window_height, const Values &values, Pictu
             const std::vector<std::string> ilines = wrap(page_intro(page), help_iw / (6 * s));
             const int intro_h = 1 + 4 * s + 8 * s + 4 * s + 10 * s * static_cast<int>(ilines.size());
             int iy = body_y + body_h * s - 6 * s - intro_h;
-            c.fill(help_ix, iy, help_iw, 1, pit ? kFrameDark : kEdge);
+            c.fill(help_ix, iy, help_iw, 1, kEdge);
             iy += 1 + 4 * s;
             c.text(help_ix, iy, s, page_tab(page), kAccent);
             iy += 8 * s + 4 * s;
@@ -1570,6 +1582,178 @@ void Menu::draw(int window_width, int window_height, const Values &values, Pictu
     // Centred modal widget (#18): drawn last, over the menu, only while open. Content comes from open_modal();
     // the cheats worker opens it with the "BEFORE YOU CHEAT" text. Input stays trapped (see the guards in
     // move/page_step/choose/side/select_at) until modal_choose()/modal_cancel() closes it.
+    if (modal_.open) draw_modal(out, s);
+}
+
+// The Cartoon look. Every position here is draw()'s (the same constants and the same row/tab arithmetic), so a row,
+// a tab or a tap lands in the same place in either look and select_at() needs nothing new; only the paint differs.
+// Where draw() rules lines and squares, this inks rounded shapes with a soft drop shadow, letters the headings in
+// fat bubble type that bounces a little, and warms the palette from charcoal to dusk purple, orange and cream.
+void Menu::draw_cartoon(int window_width, int window_height, const Values &values, Picture &out) {
+    const int page = page_index(), rows = page_row_count(page), sel_row = page_row_of_selectable(page, selected_);
+    const int pad = 8, bar_h = 14, bar_pad = 5, content_w = 552, rows_w = 331, gap_cols = 8, help_w = content_w - rows_w - gap_cols,
+              sub_pad = 4, body_h = kBodyH;
+    const int units_w = 2 * pad + content_w;
+    const int units_h = pad + 16 + 2 + 12 + 2 + 12 + 2 + body_h + 6 + 1 + 6 + 10 + pad;
+    const int s = std::clamp(std::min(window_height * 4 / 5 / units_h, window_width * 23 / 25 / units_w), 1, 6);
+    out.width = units_w * s;
+    out.height = units_h * s;
+    out.x = std::max(0, (window_width - out.width) / 2);
+    out.y = std::max(0, (window_height - out.height) / 2);
+    out.rgba.assign(static_cast<std::size_t>(out.width) * out.height, kClear);
+    Canvas c{out};
+    // The panel: a fat orange frame inked inside and out, round-cornered, over a dusk-purple sky with a few soft spots.
+    const int corner = 9 * s;
+    c.round_fill(0, 0, out.width, out.height, corner, kToonInk);
+    c.round_fill(s / 2 + 1, s / 2 + 1, out.width - s - 2, out.height - s - 2, corner - s / 2, kToonYellow, kToonOrange);
+    const int inner = 2 * s;
+    c.round_fill(inner, inner, out.width - 2 * inner, out.height - 2 * inner, corner - 2 * s, kToonInk);
+    const int sky = inner + s / 2 + 1;
+    c.round_fill(sky, sky, out.width - 2 * sky, out.height - 2 * sky, corner - 3 * s, kToonSkyTop, kToonSkyBottom);
+    {  // big faint spots, fixed places: texture without a grid (they sit behind everything and keep contrast low)
+        static const int kSpots[][3] = {{538, 32, 22}, {470, 277, 7}, {372, 28, 9}};  // each kept inside the sky
+        for (const auto &sp : kSpots) c.disc(sp[0] * s, sp[1] * s, sp[2] * s, kToonSpot);
+    }
+    const int text_x = (pad + bar_pad) * s;
+    int y = pad * s;
+    // Header: CTTR NX in bouncing bubble letters, the entrant line in lilac on the same baseline.
+    c.bubble(text_x, y, 2 * s, "CTTR", kToonYellow, s);
+    c.bubble(text_x + width_of("CTTR ") * 6 * 2 * s, y, 2 * s, "NX", kToonOrange, s);
+    c.text(text_x + width_of("CTTR NX") * 6 * 2 * s + 7 * s, y + 8 * s, s, "OFFICIAL ENTRY - SETTINGS", kToonLilac);
+    y += 16 * s + 2 * s;
+    // Start lights: an inked pill with three glinting lamps, then a dotted trail to the panel's edge.
+    {
+        const int hx = text_x, hy = y, hw = 39 * s, hh = 12 * s, lamp_r = 7 * s / 2, cy = hy + hh / 2;
+        c.toon_box(hx, hy, hw, hh, hh / 2, std::max(1, s / 2), kToonRows, s / 2);
+        const int cx0 = hx + 5 * s + lamp_r;
+        c.toon_lamp(cx0, cy, lamp_r, kWumpaRed, s);
+        c.toon_lamp(cx0 + 11 * s, cy, lamp_r, kToonYellow, s);
+        c.toon_lamp(cx0 + 22 * s, cy, lamp_r, kLeaf, s);
+        for (int x = hx + hw + 7 * s; x < out.width - pad * s; x += 5 * s) c.disc(x, cy, std::max(1, s * 3 / 4), kToonOrange);
+    }
+    y += 12 * s + 2 * s;
+    // Page tabs: inked tags on alternating little hops; the active one sits up a pixel, orange, with its crate.
+    {
+        int tx = text_x;
+        for (int p = 0; p < kPageCount; ++p) {
+            const std::string tab = page_tab(p);
+            const bool active = p == page;
+            const int pill_w = (14 + width_of(tab) * 6 + 14) * s, pill_h = 12 * s;
+            const int hop = active ? -s : ((p % 2) ? s / 2 : 0);
+            c.toon_box(tx, y + hop, pill_w, pill_h, 4 * s, std::max(1, s / 2), active ? kToonYellow : kToonTab, active ? kToonOrange : kToonTab,
+                       active ? s : s / 2);
+            c.crate(tx + 2 * s, y + hop + s, 10 * s, s);
+            c.text(tx + 4 * s + s / 2, y + hop + 2 * s, s, std::to_string(p + 1), kToonCream);
+            c.text(tx + 14 * s, y + hop + 2 * s, s, tab, active ? kToonInk : kToonLabel);
+            tx += pill_w + 5 * s;
+        }
+    }
+    y += 12 * s + 2 * s;
+    // Body: the rows on an inked purple card, the help on a cream sign.
+    const int body_y = y, body_x = pad * s;
+    const int rows_x = body_x, rows_w_px = rows_w * s;
+    const int help_x = body_x + (rows_w + gap_cols) * s, help_w_px = help_w * s;
+    c.toon_box(rows_x, body_y, rows_w_px, body_h * s, 6 * s, std::max(1, s / 2), kToonRows, s);
+    c.toon_box(help_x, body_y, help_w_px, body_h * s, 6 * s, std::max(1, s / 2), kToonCream, kToonCreamDark, s);
+    const int rows_ix = rows_x + sub_pad * s, rows_iw = rows_w_px - 2 * sub_pad * s;
+    const int row_text_x = rows_ix + 22 * s, marker_x = rows_ix + 4 * s;
+    const int centre = page_centre_offset(page);
+    entry_x_ = out.x + rows_ix;
+    entry_y_ = out.y + body_y + (row_top_offset(page, 0) + centre) * s;
+    entry_w_ = rows_iw;
+    entry_h_ = bar_h * s;
+    for (int r = 0; r < rows; ++r) {
+        const int ry = body_y + (row_top_offset(page, r) + centre) * s;
+        if (page_row_is_head(page, r)) {
+            c.bubble(rows_ix, ry + 3 * s, s, page_row_head(page, r), kToonYellow, s / 2);
+            continue;
+        }
+        const Command cmd = page_row_command(page, r);
+        const bool lit = r == sel_row;
+        if (lit) c.toon_box(rows_ix, ry, rows_iw, bar_h * s, bar_h * s / 2, std::max(1, s / 2), kToonYellow, kToonOrange, s);
+        if (lit) c.wumpa(marker_x, ry + (bar_h - 13) * s / 2, s);
+        const std::string label = entry_label(cmd, values, quit_armed_);
+        const std::string value = entry_value(cmd, values);
+        const bool badge = has_restart_badge(cmd, values);
+        const std::string key = page_row_key(page, r);
+        const int right = rows_ix + rows_iw - 2 * s;
+        int chip_right = right;
+        if (!key.empty()) {
+            const int key_w = static_cast<int>(key.size()) * 6 * s;
+            c.text(right - key_w + s, ry + 3 * s, s, key, lit ? kToonInk : kToonLilac);
+            chip_right = right - key_w - 2 * s;
+        }
+        if (!value.empty()) {
+            const int chip_w = (width_of(value) * 6 + 2 * 5) * s;
+            const int chip_x = chip_right - chip_w;
+            c.toon_box(chip_x, ry + 2 * s, chip_w, 10 * s, 5 * s, std::max(1, s / 2), kToonCream, 0);
+            c.text(chip_x + 5 * s, ry + 3 * s, s, value, kToonRust);
+            chip_right = chip_x - 2 * s;
+        }
+        if (badge) {
+            const int badge_w = (7 * 6 + 2 * 5) * s;
+            const int badge_x = chip_right - badge_w;
+            c.toon_box(badge_x, ry + 2 * s, badge_w, 10 * s, 5 * s, std::max(1, s / 2), kToonRed, 0);
+            c.text(badge_x + 5 * s, ry + 3 * s, s, "RESTART", kToonCream);
+        }
+        c.text(row_text_x, ry + 3 * s, s, label, lit ? kToonInk : (cmd == Command::session ? kToonLilac : kToonLabel));
+    }
+    // Help sign: the row's name in orange bubble letters, then brown ink on cream, the restart note in rust.
+    {
+        const Command sel_cmd = page_row_command(page, sel_row);
+        const int help_ix = help_x + sub_pad * s + s, help_iw = help_w_px - 2 * sub_pad * s - 2 * s;
+        int hy = body_y + 6 * s;
+        std::string heading, body;
+        if (sel_cmd == Command::session) {
+            heading = tr("SESSION", "SESION");
+            body = values.session;
+        } else {
+            heading = upper_label(entry_label(sel_cmd, values, quit_armed_));
+            body = help_text(sel_cmd);
+        }
+        c.bubble(help_ix, hy, s, heading, kToonOrange, s / 2);
+        hy += 8 * s + 6 * s;
+        for (const std::string &line : wrap(body, help_iw / (6 * s))) {
+            c.text(help_ix, hy, s, line, kToonBrown);
+            hy += 10 * s;
+        }
+        if (has_restart_badge(sel_cmd, values)) {
+            hy += 2 * s;
+            for (const std::string &line : wrap(tr("Takes effect when the game restarts.", "Se aplica al reiniciar."), help_iw / (6 * s))) {
+                c.text(help_ix, hy, s, line, kToonRust);
+                hy += 10 * s;
+            }
+        }
+        {
+            const std::vector<std::string> ilines = wrap(page_intro(page), help_iw / (6 * s));
+            const int intro_h = 1 + 4 * s + 8 * s + 4 * s + 10 * s * static_cast<int>(ilines.size());
+            int iy = body_y + body_h * s - 6 * s - intro_h;
+            for (int x = help_ix; x < help_ix + help_iw; x += 4 * s) c.disc(x + s, iy, std::max(1, s / 2), kToonTan);
+            iy += 1 + 4 * s;
+            c.text(help_ix, iy, s, page_tab(page), kToonRust);
+            iy += 8 * s + 4 * s;
+            for (const std::string &line : ilines) {
+                c.text(help_ix, iy, s, line, kToonTan);
+                iy += 10 * s;
+            }
+        }
+    }
+    // Footer chips: inked purple pills, the button in yellow.
+    y = body_y + body_h * s + 6 * s;
+    y += 1 + 6 * s;
+    {
+        static const char *const kChips[][2] = {{"A", "SELECT"}, {"B", "BACK"}, {"L R", "PAGES"}, {"+", "CLOSE"}, {"D-PAD", "MOVE"}, {"< >", "ADJUST"}};
+        int cx = text_x;
+        const auto chip = [&](const std::string &key, const std::string &label) {
+            const int cw = (width_of(key + " " + label) * 6 + 2 * 5) * s;
+            c.toon_box(cx, y - s / 2, cw, 10 * s + s / 2, 5 * s, std::max(1, s / 2), kToonTab, s / 2);
+            c.text(cx + 5 * s, y + s, s, key, kToonYellow);
+            c.text(cx + 5 * s + width_of(key + " ") * 6 * s, y + s, s, label, kToonLabel);
+            cx += cw + 5 * s;
+        };
+        for (const auto &chip_def : kChips) chip(chip_def[0], chip_def[1]);
+        if (quit_armed_) chip("A", "CONFIRM");
+    }
     if (modal_.open) draw_modal(out, s);
 }
 

@@ -24,7 +24,7 @@ enum class Command {
                             // (deadzone and invert are class A: live g_keys + immediate keys.ini rewrite)
     button_layout,  // controller: the face buttons by label or by position (the game's button prompts follow, at once)
     reverb, widescreen, pace, deinterlace,  // config.txt rows (game and display pages): they take effect at the next start
-    menu_style,    // display page: this menu's look, Classic or Pit board (PS2_MENU_STYLE), drawn at once and kept in config.txt
+    menu_style,    // display page: this menu's look, Classic or Cartoon (PS2_MENU_STYLE), drawn at once and kept in config.txt
     renderer, mipmaps, decode,              // config.txt rows (graphics page): the same
     gpu_clock,     // graphics page (Switch): the GPU clock, applied at once and kept in config.txt (PS2_GPU_MHZ)
     gpu_stat, raster_skip, dec_stat, vu_interp, vu_check,  // config.txt rows (developer page): the same
@@ -55,7 +55,7 @@ struct Values {
     bool widescreen_on = true;    // PS2_WIDESCREEN: the entry's --widescreen flag
     std::string pace;             // PS2_PACE: "30" native, "60" double
     bool deinterlace_on = true;   // PS2_NO_DEINTERLACE, inverted: the field blending of interlaced pictures
-    bool menu_pit_board = false;  // PS2_MENU_STYLE=pit: the Pit board look; anything else is the Classic look
+    bool menu_cartoon = false;  // PS2_MENU_STYLE=cartoon: the Cartoon look; anything else is the Classic look
     bool renderer_gpu = true;     // PS2_GS: the GPU painter, or the CPU software one
     bool mipmaps_on = true;       // PS2_MIPMAP
     bool decode_on = true;        // PS2_DECODE: the texture decode cache's planning
@@ -124,6 +124,8 @@ public:
     Command cheat_armed_cmd() const { return cheat_armed_; }  // the progress row armed for its second press, or none
     void return_to_previous_page();  // GO BACK from the gate modal: back to the page stepped from
     void draw(int window_width, int window_height, const Values &values, Picture &out);
+    // The Cartoon look: same rows, tabs and hit areas as draw(), painted rounder and warmer (draw() calls it).
+    void draw_cartoon(int window_width, int window_height, const Values &values, Picture &out);
     // A small panel with one line of text at the top of the window (for a few seconds after the menu is closed: "Saved", "Loaded")
     static void draw_note(int window_width, int window_height, const std::string &text, Picture &out);
 
