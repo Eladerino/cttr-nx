@@ -170,8 +170,8 @@ struct Entry {
     const char *key;       // the program's key for the same thing, shown dim at the right end of the entry
 };
 constexpr Entry kGamePage[] = {{Command::resume, nullptr, nullptr, "F1"}, {Command::save, nullptr, nullptr, "F5"},
-                               {Command::load, nullptr, nullptr, "F8"},   {Command::none, "SOUND", "SONIDO", ""},
-                               {Command::reverb, nullptr, nullptr, ""},   {Command::quit, nullptr, nullptr, ""}};
+                               {Command::load, nullptr, nullptr, "F8"},   {Command::quit, nullptr, nullptr, ""},
+                               {Command::none, "SOUND", "SONIDO", ""},    {Command::reverb, nullptr, nullptr, ""}};
 constexpr Entry kDisplayPage[] = {{Command::widescreen, nullptr, nullptr, ""},
                                   {Command::look, nullptr, nullptr, "F2"},     {Command::pace, nullptr, nullptr, ""},
                                   {Command::deinterlace, nullptr, nullptr, ""}, {Command::menu_style, nullptr, nullptr, ""}};
@@ -956,9 +956,9 @@ const char *page_intro(int page) {
     case 0: return tr("Session and save: continue, save, load, and quit.", "Sesión y partida: continuar, guardar, cargar y salir.");
     case 1: return tr("Screen and signal: how the game looks on your TV.", "Pantalla y señal: cómo se ve el juego en tu televisor.");
     case 2: return tr("Engine and picture quality: how the game is drawn.", "Motor y calidad de imagen: cómo se dibuja el juego.");
-    case 3: return tr("Pad: how the right stick responds.", "Mando: cómo responde el stick derecho.");
+    case 3: return tr("Pad: stick dead zone, right stick direction and button layout.", "Mando: zona muerta, dirección del stick derecho y botones.");
     case 4: return tr("Development tools: for testing only. Everything off by default.", "Herramientas de desarrollo: solo para pruebas. Todo apagado por defecto.");
-    default: return tr("Cheats: session-only changes to the game's live state. Back up your save first.", "Trucos: cambios solo para esta sesión en el estado del juego. Haz una copia de tu partida primero.");
+    default: return tr("Cheats: session rows last this run only. Completion rows write progress the game can save. Back up first.", "Trucos: las filas de sesión duran esta partida. Las de completado escriben progreso que se guarda. Haz copia antes.");
     }
 }
 
