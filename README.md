@@ -102,6 +102,12 @@ Quick menu (Minus + Plus) → **Controller** → **Button layout** picks how the
 The choice is kept in `keys.ini` as `button_layout = labels` or `positions`. `scripts/prompts/` rebuilds `prompts.bin` from the
 art and your own `FRONTEND.RCF`.
 
+### Menu look
+
+Quick menu → **Display** → **Menu look** switches the quick menu between **Classic** (default) and **Pit board**, a race-dressed
+look with a checkered strip, start lights, numbered crate tabs and a darker help board. It changes at once and is kept in
+`config.txt` as `PS2_MENU_STYLE=classic` or `pit`. Both looks are drawn by the port itself; nothing in them comes from the game.
+
 ### Known state
 
 - Performance is the main known limitation: about 10 fps in the park hub at stock clocks, less in heavier moments, more in lighter areas. Closing that gap is the port's active work.

@@ -173,7 +173,7 @@ constexpr Entry kGamePage[] = {{Command::resume, nullptr, nullptr, "F1"}, {Comma
                                {Command::reverb, nullptr, nullptr, ""},   {Command::quit, nullptr, nullptr, ""}};
 constexpr Entry kDisplayPage[] = {{Command::widescreen, nullptr, nullptr, ""},
                                   {Command::look, nullptr, nullptr, "F2"},     {Command::pace, nullptr, nullptr, ""},
-                                  {Command::deinterlace, nullptr, nullptr, ""}};
+                                  {Command::deinterlace, nullptr, nullptr, ""}, {Command::menu_style, nullptr, nullptr, ""}};
 // GRAPHICS section heads (design depth §2): RENDERER covers renderer / scale / gpu_clock (the clock is a hardware
 // control, not picture-shaping, so it moves up from last to third); PICTURE covers mipmaps / sharp_2d / decode.
 // Heads reuse the existing Entry shape (Command::none + head/head_es), exactly like GAME's SOUND and DEVELOPER's SESSION.
@@ -266,6 +266,12 @@ constexpr std::uint32_t kPanel = rgba(20, 24, 29, 238), kPanel2 = rgba(28, 35, 4
                         kTabHole = rgba(11, 13, 16, 255), kTabHoleEdge = rgba(74, 90, 102, 255), kChipBg = rgba(42, 51, 61, 255),
                         kBadgeBg = rgba(74, 46, 18, 255), kWumpaRed = rgba(227, 62, 43, 255), kWumpaLight = rgba(255, 138, 112, 255),
                         kWumpaDark = rgba(183, 42, 27, 255), kLeaf = rgba(88, 185, 71, 255), kClear = rgba(0, 0, 0, 0);
+// The Pit board look (PS2_MENU_STYLE=pit) adds only these. Asphalt is the selected row's band; the board is the help
+// panel's near-black, dark enough that the help text can go up to kTitle and still read on the handheld screen,
+// which kHintText on kPanel2 did not; the lane is the dashed line painted down the selected row.
+constexpr std::uint32_t kAsphalt = rgba(46, 50, 55, 255), kBoard = rgba(13, 15, 18, 255), kLane = rgba(255, 214, 64, 255),
+                        kChecker = rgba(236, 240, 243, 255), kLampOff = rgba(58, 40, 36, 255),
+                        kCrate = rgba(196, 122, 52, 255), kCrateDark = rgba(110, 58, 22, 255), kCrateLight = rgba(236, 170, 92, 255);
 
 // --- Wumpa selection marker: loaded at runtime from the user's own game files ---
 // No bundled art: the marker is the game's own hud_wpn_icon_wumpa.png, read out of the
@@ -730,6 +736,7 @@ std::string entry_label(Command c, const Values &v, bool quit_armed) {
     case Command::widescreen: return tr("Widescreen", "Pantalla panorámica");
     case Command::pace: return tr("Frame rate", "Fotogramas");
     case Command::deinterlace: return tr("Deinterlacing", "Desentrelazado");
+    case Command::menu_style: return tr("Menu look", "Estilo del menú");
     case Command::renderer: return tr("Renderer", "Renderizador");
     case Command::mipmaps: return tr("Mipmaps", "Mipmaps");
     case Command::decode: return tr("Texture decode", "Decodificar texturas");
@@ -799,6 +806,7 @@ std::string entry_value(Command c, const Values &v) {
     case Command::widescreen: return "< " + (v.widescreen_on ? on : off) + " >";
     case Command::pace: return "< " + std::string(v.pace == "60" ? tr("Double 60", "Dobles 60") : tr("Native 30", "Nativos 30")) + " >";
     case Command::deinterlace: return "< " + (v.deinterlace_on ? on : off) + " >";
+    case Command::menu_style: return "< " + std::string(v.menu_pit_board ? tr("Pit board", "Pizarra") : tr("Classic", "Clásico")) + " >";
     case Command::renderer: return "< " + std::string(v.renderer_gpu ? "GPU" : tr("CPU software", "CPU por programa")) + " >";
     case Command::mipmaps: return "< " + (v.mipmaps_on ? on : off) + " >";
     case Command::decode: return "< " + (v.decode_on ? on : off) + " >";
@@ -851,6 +859,8 @@ std::string help_text(Command c) {
     case Command::look: return tr("How the picture is smoothed. Applies at once.", "Cómo se suaviza la imagen. Se aplica al momento.");
     case Command::pace: return tr("Native 30 is the safe speed. Double 60 needs twice the work.", "Nativos 30 es la velocidad segura. Dobles 60 necesita el doble de trabajo.");
     case Command::deinterlace: return tr("Smooths interlaced pictures.", "Suaviza las imágenes entrelazadas.");
+    case Command::menu_style: return tr("How this menu looks. Pit board adds the race dressing and puts help on a brighter board. Changes at once.",
+                                        "Cómo se ve este menú. Pizarra añade la decoración de carrera y pone la ayuda en una pizarra más clara. Cambia al momento.");
     case Command::renderer: return tr("GPU draws with the deko painter. CPU software is the compatibility fallback: complete, and much slower.", "La GPU dibuja con el pintor deko. CPU por programa es la alternativa de compatibilidad: completa, y mucho más lenta.");
     case Command::scale: return tr("Inner resolution. 1x is the safe value.", "Resolución interna. 1x es el valor seguro.");
     case Command::mipmaps: return tr("Smaller copies of textures for far away.", "Copias pequeñas de las texturas para lo lejano.");
@@ -1137,7 +1147,7 @@ Command Menu::side() const {
     switch (c) {
     case Command::look: case Command::scale: case Command::sharp_2d: case Command::fullscreen:
     case Command::deadzone: case Command::invert: case Command::button_layout:
-    case Command::reverb: case Command::widescreen: case Command::pace: case Command::deinterlace:
+    case Command::reverb: case Command::widescreen: case Command::pace: case Command::deinterlace: case Command::menu_style:
     case Command::renderer: case Command::mipmaps: case Command::decode: case Command::gpu_clock:
     case Command::gpu_stat: case Command::raster_skip: case Command::dec_stat: case Command::vu_interp: case Command::vu_check:
     case Command::cheat_warnings: case Command::cheat_coins_hold: case Command::cheat_movies:  // cheats page CHECK rows cycle; the one-shot rows are choose()-only
@@ -1331,6 +1341,21 @@ void Menu::draw(int window_width, int window_height, const Values &values, Pictu
     out.rgba.assign(static_cast<std::size_t>(out.width) * out.height, kPanel);
     Canvas c{out};
     c.frame_box(s);
+    // Both looks share every position below, so a row, a tab or a click lands in the same place in either; Pit board
+    // only paints differently. That keeps select_at() and the A/B pictures honest.
+    const bool pit = values.menu_pit_board;
+    if (pit) {  // a dark keyline just inside the orange frame, the bold-outline look of the game's own menus
+        c.fill(s, s, out.width - 2 * s, s / 2 + 1, kFrameDark);
+        c.fill(s, out.height - s - (s / 2 + 1), out.width - 2 * s, s / 2 + 1, kFrameDark);
+        c.fill(s, s, s / 2 + 1, out.height - 2 * s, kFrameDark);
+        c.fill(out.width - s - (s / 2 + 1), s, s / 2 + 1, out.height - 2 * s, kFrameDark);
+    }
+    if (pit) {  // a checkered strip along the top, in the pad above the title (2 rows of 2-font-px squares)
+        const int sq = 2 * s, y0 = s + s / 2;
+        for (int row = 0; row < 2; ++row)
+            for (int i = 0, x = s; x < out.width - s; ++i, x += sq)
+                if ((i + row) % 2 == 0) c.fill(x, y0 + row * sq, std::min(sq, out.width - s - x), sq, kChecker);
+    }
     const int text_x = (pad + bar_pad) * s;
     int y = pad * s;
     // Header (E3): title at 2x scale, CTTR near-white, NX orange; the entrant line on the same baseline.
@@ -1344,10 +1369,16 @@ void Menu::draw(int window_width, int window_height, const Values &values, Pictu
         c.capsule(hx, hy, hw, hh, kEdge);
         c.capsule(hx + 1, hy + 1, hw - 2, hh - 2, kTabHole);
         const int cx0 = hx + 5 * s + lamp_r;
-        c.disc(cx0, cy, lamp_r, kWumpaRed);
-        c.disc(cx0 + 11 * s, cy, lamp_r, kAmber);
+        // Pit board: the lights have counted down, so red and amber are out and the green one says GO.
+        c.disc(cx0, cy, lamp_r, pit ? kLampOff : kWumpaRed);
+        c.disc(cx0 + 11 * s, cy, lamp_r, pit ? kLampOff : kAmber);
         c.disc(cx0 + 22 * s, cy, lamp_r, kLeaf);
-        c.fill(hx + hw + 6 * s, cy, out.width - pad * s - (hx + hw + 6 * s), 1, kEdge);
+        int rule_x = hx + hw + 6 * s;
+        if (pit) {
+            c.text(rule_x, hy + 2 * s, s, "GO", kLeaf);
+            rule_x += width_of("GO ") * 6 * s;
+        }
+        c.fill(rule_x, cy, out.width - pad * s - rule_x, 1, pit ? kFrameDark : kEdge);
     }
     y += 12 * s + 2 * s;
     // Page tabs (E5): punched-tag pills, hole + ring, active orange with dark text.
@@ -1357,10 +1388,24 @@ void Menu::draw(int window_width, int window_height, const Values &values, Pictu
             const std::string tab = page_tab(p);
             const bool active = p == page;
             const int pill_w = (14 + width_of(tab) * 6 + 14) * s, pill_h = 12 * s;
+            if (pit) {
+                // a race-number board: square plate, and the page's number on a white roundel where the punched hole was
+                c.fill(tx, y, pill_w, pill_h, active ? kFrameDark : kEdge);
+                c.fill(tx + 1, y + 1, pill_w - 2, pill_h - 2, active ? kAccent : kTabBg);
+                // the page number stencilled on a little wooden crate: planks, a dark rim and the corner straps
+                const int bx = tx + 2 * s, by = y + s, bw = 10 * s, bh = 10 * s;
+                c.fill(bx, by, bw, bh, kCrateDark);
+                c.fill(bx + s, by + s, bw - 2 * s, bh - 2 * s, kCrate);
+                c.fill(bx + s, by + s, bw - 2 * s, s / 2 + 1, kCrateLight);
+                for (const int cx : {bx + s, bx + bw - 2 * s})
+                    for (const int cy : {by + s, by + bh - 2 * s}) c.fill(cx, cy, s, s, kCrateDark);
+                c.text(bx + 2 * s + s / 2, by + s, s, std::to_string(p + 1), kPanel);
+            } else {
             c.capsule(tx, y, pill_w, pill_h, active ? kFrameDark : kEdge);
             c.capsule(tx + 1, y + 1, pill_w - 2, pill_h - 2, active ? kAccent : kTabBg);
             c.disc(tx + 7 * s, y + 6 * s, 7 * s / 2, active ? kFrameDark : kTabHoleEdge);
             c.disc(tx + 7 * s, y + 6 * s, 5 * s / 2, kTabHole);
+            }
             c.text(tx + 14 * s, y + 2 * s, s, tab, active ? kPanel : kDim);
             tx += pill_w + 5 * s;
         }
@@ -1371,9 +1416,16 @@ void Menu::draw(int window_width, int window_height, const Values &values, Pictu
     const int rows_x = body_x, rows_w_px = rows_w * s;
     const int help_x = body_x + (rows_w + gap_cols) * s, help_w_px = help_w * s;
     c.fill(rows_x, body_y, rows_w_px, body_h * s, kPanel2);
+    if (pit) {
+        // Pit board drops the dashed borders (with the frame they read as double lines) and puts help on the board:
+        // an orange plate around a near-black face, its header strip carrying the row's name.
+        c.fill(help_x, body_y, help_w_px, body_h * s, kAccent);
+        c.fill(help_x + 2 * s, body_y + 14 * s, help_w_px - 4 * s, body_h * s - 16 * s, kBoard);
+    } else {
     c.dash_rect(rows_x, body_y, rows_w_px, body_h * s, s, kEdge);
     c.fill(help_x, body_y, help_w_px, body_h * s, kPanel2);
     c.dash_rect(help_x, body_y, help_w_px, body_h * s, s, kEdge);
+    }
     const int rows_ix = rows_x + sub_pad * s, rows_iw = rows_w_px - 2 * sub_pad * s;
     const int row_text_x = rows_ix + 22 * s, marker_x = rows_ix + 4 * s;
     const int centre = page_centre_offset(page);  // Direction A: rows vertically centred in the body
@@ -1389,9 +1441,16 @@ void Menu::draw(int window_width, int window_height, const Values &values, Pictu
         }
         const Command cmd = page_row_command(page, r);
         const bool lit = r == sel_row;
-        if (lit) c.capsule(rows_ix + 2, ry + 2, rows_iw, bar_h * s, kTabHole);  // band shadow, 2 px down-right behind the band (JSRF +2u), capsule like the band (mock ::before)
-        if (lit) c.capsule(rows_ix, ry, rows_iw, bar_h * s, kBarTop, kBarBottom);  // Direction A: capsule band + stepped vertical gradient (mock #3A4D5A -> #2A3844)
-        if (lit) {  // orange chunk at the band head (JSRF 3u): the band's left 3 font px, its left edge following the capsule curve (mock border-radius 999px 0 0 999px)
+        if (lit && pit) {  // a stretch of asphalt with a dashed lane line down its middle, under the label
+            c.fill(rows_ix + 2, ry + 2, rows_iw, bar_h * s, kTabHole);
+            c.fill(rows_ix, ry, rows_iw, bar_h * s, kAsphalt);
+            for (int x = rows_ix + 22 * s, i = 0; x < rows_ix + rows_iw - 2 * s; x += 4 * s, ++i)
+                if (i % 2 == 0) c.fill(x, ry + bar_h * s - 2 * s, std::min(4 * s, rows_ix + rows_iw - 2 * s - x), s, kLane);
+            c.fill(rows_ix, ry, 3 * s, bar_h * s, kAccent);
+        }
+        if (lit && !pit) c.capsule(rows_ix + 2, ry + 2, rows_iw, bar_h * s, kTabHole);  // band shadow, 2 px down-right behind the band (JSRF +2u), capsule like the band (mock ::before)
+        if (lit && !pit) c.capsule(rows_ix, ry, rows_iw, bar_h * s, kBarTop, kBarBottom);  // Direction A: capsule band + stepped vertical gradient (mock #3A4D5A -> #2A3844)
+        if (lit && !pit) {  // orange chunk at the band head (JSRF 3u): the band's left 3 font px, its left edge following the capsule curve (mock border-radius 999px 0 0 999px)
             const int cr = bar_h * s / 2;  // 14 window px
             for (int j = 0; j < bar_h * s; ++j) {
                 const double dy = (j + 0.5) - cr;
@@ -1415,8 +1474,13 @@ void Menu::draw(int window_width, int window_height, const Values &values, Pictu
         if (!value.empty()) {
             const int chip_w = (width_of(value) * 6 + 2 * 5) * s;
             const int chip_x = chip_right - chip_w;
+            if (pit) {  // an amber timing-screen box: square, black face, dark orange rim
+                c.fill(chip_x, ry + 2 * s, chip_w, 10 * s, kFrameDark);
+                c.fill(chip_x + 1, ry + 2 * s + 1, chip_w - 2, 10 * s - 2, kTabHole);
+            } else {
             c.capsule(chip_x, ry + 2 * s, chip_w, 10 * s, kEdge);
             c.capsule(chip_x + 1, ry + 2 * s + 1, chip_w - 2, 10 * s - 2, kChipBg);
+            }
             c.text(chip_x + 5 * s, ry + 3 * s, s, value, kAmber);
             chip_right = chip_x - 2 * s;
         }
@@ -1441,10 +1505,19 @@ void Menu::draw(int window_width, int window_height, const Values &values, Pictu
             heading = upper_label(entry_label(sel_cmd, values, quit_armed_));
             body = help_text(sel_cmd);
         }
+        if (pit) {
+            // The header strip is 14 font px of the orange plate: "PIT BOARD" is left out when the row's name is
+            // long, so the name never runs off the board.
+            const int fit = help_iw / (6 * s);
+            const std::string board = width_of("PIT: " + heading) <= fit ? "PIT: " + heading : heading;
+            c.text(help_ix, body_y + 3 * s, s, board, kPanel);
+            hy = body_y + 14 * s + 5 * s;
+        } else {
         c.text(help_ix, hy, s, heading, kTitle);
         hy += 8 * s + 4 * s;
+        }
         for (const std::string &line : wrap(body, help_iw / (6 * s))) {
-            c.text(help_ix, hy, s, line, kHintText);
+            c.text(help_ix, hy, s, line, pit ? kTitle : kHintText);
             hy += 10 * s;
         }
         if (has_restart_badge(sel_cmd, values)) {
@@ -1462,7 +1535,7 @@ void Menu::draw(int window_width, int window_height, const Values &values, Pictu
             const std::vector<std::string> ilines = wrap(page_intro(page), help_iw / (6 * s));
             const int intro_h = 1 + 4 * s + 8 * s + 4 * s + 10 * s * static_cast<int>(ilines.size());
             int iy = body_y + body_h * s - 6 * s - intro_h;
-            c.fill(help_ix, iy, help_iw, 1, kEdge);
+            c.fill(help_ix, iy, help_iw, 1, pit ? kFrameDark : kEdge);
             iy += 1 + 4 * s;
             c.text(help_ix, iy, s, page_tab(page), kAccent);
             iy += 8 * s + 4 * s;
