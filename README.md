@@ -104,10 +104,12 @@ art and your own `FRONTEND.RCF`.
 
 ### Menu look
 
-Quick menu → **Display** → **Menu look** switches the quick menu between **Classic** (default) and **Cartoon**, a rounder,
-warmer look: inked shapes with soft shadows, bubble lettering for the headings and a cream sign for the help text. Rows, tabs
-and buttons sit in the same places in both. It changes at once and is kept in `config.txt` as `PS2_MENU_STYLE=classic` or
-`cartoon`. Both looks are drawn by the port itself; the only game art in either is the wumpa marker, read from your own disc.
+Quick menu → **Display** → **Menu look** switches the quick menu between **Classic** (default) and **Signboard**, a wooden
+pit sign: tabs hang from a rail, the current row gets a painted swoosh, values sit on cream pills, and the help is on a note
+pinned to the right, with a chequered strip and a tyre along the bottom. It changes at once and is kept in `config.txt` as
+`PS2_MENU_STYLE=classic` or `cartoon` (the stored name is still `cartoon`, from the earlier look, so old configs keep working).
+Both looks are drawn by the port itself; the only game art in either is the wumpa marker, read from your own disc, with a
+drawn fruit in its place when it is not there. The mouse picks the row under the pointer in both looks.
 
 ### Known state
 
