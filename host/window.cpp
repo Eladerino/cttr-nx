@@ -1095,7 +1095,20 @@ void menu_paint(bool show_again = true) {
         const char *renderer_name = renderer_mode == ps2::gs::gpu::Mode::primary   ? "GPU"
                                     : renderer_mode == ps2::gs::gpu::Mode::mirror ? "GPU + CPU"
                                                                                   : "CPU software";
-        v.session = std::string("Renderer in force: ") + renderer_name + ", scale " + std::to_string(g_scale_now) + "x (0.1.0)";
+#ifdef PS2_DEKO
+        // gpu.cpp reads PS2_SCALE and PS2_SHARP_2D with std::getenv, which config.txt never reaches on Horizon, the deko
+        // shaders bake SCALE=1 and SHARP=1 anyway (a scale above 1 would drop to the software renderer), and the present
+        // is a fixed linear blit that never reads the picture look. So the rows show what is drawn rather than a store
+        // value nothing reads.
+        v.fixed_on_switch = true;
+        v.look = keymap::look_name(2);  // "Soft": the present's linear filter
+        v.scale_now = v.scale_next = 1;
+        v.sharp_now = v.sharp_next = 1;
+        const int scale_in_force = 1;
+#else
+        const int scale_in_force = g_scale_now;
+#endif
+        v.session = std::string("Renderer in force: ") + renderer_name + ", scale " + std::to_string(scale_in_force) + "x (0.1.0)";
 #if defined(PS2_CONFIG_FILE)
         v.scale_locked = false;  // config.txt is the menu's own store here: the row edits it for the next start
         v.sharp_locked = false;  // (MENU-INPUT-SETTINGS.md §2.3: a class-B knob is never locked on Switch)
@@ -1327,6 +1340,12 @@ void menu_command(quickmenu::Command c, int step) {
         g_note_wanted = true;
         ps2::quick_request(ps2::QuickKey::load);
         return;
+#ifdef PS2_DEKO
+    // fixed on this build (see menu_paint): nothing is written, so config.txt and keys.ini keep what they had
+    case Command::look: case Command::scale: case Command::sharp_2d:
+        set_notice(quickmenu::tr("Fixed on Switch: the GPU renderer does not change this", "Fijo en Switch: el renderizador de GPU no lo cambia"));
+        break;
+#else
     case Command::look: cycle_look(step); break;
     case Command::scale:
 #if defined(PS2_CONFIG_FILE)
@@ -1366,6 +1385,7 @@ void menu_command(quickmenu::Command c, int step) {
         set_notice(std::string("Text and menus: ") + keymap::sharp_2d_word(g_sharp_next) + (g_sharp_next == g_sharp_now ? "" : ", used when the game starts the next time"));
         std::fprintf(stderr, "[menu] 2D art %s for the next start (this run: %s)\n", keymap::sharp_2d_word(g_sharp_next), keymap::sharp_2d_word(g_sharp_now));
         break;
+#endif
     case Command::fullscreen: toggle_fullscreen(); break;
     case Command::deadzone:  // Class A (immediate + write-through): g_keys updates at once and the pad
         // path reads g_keys.stick_deadzone live every poll, so the running game feels the new dead zone at

@@ -774,9 +774,12 @@ std::string entry_label(Command c, const Values &v, bool quit_armed) {
 std::string entry_value(Command c, const Values &v) {
     const std::string on = tr("on", "sí"), off = tr("off", "no");
     switch (c) {
-    case Command::look: return "< " + v.look + " >";
+    case Command::look:
+        if (v.fixed_on_switch) return v.look + tr(" (fixed on Switch)", " (fija en Switch)");
+        return "< " + v.look + " >";
     case Command::scale: {
         const std::string now = std::to_string(v.scale_now) + "x";
+        if (v.fixed_on_switch) return now + tr(" (fixed on Switch)", " (fija en Switch)");
         if (v.scale_locked) return now + tr(" (set by PS2_SCALE)", " (fijada por PS2_SCALE)");
         return "< " + std::to_string(v.scale_next) + "x >";
     }
@@ -784,6 +787,7 @@ std::string entry_value(Command c, const Values &v) {
         static const char *const kNames[] = {"soft", "sharp", "sharpest"};
         static const char *const kNamesEs[] = {"suave", "nítido", "muy nítido"};
         const auto name = [](int n) { return (spanish() ? kNamesEs : kNames)[n >= 0 && n <= 2 ? n : 1]; };
+        if (v.fixed_on_switch) return std::string(name(v.sharp_now)) + tr(" (fixed on Switch)", " (fijo en Switch)");
         if (v.sharp_locked) return std::string(name(v.sharp_now)) + tr(" (set by PS2_SHARP_2D)", " (fijado por PS2_SHARP_2D)");
         return "< " + std::string(name(v.sharp_next)) + " >";
     }
@@ -835,15 +839,23 @@ bool has_restart_badge(Command c, const Values &v) {
     case Command::renderer: case Command::mipmaps: case Command::decode:
     case Command::gpu_stat: case Command::raster_skip: case Command::dec_stat: case Command::vu_interp: case Command::vu_check:
         return true;
-    case Command::scale: return !v.scale_locked && v.scale_next != v.scale_now;
-    case Command::sharp_2d: return !v.sharp_locked && v.sharp_next != v.sharp_now;
+    case Command::scale: return !v.fixed_on_switch && !v.scale_locked && v.scale_next != v.scale_now;
+    case Command::sharp_2d: return !v.fixed_on_switch && !v.sharp_locked && v.sharp_next != v.sharp_now;
     default: return false;
     }
 }
 
 // Help text for the help panel (spec §5; EN definitive, ES draft as written). One entry per Command; the SESSION row
 // is special-cased in draw() (its body is Values::session, E10) and has no entry here.
-std::string help_text(Command c) {
+std::string help_text(Command c, const Values &v) {
+    if (v.fixed_on_switch) {
+        switch (c) {
+        case Command::look: return tr("How the picture is smoothed. Fixed on Switch: the picture is always scaled smoothly.", "Cómo se suaviza la imagen. Fija en Switch: la imagen siempre se escala suave.");
+        case Command::scale: return tr("Inner resolution. Fixed at 1x on Switch: the GPU renderer is built for 1x only.", "Resolución interna. Fija en 1x en Switch: el renderizador de GPU solo está hecho para 1x.");
+        case Command::sharp_2d: return tr("How sharp text and menus look. Fixed on Switch: the GPU renderer is built with sharp.", "Cómo de nítidos se ven los textos y menús. Fijo en Switch: el renderizador de GPU viene con nítido.");
+        default: break;
+        }
+    }
     switch (c) {
     case Command::resume: return tr("Back to the game. Nothing is changed.", "Vuelve al juego. No se cambia nada.");
     case Command::save: return tr("Save the game now. One slot.", "Guarda la partida ahora. Un hueco.");
@@ -2129,7 +2141,7 @@ void Menu::draw(int window_width, int window_height, const Values &values, Pictu
             body = values.session;
         } else {
             heading = upper_label(entry_label(sel_cmd, values, quit_armed_));
-            body = help_text(sel_cmd);
+            body = help_text(sel_cmd, values);
         }
         c.text(help_ix, hy, s, heading, kTitle);
         hy += 8 * s + 4 * s;
@@ -2339,7 +2351,7 @@ void Menu::draw_signboard(int window_width, int window_height, const Values &val
             body = values.session;
         } else {
             heading = upper_label(entry_label(sel_cmd, values, quit_armed_));
-            body = help_text(sel_cmd);
+            body = help_text(sel_cmd, values);
         }
         double y = kBY + 30;
         {

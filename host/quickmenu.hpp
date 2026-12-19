@@ -46,6 +46,9 @@ struct Values {
     bool scale_locked = false;  // PS2_SCALE is set: keys.ini does not count
     int sharp_now = 1, sharp_next = 1;  // the 2D art filter (0 soft, 1 sharp, 2 sharpest): this run's, and keys.ini's for the next start
     bool sharp_locked = false;  // PS2_SHARP_2D is set
+    // Switch (deko3d): the inner scale and the 2D sharpening are baked into the precompiled shaders, and the
+    // present is one linear blit, so Resolution, Text and menus and Picture look show what is drawn and stay put.
+    bool fixed_on_switch = false;
     bool fullscreen = false;
     int deadzone = 0;        // percent
     int invert = 0;          // 0 no, 1 x, 2 y, 3 both
