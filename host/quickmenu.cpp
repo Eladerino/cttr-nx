@@ -749,24 +749,24 @@ std::string entry_label(Command c, const Values &v, bool quit_armed) {
     case Command::cheat_crystals: return tr("All Power Crystals", "Todos los cristales de poder");
     case Command::cheat_movies: return tr("Unlock all movies", "Todas las películas");
     case Command::cheat_tracks:
-        return v.cheat_armed == c ? tr("Really unlock all tracks?  Cross again", "¿Completar los circuitos?  X otra vez")
+        return v.cheat_armed == c ? tr("Really unlock all tracks?  A again", "¿Completar los circuitos?  A otra vez")
                                   : tr("All tracks completed", "Circuitos completados");
     case Command::cheat_arenas:
-        return v.cheat_armed == c ? tr("Really unlock all arenas?  Cross again", "¿Completar las arenas?  X otra vez")
+        return v.cheat_armed == c ? tr("Really unlock all arenas?  A again", "¿Completar las arenas?  A otra vez")
                                   : tr("All arenas completed", "Arenas completadas");
     case Command::cheat_dieoramas:
-        return v.cheat_armed == c ? tr("Really collect all Die-O-Ramas?  Cross again", "¿Recoger los Die-O-Ramas?  X otra vez")
+        return v.cheat_armed == c ? tr("Really collect all Die-O-Ramas?  A again", "¿Recoger los Die-O-Ramas?  A otra vez")
                                   : tr("All Die-O-Ramas collected", "Die-O-Ramas recogidos");
     case Command::cheat_vehicles:
-        return v.cheat_armed == c ? tr("Really unlock all vehicles?  Cross again", "¿Desbloquear los vehículos?  X otra vez")
+        return v.cheat_armed == c ? tr("Really unlock all vehicles?  A again", "¿Desbloquear los vehículos?  A otra vez")
                                   : tr("All vehicles unlocked", "Vehículos desbloqueados");
     case Command::cheat_psp:
-        return v.cheat_armed == c ? tr("Really unlock PSP content?  Cross again", "¿Desbloquear el contenido de PSP?  X otra vez")
+        return v.cheat_armed == c ? tr("Really unlock PSP content?  A again", "¿Desbloquear el contenido de PSP?  A otra vez")
                                   : tr("PSP content unlock", "Contenido de PSP");
     case Command::session: return v.session;
     case Command::keys: return tr("Show keys", "Ver teclas");
     case Command::change_keys: return tr("Change keys", "Cambiar teclas");
-    case Command::quit: return quit_armed ? tr("Really quit?  Cross again", "¿Salir de verdad?  X otra vez") : tr("Quit the game", "Salir del juego");
+    case Command::quit: return quit_armed ? tr("Really quit?  A again", "¿Salir de verdad?  A otra vez") : tr("Quit the game", "Salir del juego");
     default: return "";
     }
 }
@@ -1867,7 +1867,10 @@ bool Menu::select_at(int x, int y) {
         if (rel < top || rel >= top + entry_h_) continue;
         if (page_row_is_head(page, r)) return false;
         const int now = page_selectable_of_row(page, r);
-        if (now != selected_) quit_armed_ = false;
+        if (now != selected_) {  // a pick of another row disarms, as moving does
+            quit_armed_ = false;
+            cheat_armed_ = Command::none;
+        }
         selected_ = now;
         return true;
     }
@@ -2197,7 +2200,7 @@ void Menu::draw(int window_width, int window_height, const Values &values, Pictu
             cx += cw + 5 * s;
         };
         for (const auto &chip_def : kChips) chip(chip_def[0], chip_def[1]);
-        if (quit_armed_) chip("A", "CONFIRM");  // contextual chip (#21a): while Quit is armed, A confirms the quit
+        if (quit_armed_ || cheat_armed_ != Command::none) chip("A", "CONFIRM");  // contextual chip (#21a): while Quit or a progress cheat is armed, A confirms it
     }
     // Centred modal widget (#18): drawn last, over the menu, only while open. Content comes from open_modal();
     // the cheats worker opens it with the "BEFORE YOU CHEAT" text. Input stays trapped (see the guards in
@@ -2395,7 +2398,7 @@ void Menu::draw_signboard(int window_width, int window_height, const Values &val
             y += 22;
         }
     }
-    if (quit_armed_) {  // the confirm token joins the footer while a quit is armed
+    if (quit_armed_ || cheat_armed_ != Command::none) {  // the confirm token joins the footer while a quit or a progress cheat is armed
         double fx = kBX0 + 28;
         static const char *const kTokens[][2] = {{"A", "SELECT"}, {"B", "BACK"}, {"L R", "PAGES"}, {"+", "CLOSE"}, {"D-PAD", "MOVE"}, {"< >", "ADJUST"}};
         for (const auto &t : kTokens) fx += std::max(28.0, text_w(t[0], 2) + 16) + text_w(t[1], 2) + 30;
