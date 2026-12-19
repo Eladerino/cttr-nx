@@ -1434,9 +1434,11 @@ void menu_command(quickmenu::Command c, int step) {
     case Command::mipmaps: menu_flip_config("PS2_MIPMAP", 0); break;
     case Command::decode: menu_flip_config("PS2_DECODE", 0); break;
     case Command::gpu_clock: {
-        // Stock -> 460 -> 768 -> 921 -> Stock: kept in config.txt for the next start and applied at once (switch_entry.cpp clocks)
+        // Stock -> 460 -> 768 -> Stock: Nintendo's own GPU modes only (921 is above any of them, and the port aims at stock
+        // clocks), kept in config.txt for the next start and applied at once (switch_entry.cpp clocks). A hand-set rate
+        // outside these goes back to Stock on the next press.
         const std::string now = ps2::os::env("PS2_GPU_MHZ");
-        const std::string next = (now.empty() || now == "0") ? "460" : now == "460" ? "768" : now == "768" ? "921" : "0";
+        const std::string next = (now.empty() || now == "0") ? "460" : now == "460" ? "768" : "0";
         menu_set_config("PS2_GPU_MHZ", next);
 #ifdef __SWITCH__
         switch_clocks_request(static_cast<unsigned>(std::atoi(next.c_str())));

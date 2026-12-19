@@ -62,7 +62,7 @@ struct Values {
     bool renderer_gpu = true;     // PS2_GS: the GPU painter, or the CPU software one
     bool mipmaps_on = true;       // PS2_MIPMAP
     bool decode_on = true;        // PS2_DECODE: the texture decode cache's planning
-    std::string gpu_mhz;          // PS2_GPU_MHZ: "" the system's own clock (stock), else 460 / 768 / 921
+    std::string gpu_mhz;          // PS2_GPU_MHZ: "" the system's own clock (stock), else 460 / 768 (the menu offers nothing above Nintendo's own modes)
     std::string gpu_mhz_now;      // READ-BACK (Step 4, not in vuprof-tree): the GPU clock running now in MHz, "" when unknown
     bool gpu_stat_on = false;     // PS2_GPU_STAT (developer): the frame-rate readout
     bool raster_skip_on = false;  // PS2_RASTER_SKIP (developer, diagnostic)
