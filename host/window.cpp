@@ -184,6 +184,7 @@ int g_menu_texture_w = 0, g_menu_texture_h = 0;
 Uint32 g_menu_opened_ticks = 0;
 bool g_block_input[2] = {};
 int g_stick_step[2] = {};  // the left stick moving the highlight: -1 up, 1 down, 0 near the middle
+int g_stick_side[2] = {};  // the left stick changing a value: -1 left, 1 right, 0 near the middle
 // The inner resolution (PS2_SCALE): the one of this run, and the one keys.ini holds for the next start (the menu changes that one).
 int g_scale_now = 1, g_scale_next = 1;
 bool g_vsync_now = false, g_vsync_next = false;  // vertical sync of this run (PS2_PRESENT_MODE fifo) and of the next start (keys.ini)
@@ -1697,6 +1698,13 @@ bool menu_event(const SDL_Event &e) {
             const int now = e.caxis.value < -20000 ? -1 : e.caxis.value > 20000 ? 1 : (std::abs(e.caxis.value) < 8000 ? 0 : was);
             if (now && now != was) move(now);
             was = now;
+        } else if (e.caxis.axis == SDL_CONTROLLER_AXIS_LEFTX) {
+            // left and right step a value once per push, as up and down move once; without this the stick only
+            // reached a value through the held repeat, which fired its first step after 275 ms
+            int &was = g_stick_side[g_pads[1] && SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(g_pads[1])) == e.caxis.which ? 1 : 0];
+            const int now = e.caxis.value < -20000 ? -1 : e.caxis.value > 20000 ? 1 : (std::abs(e.caxis.value) < 8000 ? 0 : was);
+            if (now && now != was) side(now);
+            was = now;
         }
         return true;
     case SDL_MOUSEMOTION:
@@ -1802,7 +1810,10 @@ void menu_repeat_tick() {
         g_menu.move(y);
         menu_paint();
     }
-    if (x) menu_command(g_menu.side(), x);
+    // A held left or right repeats only on the dead zone, the one row that steps through a range. Every other row cycles
+    // a few choices, so a repeat every 50 ms left it on whichever one the release fell on (and the GPU clock row asked for
+    // a new clock each time).
+    if (x && g_menu.side() == quickmenu::Command::deadzone) menu_command(g_menu.side(), x);
 }
 
 void poll() {
