@@ -56,7 +56,7 @@ struct Values {
     // the config.txt rows (class B: the value in the file, for the next start; the window reads them per drawing)
     bool reverb_on = true;        // PS2_SPU2_REVERB: the sound's reverb
     bool widescreen_on = true;    // PS2_WIDESCREEN: the entry's --widescreen flag
-    std::string pace;             // PS2_PACE: "30" native, "60" double
+    std::string pace;             // PS2_PACE for the next start: "30", "20" or "15" (a cap), "audio", or "off" (the window works it out)
     bool deinterlace_on = true;   // PS2_NO_DEINTERLACE, inverted: the field blending of interlaced pictures
     bool menu_signboard = false;  // PS2_MENU_STYLE=cartoon: the Signboard look (value kept from the Cartoon look); anything else is Classic
     bool renderer_gpu = true;     // PS2_GS: the GPU painter, or the CPU software one

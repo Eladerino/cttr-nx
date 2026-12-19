@@ -55,6 +55,7 @@
 #include "ps2/crash.hpp"
 #include "ps2/hitch.hpp"
 #include "ps2/os.hpp"
+#include "ps2/pace.hpp"
 #include "ps2/video.hpp"
 #include "stretch.hpp"
 #if defined(PS2_GPU) || defined(__SWITCH__)  // Switch: the deko3d native present takes the panel too
@@ -1024,6 +1025,20 @@ void window_pixels(int &w, int &h) {
     else SDL_GetWindowSizeInPixels(g_window, &w, &h);
 }
 
+// What PS2_PACE will do at the next start, as the Frame rate row shows it: "30", "20" or "15" (a cap, ps2/pace.hpp), "audio"
+// (the sound device paces the game), or "off". An unset or unreadable value is off: this game is not in pace.hpp's built-in
+// list, so the runtime holds nothing then. ("60" is pace.hpp's word for off, not a doubled rate.)
+std::string menu_pace_word() {
+    const std::string setting = ps2::os::env("PS2_PACE");
+    if (setting == "audio") return setting;
+    switch (ps2::pace::parse(setting)) {
+    case 2: return "30";
+    case 3: return "20";
+    case 4: return "15";
+    default: return "off";
+    }
+}
+
 // Makes the panel (the menu, or the note after it) for the window's size and hands it to the one who draws (or takes it away).
 void menu_paint(bool show_again = true) {
     if (show_again) g_menu_redraw = true;
@@ -1054,7 +1069,7 @@ void menu_paint(bool show_again = true) {
         // consumers make, so the panel shows what a restart would actually apply.
         v.reverb_on = ps2::os::env("PS2_SPU2_REVERB") != "0";
         v.widescreen_on = ps2::os::env("PS2_WIDESCREEN") != "0";
-        v.pace = ps2::os::env("PS2_PACE").empty() ? "30" : ps2::os::env("PS2_PACE");
+        v.pace = menu_pace_word();
         v.deinterlace_on = ps2::os::env("PS2_NO_DEINTERLACE") != "1";
         v.menu_signboard = ps2::os::env("PS2_MENU_STYLE") == "cartoon";  // "cartoon" names the Signboard look (kept for old config.txt files)
         v.renderer_gpu = ps2::os::env("PS2_GS") != "off";  // the Renderer row's chip: the config value, what the next start applies (not the renderer in force — that is v.session below)
@@ -1409,7 +1424,7 @@ void menu_command(quickmenu::Command c, int step) {
     // closes; the running game keeps this run's values, as the entries' "at the next start" says.
     case Command::reverb: menu_flip_config("PS2_SPU2_REVERB", 0); break;
     case Command::widescreen: menu_flip_config("PS2_WIDESCREEN", 0); break;
-    case Command::pace: menu_set_config("PS2_PACE", ps2::os::env("PS2_PACE") == "60" ? "30" : "60"); break;
+    case Command::pace: menu_set_config("PS2_PACE", menu_pace_word() == "off" ? "30" : "off"); break;
     case Command::deinterlace: menu_flip_config("PS2_NO_DEINTERLACE", -1); break;
     // Unlike the rows above, the look is the menu's own: the next panel is drawn from the store, so it changes at once.
     // "cartoon" is the stored name of the Signboard look (it replaced the Cartoon look and keeps its value).

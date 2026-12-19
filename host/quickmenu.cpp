@@ -803,7 +803,10 @@ std::string entry_value(Command c, const Values &v) {
         return "< " + std::string(v.button_layout == 1 ? tr("PlayStation positions", "Posiciones PlayStation") : tr("Switch labels", "Letras de Switch")) + " >";
     case Command::reverb: return "< " + (v.reverb_on ? on : off) + " >";
     case Command::widescreen: return "< " + (v.widescreen_on ? on : off) + " >";
-    case Command::pace: return "< " + std::string(v.pace == "60" ? tr("Double 60", "Dobles 60") : tr("Native 30", "Nativos 30")) + " >";
+    case Command::pace:
+        if (v.pace == "off" || v.pace.empty()) return "< " + off + " >";
+        if (v.pace == "audio") return "< " + std::string(tr("by sound", "por sonido")) + " >";
+        return "< " + std::string(tr("cap ", "tope ")) + v.pace + " >";
     case Command::deinterlace: return "< " + (v.deinterlace_on ? on : off) + " >";
     case Command::menu_style: return "< " + std::string(v.menu_signboard ? tr("Signboard", "Letrero") : tr("Classic", "Clásico")) + " >";
     case Command::renderer: return "< " + std::string(v.renderer_gpu ? "GPU" : tr("CPU software", "CPU por programa")) + " >";
@@ -864,7 +867,7 @@ std::string help_text(Command c, const Values &v) {
     case Command::quit: return tr("Quit the game. Press again to confirm.", "Salir del juego. Pulsa otra vez para confirmar.");
     case Command::widescreen: return tr("Wide screen picture. Off shows the game in 4:3 with bars at the sides.", "Imagen panorámica. Sin ella el juego se ve en 4:3, con barras a los lados.");
     case Command::look: return tr("How the picture is smoothed. Applies at once.", "Cómo se suaviza la imagen. Se aplica al momento.");
-    case Command::pace: return tr("Native 30 is the safe speed. Double 60 needs twice the work.", "Nativos 30 es la velocidad segura. Dobles 60 necesita el doble de trabajo.");
+    case Command::pace: return tr("Cap 30 holds the game to at most 30 pictures a second. Off holds nothing back.", "Tope 30 limita el juego a 30 imágenes por segundo como mucho. Sin tope no se limita nada.");
     case Command::deinterlace: return tr("Smooths interlaced pictures.", "Suaviza las imágenes entrelazadas.");
     case Command::menu_style: return tr("How this menu looks. Signboard is a wooden sign with hanging tabs and the help on a pinned note. Changes at once.",
                                         "Cómo se ve este menú. Letrero es un cartel de madera con pestañas colgantes y la ayuda en una nota clavada. Cambia al momento.");
