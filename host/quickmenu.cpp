@@ -2285,10 +2285,20 @@ void Menu::draw_signboard(int window_width, int window_height, const Values &val
         if (!value.empty()) {
             // An adjustable value comes as "< text >": the pill's ink triangles stand in for the brackets. A value
             // without them (locked by an environment key, or a plain readout) gets the pill and no triangles.
-            std::string shown = value;
+            // A readout after the brackets (the GPU clock's "(now 384 MHz)") goes beside the pill, so the pill keeps
+            // its triangles as on the design instead of falling back to bracket letters on a console that reports a clock.
+            std::string shown = value, readout;
+            if (shown.compare(0, 2, "< ") == 0) {
+                const std::size_t close = shown.find(" > ");
+                if (close != std::string::npos) {
+                    readout = shown.substr(close + 3);
+                    shown = shown.substr(0, close + 2);
+                }
+            }
             const bool arrows = shown.size() >= 4 && shown.compare(0, 2, "< ") == 0 && shown.compare(shown.size() - 2, 2, " >") == 0;
             if (arrows) shown = shown.substr(2, shown.size() - 4);
             const double vx1 = right, vx0 = vx1 - (text_w(shown, 2) + (arrows ? 52 : 28));
+            if (!readout.empty()) pen.text(vx0 - 12 - text_w(readout, 2), y + 4, readout, lit ? kInk : kDimCream, !lit);
             const std::string key = "pill" + std::to_string(static_cast<int>(vx0 * 2)) + "|" + std::to_string(static_cast<int>(y)) + (lit ? "L" : "") +
                                     (arrows ? "A" : "") + shown;
             blit_layer(pen.S, st.pieces.get(key, [&] {
@@ -2302,7 +2312,7 @@ void Menu::draw_signboard(int window_width, int window_height, const Values &val
                 lp.text(vx0 + (arrows ? 26 : 14), y + 4, shown, kInk);
                 return L;
             }), 0, 0);
-            stamp_right = vx0 - 12;
+            stamp_right = vx0 - 12 - (readout.empty() ? 0 : text_w(readout, 2) + 12);
         }
         if (has_restart_badge(cmd, values)) {  // a red RESTART stamp, knocked on at a slight angle
             const double sw = text_w("RESTART", 2) + 18, sx1 = stamp_right, sx0 = sx1 - sw;
