@@ -1457,7 +1457,7 @@ void menu_command(quickmenu::Command c, int step) {
         cheat::invalidate_warnings();  // the cache drops, so the next draw reads the new value
         if (on) {  // just turned off: the JSRF second warning, verbatim sentences (menu.c:796-798), as
                    // a title notice (single line: the window title takes no line break) + a log line.
-            set_notice(std::string("The cheat warning will not be shown again. The confirmations on map jumps remain. ") +
+            set_notice(std::string("The cheat warning will not be shown again. The confirmations on completion rows remain. ") +
                        "You are on your own with progress-affecting cheats.");
             std::fprintf(stderr, "[menu] cheat warnings off: the warning stays away; the confirmations on progress cheats remain\n");
         }
@@ -1546,9 +1546,11 @@ bool menu_pointer_select() {
 void maybe_cheat_gate() {
     if (!g_menu.on_cheats_page()) return;
     if (cheat::warned() || !cheat::warnings_on()) return;
-    g_menu.open_modal("BEFORE YOU CHEAT",
-                      "Cheats change the game's live state. Most are session-only and vanish when the game closes, but map jumps can move your story progress, and the game may offer to save it that way. Back up your save first, or use a separate save for cheat runs.",
-                      "A I UNDERSTAND", "B GO BACK");
+    // The JSRF text this came from warned about map jumps; this game's page has none, its lasting rows are the completion ones.
+    g_menu.open_modal(quickmenu::tr("BEFORE YOU CHEAT", "ANTES DE USAR TRUCOS"),
+                      quickmenu::tr("Cheats change the game's live state. Most are session-only and vanish when the game closes, but the completion rows write progress the game can save. Back up your save first, or use a separate save for cheat runs.",
+                                    "Los trucos cambian el estado del juego. Casi todos son solo de esta sesión y desaparecen al cerrar el juego, pero las filas de completado escriben progreso que el juego puede guardar. Haz una copia de tu partida primero, o usa otra partida para los trucos."),
+                      quickmenu::tr("A I UNDERSTAND", "A ENTENDIDO"), quickmenu::tr("B GO BACK", "B VOLVER"));
 }
 
 // Keys, buttons and the mouse for the menu. True when the event was the menu's (while it is open every key and button is).
