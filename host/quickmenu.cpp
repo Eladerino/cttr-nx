@@ -868,7 +868,7 @@ std::string help_text(Command c, const Values &v) {
     case Command::widescreen: return tr("Wide screen picture. Off shows the game in 4:3 with bars at the sides.", "Imagen panorámica. Sin ella el juego se ve en 4:3, con barras a los lados.");
     case Command::look: return tr("How the picture is smoothed. Applies at once.", "Cómo se suaviza la imagen. Se aplica al momento.");
     case Command::pace: return tr("Cap 30 holds the game to at most 30 pictures a second. Off holds nothing back.", "Tope 30 limita el juego a 30 imágenes por segundo como mucho. Sin tope no se limita nada.");
-    case Command::deinterlace: return tr("Smooths interlaced pictures.", "Suaviza las imágenes entrelazadas.");
+    case Command::deinterlace: return tr("Smooths interlaced pictures. Only the CPU software renderer does this so far; the GPU renderer shows one field.", "Suaviza las imágenes entrelazadas. Por ahora solo lo hace el renderizador por CPU; el de GPU muestra un campo.");
     case Command::menu_style: return tr("How this menu looks. Signboard is a wooden sign with hanging tabs and the help on a pinned note. Changes at once.",
                                         "Cómo se ve este menú. Letrero es un cartel de madera con pestañas colgantes y la ayuda en una nota clavada. Cambia al momento.");
     case Command::renderer: return tr("GPU draws with the deko painter. CPU software is the compatibility fallback: complete, and much slower.", "La GPU dibuja con el pintor deko. CPU por programa es la alternativa de compatibilidad: completa, y mucho más lenta.");
@@ -883,7 +883,7 @@ std::string help_text(Command c, const Values &v) {
                   "Letras de Switch: A es Cruz. Posiciones PlayStation: B es Cruz. Los iconos de botones cambian al momento.");
     case Command::deadzone: return tr("How far a stick can drift before it counts as moved.", "Cuánto puede desviarse el stick antes de contar.");
     case Command::gpu_stat: return tr("Show the frame rate on screen.", "Muestra los fotogramas en pantalla.");
-    case Command::raster_skip: return tr("Diagnostic: skips drawing, so the game turns invisible on purpose.", "Diagnóstico: salta el dibujo, así el juego se vuelve invisible a propósito.");
+    case Command::raster_skip: return tr("Diagnostic for the CPU software renderer: skips its drawing, so the game turns invisible on purpose. Does nothing on the GPU renderer.", "Diagnóstico del renderizador por CPU: salta su dibujo, así el juego se vuelve invisible a propósito. No hace nada con el de GPU.");
     case Command::dec_stat: return tr("Show how the texture decode cache is doing.", "Muestra cómo va la caché de decodificación.");
     case Command::vu_interp: return tr("Run VU1 on the interpreter. Slow, for testing.", "Ejecuta VU1 con el intérprete. Lento, para pruebas.");
     case Command::vu_check: return tr("Check compiled VU1 programs against the interpreter, every 64th sampled program. Slow, for testing.", "Comprueba los programas VU1 compilados contra el intérprete, cada 64 programas. Lento, para pruebas.");
