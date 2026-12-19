@@ -4,6 +4,7 @@
 #include "vu_micro.hpp"
 #include "gs/gs.hpp"
 #include "gs/queue.hpp"
+#include "gs/gpu/walkpart.hpp"
 #if defined(PS2_SOFT_TLS)
 #include "ps2/tls_var.hpp"
 #endif
@@ -1198,7 +1199,10 @@ Rendered render_pending(bool surface, const std::function<void(const std::uint32
     }, budget_ms);
 }
 
-void wait_render_work(int timeout_ms) { gs::queue::render().wait_for_work(timeout_ms); }
+void wait_render_work(int timeout_ms) {
+    gs::gpu::walkpart::Scope walkpart_idle(gs::gpu::walkpart::kIdle);
+    gs::queue::render().wait_for_work(timeout_ms);
+}
 void wake_render_thread() { gs::queue::render().wake(); }
 bool copy_frame(std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height) { return gs::copy_frame(rgba, width, height); }
 

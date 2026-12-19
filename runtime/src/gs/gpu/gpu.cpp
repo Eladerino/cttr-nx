@@ -3,6 +3,7 @@
 #include "overlay.hpp"
 #include "setup.hpp"
 #include "tiles.hpp"
+#include "walkpart.hpp"
 #include "ps2/hitch.hpp"
 #include "ps2/os.hpp"
 #include "ps2/system.hpp"
@@ -1773,6 +1774,7 @@ void finish_tiles(bool all) {
 bool tiles_to_helper() { return tiles::threaded() && !g_live && !g_bench.capturing && !g_profile_out && !hw::enabled(); }
 
 void flush_batch() {
+    walkpart::Scope walkpart_scope(walkpart::kFlushBatch);
     Batch &b = g_batch;
     if (b.prims.empty()) {
         b.key = ~0ull;
@@ -1967,6 +1969,7 @@ bool batch_conflict(const Range &r, bool clut) {
 }
 
 void emit_pre() {
+    walkpart::Scope walkpart_scope(walkpart::kEmitPre);
     std::size_t i = 0;
     while (i < g_pre.size()) {
         const bool clut = g_pre[i].clut;
@@ -2090,6 +2093,7 @@ void finish_image_if_done() {
 }
 
 void flush_image() {
+    walkpart::Scope walkpart_scope(walkpart::kImage);
     Image &im = g_image;
     if (!im.active || im.pending.empty()) return;
     const std::uint64_t used = queue_upload(im.pending.data(), im.pending.size(), im.lead_bits);
@@ -2962,7 +2966,10 @@ void deko_submit_commands(unsigned skip, std::uint32_t slot) {
         return chunk_index != before;
     }};
     const auto card_room_fn = [](void *u, std::uint32_t units) { return static_cast<CardRoom *>(u)->fn(units); };
-    if (card_work) hw::live_prepare_deko(slot);
+    if (card_work) {
+        walkpart::Scope walkpart_card(walkpart::kCard);
+        hw::live_prepare_deko(slot);
+    }
     // PS2_GPU_HW_TSOP=1 (with the timestamps): each card op stamped in its own bucket instead of one stamp pair around the card's work
     static const bool tsop = os::env("PS2_GPU_HW_TSOP") == "1";
     struct CardTs {
@@ -2975,7 +2982,10 @@ void deko_submit_commands(unsigned skip, std::uint32_t slot) {
     hw::g_card_ts_user = &card_ts;
     const auto card_before = [&](std::uint32_t upto) {
         if (!hw::g_card_ts) ts_pre(static_cast<Pipeline>(kPipelines));
-        hw::live_encode_deko(g_cmdbuf, upto, card_room_fn, &card_room);
+        {
+            walkpart::Scope walkpart_card(walkpart::kCard);
+            hw::live_encode_deko(g_cmdbuf, upto, card_room_fn, &card_room);
+        }
         if (!hw::g_card_ts) ts_post();
         dkCmdBufBarrier(g_cmdbuf, DkBarrier_Full, DkInvalidateFlags_L2Cache | DkInvalidateFlags_Shader | DkInvalidateFlags_Image);
         dkCmdBufBindStorageBuffers(g_cmdbuf, DkStage_Compute, 0, ssbo, 8);
@@ -3161,7 +3171,10 @@ void deko_submit_commands(unsigned skip, std::uint32_t slot) {
     }
     if (card_work && hw::live_pending()) {
         if (!hw::g_card_ts) ts_pre(static_cast<Pipeline>(kPipelines));
-        hw::live_encode_deko(g_cmdbuf, ~0u, card_room_fn, &card_room);  // the card's work after the last command
+        {
+            walkpart::Scope walkpart_card(walkpart::kCard);
+            hw::live_encode_deko(g_cmdbuf, ~0u, card_room_fn, &card_room);  // the card's work after the last command
+        }
         if (!hw::g_card_ts) ts_post();
     }  // the card's work after the last command
     close_chunk(true);  // round 42: the final chunk's close -- the slot-fence signal, the markers, the submit and the flush live in close_chunk (the only close for submits inside kChunkMaxCmds)
@@ -6530,6 +6543,7 @@ void bench_capture() {
 void submit(WGPUTextureView present_view = nullptr) {
     (void)present_view;  // v1 has no surface: present is the SDL readback path (DEKO-PLAN Decision 6)
     if (g_commands.empty() && !(g_live && hw::live_pending())) return;
+    walkpart::Scope walkpart_scope(walkpart::kSubmitPrep);
     post::drain();
     finish_tiles(true);
     place_shapes();
@@ -6551,9 +6565,15 @@ void submit(WGPUTextureView present_view = nullptr) {
     if (g_enclog_enabled)
         std::fprintf(stderr, "[gpu-deko] [wait] submit %llu slot-reuse (slot %u)\n",
                      static_cast<unsigned long long>(g_submits + 1), slot);
-    dkFenceWait(&deko::g_fences[slot], -1);  // this slot's previous list has finished
+    {
+        walkpart::Scope walkpart_wait(walkpart::kSlotWait);
+        dkFenceWait(&deko::g_fences[slot], -1);  // this slot's previous list has finished
+    }
     const std::uint32_t window_cmds = static_cast<std::uint32_t>(g_commands.size()) + (g_live ? hw::live_units() : 0u);
-    deko::inflight_reserve(window_cmds);  // without the per-present drain: the queue must not run past the kickoff limit
+    {
+        walkpart::Scope walkpart_inflight(walkpart::kInflight);
+        deko::inflight_reserve(window_cmds);  // without the per-present drain: the queue must not run past the kickoff limit
+    }
     g_data = deko::g_data_ring[slot];
     g_params = deko::g_params_ring[slot];
     ensure_capacity();
@@ -6565,8 +6585,11 @@ void submit(WGPUTextureView present_view = nullptr) {
         g_hitch_now.arena_bytes += (g_arena.size() + g_shapes.begin) * 4;
         ++g_hitch_now.submits;
     }
-    upload_data();
-    std::memcpy(g_params->cpu, g_param_records.data(), g_param_records.size() * kParamStride);
+    {
+        walkpart::Scope walkpart_upload(walkpart::kUpload);
+        upload_data();
+        std::memcpy(g_params->cpu, g_param_records.data(), g_param_records.size() * kParamStride);
+    }
     ++g_submits;
     ++g_total_passes;
     static const unsigned skip = [] {  // PS2_GPU_SKIP=raster,snapshot: leave these kinds of work out (the picture is wrong; only to see what they cost)
@@ -6576,9 +6599,12 @@ void submit(WGPUTextureView present_view = nullptr) {
             if (list.find(kEntryPoints[k]) != std::string::npos) mask |= 1u << k;
         return mask;
     }();
-    deko_submit_commands(skip, slot);
-    deko::inflight_note(slot, window_cmds);
-    if (g_live) hw::live_submitted();
+    {
+        walkpart::Scope walkpart_encode(walkpart::kEncode);
+        deko_submit_commands(skip, slot);
+        deko::inflight_note(slot, window_cmds);
+        if (g_live) hw::live_submitted();
+    }
     g_commands.clear();
     g_command_info.clear();
     ++g_serial;
@@ -8251,6 +8277,7 @@ bool init(Mode m) {
 }
 
 void draw(const State &st, const Vertex *v, int count) {
+    walkpart::Scope walkpart_scope(walkpart::kDraw);
     if (g_image.active && !g_image.pending.empty()) flush_image();
     std::uint64_t attr = st.prim;
     if (!(st.prmodecont & 1u)) attr = (st.prim & 7u) | (st.prmode & ~7ull);
@@ -8522,6 +8549,7 @@ void draw(const State &st, const Vertex *v, int count) {
 }
 
 void image_begin(const State &s) {
+    walkpart::Scope walkpart_scope(walkpart::kImage);
     flush_image();
     Image &im = g_image;
     const std::uint64_t buf = s.bitbltbuf, pos = s.trxpos, reg = s.trxreg;
@@ -8540,6 +8568,7 @@ void image_begin(const State &s) {
 }
 
 void image_data(const std::uint8_t *data, std::size_t bytes) {
+    walkpart::Scope walkpart_scope(walkpart::kImage);
     Image &im = g_image;
     if (!im.active) return;
     if (im.pending.empty() && !im.lead_bits) {
@@ -8554,6 +8583,7 @@ void image_data(const std::uint8_t *data, std::size_t bytes) {
 }
 
 void local_copy(const State &s) {
+    walkpart::Scope walkpart_scope(walkpart::kImage);
     g_why = kWhyCopy;
     flush_all();
     g_why = kWhyFlush;
@@ -9263,6 +9293,10 @@ std::uint32_t display_params(const DisplaySource &src, std::uint32_t scratch_at)
 #ifdef PS2_DEKO
 bool present(const DisplaySource &src) {
     if (!dpres::g_swapchain) return false;
+    // Every present closes its walkpart sample, the early returns included, so one sample is always one present.
+    struct WalkpartFrame {
+        ~WalkpartFrame() { walkpart::frame(); }
+    } walkpart_frame;
     const bool presentlog = g_presentlog_enabled;
     const auto t_from = presentlog ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
     flush_all();
@@ -9294,12 +9328,19 @@ bool present(const DisplaySource &src) {
     static const int frames_cfg = [] { const std::string v = os::env("PS2_DEKO_FRAMES"); return v == "ab" ? 0 : v.empty() ? 1 : std::clamp(std::atoi(v.c_str()), 1, 3); }();
     const std::uint64_t frames_ahead = frames_cfg ? static_cast<std::uint64_t>(frames_cfg) : ((g_presentlog_frames_fwd() / 300) & 1) ? 2u : 1u;
     static std::uint64_t frame_n = 0;
-    for (std::uint64_t k = frame_n >= 3 ? frame_n - 3 : 0; k + frames_ahead <= frame_n; ++k) dkFenceWait(&frame_fences[k & 3u], -1);  // every picture older than the allowance has finished
+    {
+        walkpart::Scope walkpart_wait(walkpart::kFrameWait);
+        for (std::uint64_t k = frame_n >= 3 ? frame_n - 3 : 0; k + frames_ahead <= frame_n; ++k) dkFenceWait(&frame_fences[k & 3u], -1);  // every picture older than the allowance has finished
+    }
+    walkpart::Scope walkpart_present(walkpart::kPresent);
     const int target = dkQueueAcquireImage(g_queue, dpres::g_swapchain);  // the queue waits for the image, not the CPU
     const auto t_record = presentlog ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
     if (target < 0 || target >= static_cast<int>(dpres::kImages)) return true;
     const std::uint32_t slot = deko::take_slot();
-    dkFenceWait(&deko::g_fences[slot], -1);  // the slot's command memory is free again
+    {
+        walkpart::Scope walkpart_wait(walkpart::kSlotWait);
+        dkFenceWait(&deko::g_fences[slot], -1);  // the slot's command memory is free again
+    }
     dkCmdBufClear(g_cmdbuf);
     dkCmdBufAddMemory(g_cmdbuf, deko::g_cmd_mem, slot * deko::kSlotBytes, deko::kSlotBytes - 256);
     DkImageView stage, dst;
