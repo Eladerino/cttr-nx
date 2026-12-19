@@ -749,24 +749,24 @@ std::string entry_label(Command c, const Values &v, bool quit_armed) {
     case Command::cheat_crystals: return tr("All Power Crystals", "Todos los cristales de poder");
     case Command::cheat_movies: return tr("Unlock all movies", "Todas las películas");
     case Command::cheat_tracks:
-        return v.cheat_armed == c ? tr("Really unlock all tracks?  Cross again", "¿Completar los circuitos?  X otra vez")
+        return v.cheat_armed == c ? tr("Really unlock all tracks?  A again", "¿Completar los circuitos?  A otra vez")
                                   : tr("All tracks completed", "Circuitos completados");
     case Command::cheat_arenas:
-        return v.cheat_armed == c ? tr("Really unlock all arenas?  Cross again", "¿Completar las arenas?  X otra vez")
+        return v.cheat_armed == c ? tr("Really unlock all arenas?  A again", "¿Completar las arenas?  A otra vez")
                                   : tr("All arenas completed", "Arenas completadas");
     case Command::cheat_dieoramas:
-        return v.cheat_armed == c ? tr("Really collect all Die-O-Ramas?  Cross again", "¿Recoger los Die-O-Ramas?  X otra vez")
+        return v.cheat_armed == c ? tr("Really collect all Die-O-Ramas?  A again", "¿Recoger los Die-O-Ramas?  A otra vez")
                                   : tr("All Die-O-Ramas collected", "Die-O-Ramas recogidos");
     case Command::cheat_vehicles:
-        return v.cheat_armed == c ? tr("Really unlock all vehicles?  Cross again", "¿Desbloquear los vehículos?  X otra vez")
+        return v.cheat_armed == c ? tr("Really unlock all vehicles?  A again", "¿Desbloquear los vehículos?  A otra vez")
                                   : tr("All vehicles unlocked", "Vehículos desbloqueados");
     case Command::cheat_psp:
-        return v.cheat_armed == c ? tr("Really unlock PSP content?  Cross again", "¿Desbloquear el contenido de PSP?  X otra vez")
+        return v.cheat_armed == c ? tr("Really unlock PSP content?  A again", "¿Desbloquear el contenido de PSP?  A otra vez")
                                   : tr("PSP content unlock", "Contenido de PSP");
     case Command::session: return v.session;
     case Command::keys: return tr("Show keys", "Ver teclas");
     case Command::change_keys: return tr("Change keys", "Cambiar teclas");
-    case Command::quit: return quit_armed ? tr("Really quit?  Cross again", "¿Salir de verdad?  X otra vez") : tr("Quit the game", "Salir del juego");
+    case Command::quit: return quit_armed ? tr("Really quit?  A again", "¿Salir de verdad?  A otra vez") : tr("Quit the game", "Salir del juego");
     default: return "";
     }
 }
@@ -774,9 +774,12 @@ std::string entry_label(Command c, const Values &v, bool quit_armed) {
 std::string entry_value(Command c, const Values &v) {
     const std::string on = tr("on", "sí"), off = tr("off", "no");
     switch (c) {
-    case Command::look: return "< " + v.look + " >";
+    case Command::look:
+        if (v.fixed_on_switch) return v.look + tr(" (fixed on Switch)", " (fija en Switch)");
+        return "< " + v.look + " >";
     case Command::scale: {
         const std::string now = std::to_string(v.scale_now) + "x";
+        if (v.fixed_on_switch) return now + tr(" (fixed on Switch)", " (fija en Switch)");
         if (v.scale_locked) return now + tr(" (set by PS2_SCALE)", " (fijada por PS2_SCALE)");
         return "< " + std::to_string(v.scale_next) + "x >";
     }
@@ -784,6 +787,7 @@ std::string entry_value(Command c, const Values &v) {
         static const char *const kNames[] = {"soft", "sharp", "sharpest"};
         static const char *const kNamesEs[] = {"suave", "nítido", "muy nítido"};
         const auto name = [](int n) { return (spanish() ? kNamesEs : kNames)[n >= 0 && n <= 2 ? n : 1]; };
+        if (v.fixed_on_switch) return std::string(name(v.sharp_now)) + tr(" (fixed on Switch)", " (fijo en Switch)");
         if (v.sharp_locked) return std::string(name(v.sharp_now)) + tr(" (set by PS2_SHARP_2D)", " (fijado por PS2_SHARP_2D)");
         return "< " + std::string(name(v.sharp_next)) + " >";
     }
@@ -799,7 +803,10 @@ std::string entry_value(Command c, const Values &v) {
         return "< " + std::string(v.button_layout == 1 ? tr("PlayStation positions", "Posiciones PlayStation") : tr("Switch labels", "Letras de Switch")) + " >";
     case Command::reverb: return "< " + (v.reverb_on ? on : off) + " >";
     case Command::widescreen: return "< " + (v.widescreen_on ? on : off) + " >";
-    case Command::pace: return "< " + std::string(v.pace == "60" ? tr("Double 60", "Dobles 60") : tr("Native 30", "Nativos 30")) + " >";
+    case Command::pace:
+        if (v.pace == "off" || v.pace.empty()) return "< " + off + " >";
+        if (v.pace == "audio") return "< " + std::string(tr("by sound", "por sonido")) + " >";
+        return "< " + std::string(tr("cap ", "tope ")) + v.pace + " >";
     case Command::deinterlace: return "< " + (v.deinterlace_on ? on : off) + " >";
     case Command::menu_style: return "< " + std::string(v.menu_signboard ? tr("Signboard", "Letrero") : tr("Classic", "Clásico")) + " >";
     case Command::renderer: return "< " + std::string(v.renderer_gpu ? "GPU" : tr("CPU software", "CPU por programa")) + " >";
@@ -835,15 +842,23 @@ bool has_restart_badge(Command c, const Values &v) {
     case Command::renderer: case Command::mipmaps: case Command::decode:
     case Command::gpu_stat: case Command::raster_skip: case Command::dec_stat: case Command::vu_interp: case Command::vu_check:
         return true;
-    case Command::scale: return !v.scale_locked && v.scale_next != v.scale_now;
-    case Command::sharp_2d: return !v.sharp_locked && v.sharp_next != v.sharp_now;
+    case Command::scale: return !v.fixed_on_switch && !v.scale_locked && v.scale_next != v.scale_now;
+    case Command::sharp_2d: return !v.fixed_on_switch && !v.sharp_locked && v.sharp_next != v.sharp_now;
     default: return false;
     }
 }
 
 // Help text for the help panel (spec §5; EN definitive, ES draft as written). One entry per Command; the SESSION row
 // is special-cased in draw() (its body is Values::session, E10) and has no entry here.
-std::string help_text(Command c) {
+std::string help_text(Command c, const Values &v) {
+    if (v.fixed_on_switch) {
+        switch (c) {
+        case Command::look: return tr("How the picture is smoothed. Fixed on Switch: the picture is always scaled smoothly.", "Cómo se suaviza la imagen. Fija en Switch: la imagen siempre se escala suave.");
+        case Command::scale: return tr("Inner resolution. Fixed at 1x on Switch: the GPU renderer is built for 1x only.", "Resolución interna. Fija en 1x en Switch: el renderizador de GPU solo está hecho para 1x.");
+        case Command::sharp_2d: return tr("How sharp text and menus look. Fixed on Switch: the GPU renderer is built with sharp.", "Cómo de nítidos se ven los textos y menús. Fijo en Switch: el renderizador de GPU viene con nítido.");
+        default: break;
+        }
+    }
     switch (c) {
     case Command::resume: return tr("Back to the game. Nothing is changed.", "Vuelve al juego. No se cambia nada.");
     case Command::save: return tr("Save the game now. One slot.", "Guarda la partida ahora. Un hueco.");
@@ -852,8 +867,8 @@ std::string help_text(Command c) {
     case Command::quit: return tr("Quit the game. Press again to confirm.", "Salir del juego. Pulsa otra vez para confirmar.");
     case Command::widescreen: return tr("Wide screen picture. Off shows the game in 4:3 with bars at the sides.", "Imagen panorámica. Sin ella el juego se ve en 4:3, con barras a los lados.");
     case Command::look: return tr("How the picture is smoothed. Applies at once.", "Cómo se suaviza la imagen. Se aplica al momento.");
-    case Command::pace: return tr("Native 30 is the safe speed. Double 60 needs twice the work.", "Nativos 30 es la velocidad segura. Dobles 60 necesita el doble de trabajo.");
-    case Command::deinterlace: return tr("Smooths interlaced pictures.", "Suaviza las imágenes entrelazadas.");
+    case Command::pace: return tr("Cap 30 holds the game to at most 30 pictures a second. Off holds nothing back.", "Tope 30 limita el juego a 30 imágenes por segundo como mucho. Sin tope no se limita nada.");
+    case Command::deinterlace: return tr("Smooths interlaced pictures. Only the CPU software renderer does this so far; the GPU renderer shows one field.", "Suaviza las imágenes entrelazadas. Por ahora solo lo hace el renderizador por CPU; el de GPU muestra un campo.");
     case Command::menu_style: return tr("How this menu looks. Signboard is a wooden sign with hanging tabs and the help on a pinned note. Changes at once.",
                                         "Cómo se ve este menú. Letrero es un cartel de madera con pestañas colgantes y la ayuda en una nota clavada. Cambia al momento.");
     case Command::renderer: return tr("GPU draws with the deko painter. CPU software is the compatibility fallback: complete, and much slower.", "La GPU dibuja con el pintor deko. CPU por programa es la alternativa de compatibilidad: completa, y mucho más lenta.");
@@ -868,7 +883,7 @@ std::string help_text(Command c) {
                   "Letras de Switch: A es Cruz. Posiciones PlayStation: B es Cruz. Los iconos de botones cambian al momento.");
     case Command::deadzone: return tr("How far a stick can drift before it counts as moved.", "Cuánto puede desviarse el stick antes de contar.");
     case Command::gpu_stat: return tr("Show the frame rate on screen.", "Muestra los fotogramas en pantalla.");
-    case Command::raster_skip: return tr("Diagnostic: skips drawing, so the game turns invisible on purpose.", "Diagnóstico: salta el dibujo, así el juego se vuelve invisible a propósito.");
+    case Command::raster_skip: return tr("Diagnostic for the CPU software renderer: skips its drawing, so the game turns invisible on purpose. Does nothing on the GPU renderer.", "Diagnóstico del renderizador por CPU: salta su dibujo, así el juego se vuelve invisible a propósito. No hace nada con el de GPU.");
     case Command::dec_stat: return tr("Show how the texture decode cache is doing.", "Muestra cómo va la caché de decodificación.");
     case Command::vu_interp: return tr("Run VU1 on the interpreter. Slow, for testing.", "Ejecuta VU1 con el intérprete. Lento, para pruebas.");
     case Command::vu_check: return tr("Check compiled VU1 programs against the interpreter, every 64th sampled program. Slow, for testing.", "Comprueba los programas VU1 compilados contra el intérprete, cada 64 programas. Lento, para pruebas.");
@@ -1852,7 +1867,10 @@ bool Menu::select_at(int x, int y) {
         if (rel < top || rel >= top + entry_h_) continue;
         if (page_row_is_head(page, r)) return false;
         const int now = page_selectable_of_row(page, r);
-        if (now != selected_) quit_armed_ = false;
+        if (now != selected_) {  // a pick of another row disarms, as moving does
+            quit_armed_ = false;
+            cheat_armed_ = Command::none;
+        }
         selected_ = now;
         return true;
     }
@@ -2129,7 +2147,7 @@ void Menu::draw(int window_width, int window_height, const Values &values, Pictu
             body = values.session;
         } else {
             heading = upper_label(entry_label(sel_cmd, values, quit_armed_));
-            body = help_text(sel_cmd);
+            body = help_text(sel_cmd, values);
         }
         c.text(help_ix, hy, s, heading, kTitle);
         hy += 8 * s + 4 * s;
@@ -2182,7 +2200,7 @@ void Menu::draw(int window_width, int window_height, const Values &values, Pictu
             cx += cw + 5 * s;
         };
         for (const auto &chip_def : kChips) chip(chip_def[0], chip_def[1]);
-        if (quit_armed_) chip("A", "CONFIRM");  // contextual chip (#21a): while Quit is armed, A confirms the quit
+        if (quit_armed_ || cheat_armed_ != Command::none) chip("A", "CONFIRM");  // contextual chip (#21a): while Quit or a progress cheat is armed, A confirms it
     }
     // Centred modal widget (#18): drawn last, over the menu, only while open. Content comes from open_modal();
     // the cheats worker opens it with the "BEFORE YOU CHEAT" text. Input stays trapped (see the guards in
@@ -2285,10 +2303,20 @@ void Menu::draw_signboard(int window_width, int window_height, const Values &val
         if (!value.empty()) {
             // An adjustable value comes as "< text >": the pill's ink triangles stand in for the brackets. A value
             // without them (locked by an environment key, or a plain readout) gets the pill and no triangles.
-            std::string shown = value;
+            // A readout after the brackets (the GPU clock's "(now 384 MHz)") goes beside the pill, so the pill keeps
+            // its triangles as on the design instead of falling back to bracket letters on a console that reports a clock.
+            std::string shown = value, readout;
+            if (shown.compare(0, 2, "< ") == 0) {
+                const std::size_t close = shown.find(" > ");
+                if (close != std::string::npos) {
+                    readout = shown.substr(close + 3);
+                    shown = shown.substr(0, close + 2);
+                }
+            }
             const bool arrows = shown.size() >= 4 && shown.compare(0, 2, "< ") == 0 && shown.compare(shown.size() - 2, 2, " >") == 0;
             if (arrows) shown = shown.substr(2, shown.size() - 4);
             const double vx1 = right, vx0 = vx1 - (text_w(shown, 2) + (arrows ? 52 : 28));
+            if (!readout.empty()) pen.text(vx0 - 12 - text_w(readout, 2), y + 4, readout, lit ? kInk : kDimCream, !lit);
             const std::string key = "pill" + std::to_string(static_cast<int>(vx0 * 2)) + "|" + std::to_string(static_cast<int>(y)) + (lit ? "L" : "") +
                                     (arrows ? "A" : "") + shown;
             blit_layer(pen.S, st.pieces.get(key, [&] {
@@ -2302,7 +2330,7 @@ void Menu::draw_signboard(int window_width, int window_height, const Values &val
                 lp.text(vx0 + (arrows ? 26 : 14), y + 4, shown, kInk);
                 return L;
             }), 0, 0);
-            stamp_right = vx0 - 12;
+            stamp_right = vx0 - 12 - (readout.empty() ? 0 : text_w(readout, 2) + 12);
         }
         if (has_restart_badge(cmd, values)) {  // a red RESTART stamp, knocked on at a slight angle
             const double sw = text_w("RESTART", 2) + 18, sx1 = stamp_right, sx0 = sx1 - sw;
@@ -2329,7 +2357,7 @@ void Menu::draw_signboard(int window_width, int window_height, const Values &val
             body = values.session;
         } else {
             heading = upper_label(entry_label(sel_cmd, values, quit_armed_));
-            body = help_text(sel_cmd);
+            body = help_text(sel_cmd, values);
         }
         double y = kBY + 30;
         {
@@ -2370,7 +2398,7 @@ void Menu::draw_signboard(int window_width, int window_height, const Values &val
             y += 22;
         }
     }
-    if (quit_armed_) {  // the confirm token joins the footer while a quit is armed
+    if (quit_armed_ || cheat_armed_ != Command::none) {  // the confirm token joins the footer while a quit or a progress cheat is armed
         double fx = kBX0 + 28;
         static const char *const kTokens[][2] = {{"A", "SELECT"}, {"B", "BACK"}, {"L R", "PAGES"}, {"+", "CLOSE"}, {"D-PAD", "MOVE"}, {"< >", "ADJUST"}};
         for (const auto &t : kTokens) fx += std::max(28.0, text_w(t[0], 2) + 16) + text_w(t[1], 2) + 30;
