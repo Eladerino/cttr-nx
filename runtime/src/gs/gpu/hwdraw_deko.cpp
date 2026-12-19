@@ -513,6 +513,7 @@ struct Run {  // consecutive shapes drawn with the same state
     std::uint32_t raw_scissor[2] = {};  // the setup's scissor words 10 and 11 (what makes two shapes one run, the same for batch() and for the checks started in draw())
     std::vector<std::uint8_t> counts;  // vertices of each shape (3 or 6)
     bool pal = false;  // every setup of its batch fits card_fs_pal
+    std::uint8_t filt = 0;  // pal batch: 1 every textured setup bilinear, 2 every textured setup point, 0 mixed/none
     std::vector<std::uint32_t> setups_of;  // the setup (within its batch) of each shape, so a run can be split by the texture source
     // the two-pass alpha test draws every shape's colour first and every shape's depth after, which is the chip's order only when no shape's
     // depth result depends on an earlier shape of the run. serial = id of the run's pixel stamps; flat = all shapes at one depth so far; overlap = two shapes touched one pixel.
@@ -933,6 +934,18 @@ void corner(std::vector<Vtx> &out, float x, float y, double z, std::uint32_t col
     v.si = si;
     out.push_back(v);
 }
+[[gnu::always_inline]] inline void corner_in(std::vector<Vtx> &out, float x, float y, double z, std::uint32_t colour, float s, float t, float q, float fog, std::uint32_t si) {
+    Vtx v;
+    v.x = x, v.y = y;
+    v.z = static_cast<float>(std::clamp(z, 0.0, g_zmax) * g_zscale);
+    v.r = static_cast<float>(colour & 0xFFu), v.g = static_cast<float>((colour >> 8) & 0xFFu), v.b = static_cast<float>((colour >> 16) & 0xFFu), v.a = static_cast<float>(colour >> 24);
+    v.s = s, v.t = t, v.q = q, v.fog = fog;
+    v.si = si;
+    out.push_back(v);
+}
+int g_corner_mode = -1;  // 0 old, 1 new, 2 ab, 3 abv
+std::uint64_t g_corner_checked = 0, g_corner_bad = 0, g_corner_told = 0;
+bool g_corner_new_now = true;
 
 // the smallest and largest alpha of a shape's texture, from the cache's reduction pass over the decoded copy
 // (hwcache::alpha_ranges), by global setup index. Used by a second plan of the same frame (PS2_GPU_HW_ALPHA_RANGE=1 with PS2_GPU_HW_CACHE=1).
@@ -1084,6 +1097,10 @@ struct Gpu {
     DkShader fs_wrap{}, wrap_resolve{};
     DkShader fs_pal{};
     bool fs_pal_ok = false;
+    DkShader fs_dual_pal{};
+    bool fs_dual_pal_ok = false;
+    DkShader fs_pal_bl{}, fs_pal_pt{};
+    bool fs_pal_bl_ok = false, fs_pal_pt_ok = false;
     DkShader vs{}, fs{}, fs_dual{}, full_vs{}, load_z_fs{}, load_c_fs{}, store{}, store_z{}, display{};
     DkMemBlock desc_mem = nullptr;  // kDescs image descriptors, then one sampler descriptor
     DkImageDescriptor *img_desc = nullptr;
@@ -1178,6 +1195,12 @@ bool load_shaders(const char *dir) {
     {
         const std::string pp = std::string(dir) + "/card_fs_pal.dksh";
         if (std::FILE *pf = std::fopen(pp.c_str(), "rb")) { std::fclose(pf); g_gpu.fs_pal_ok = load("card_fs_pal", &g_gpu.fs_pal); }
+        const std::string dp = std::string(dir) + "/card_fs_dual_pal.dksh";
+        if (std::FILE *pf = std::fopen(dp.c_str(), "rb")) { std::fclose(pf); g_gpu.fs_dual_pal_ok = load("card_fs_dual_pal", &g_gpu.fs_dual_pal); }
+        std::fprintf(stderr, "[hw-live] card_fs_dual_pal %s\n", g_gpu.fs_dual_pal_ok ? "loaded" : "absent");
+        { const std::string bp = std::string(dir) + "/card_fs_pal_bl.dksh"; if (std::FILE *pf = std::fopen(bp.c_str(), "rb")) { std::fclose(pf); g_gpu.fs_pal_bl_ok = load("card_fs_pal_bl", &g_gpu.fs_pal_bl); } }
+        { const std::string tp = std::string(dir) + "/card_fs_pal_pt.dksh"; if (std::FILE *pf = std::fopen(tp.c_str(), "rb")) { std::fclose(pf); g_gpu.fs_pal_pt_ok = load("card_fs_pal_pt", &g_gpu.fs_pal_pt); } }
+        std::fprintf(stderr, "[hw-live] card_fs_pal_bl %d pt %d\n", g_gpu.fs_pal_bl_ok ? 1 : 0, g_gpu.fs_pal_pt_ok ? 1 : 0);
         std::fprintf(stderr, "[hw-live] card_fs_pal %s\n", g_gpu.fs_pal_ok ? "loaded" : "absent");
     }
     return load("card_vs", &g_gpu.vs) && load("card_fs", &g_gpu.fs) && load("card_fs_dual", &g_gpu.fs_dual) && load("full_vs", &g_gpu.full_vs) && load("load_z_fs", &g_gpu.load_z_fs) &&
@@ -1614,7 +1637,7 @@ void make_current_z(Tgt &t, const Rect &need) {
 bool too_heavy(const LiveBatch &b, const std::vector<Look> &looks, std::uint32_t nset) {
     Look cl;
     bool open = false, flat = true;
-    std::uint32_t sc0 = 0, sc1 = 0, shapes = 0;
+    std::uint32_t sc0 = 0, sc1 = 0, shapes = 0, last_r0 = ~0u;
     std::uint64_t pix = 0;  // the pixels of the boxes of the run's shapes, what the check costs (about a nanosecond for each)
     float flat_z = 0;
     const auto heavy = [&] { return open && shapes > g_indep_max && pix > g_indep_pix && split_draws(cl) && cl.ztest != 0 && !(flat && cl.ztest <= 1); };
@@ -1623,10 +1646,13 @@ bool too_heavy(const LiveBatch &b, const std::vector<Look> &looks, std::uint32_t
         if (r[0] >= nset) return false;  // the main loop refuses the batch
         const Look &l = looks[r[0]];
         if (l.skip) continue;
+        if (!g_corner_new_now || !open || r[0] != last_r0) {
+        last_r0 = r[0];
         const std::uint32_t *s = b.setups + static_cast<std::size_t>(r[0]) * kSetupWords;
         if (!open || !(cl == l) || s[10] != sc0 || s[11] != sc1) {
             if (heavy()) return true;
             cl = l, sc0 = s[10], sc1 = s[11], open = true, flat = true, shapes = 0, pix = 0;
+        }
         }
         const float z = static_cast<float>(r[24]);
         if (++shapes == 1) flat_z = z;
@@ -1863,6 +1889,9 @@ Tgt *pick_source(const LiveBatch &b, Tgt &T, std::vector<std::uint8_t> &fed, Rec
 }
 
 bool batch(const LiveBatch &b) {
+    if (g_corner_mode < 0) { const std::string v = os::env("PS2_GPU_HW_CORNER"); g_corner_mode = v == "0" ? 0 : v == "ab" ? 2 : v == "abv" ? 3 : 1; }
+    const std::uint64_t corner_presents = g_ctx.presents ? g_ctx.presents() : 0;
+    g_corner_new_now = g_corner_mode == 1 || (g_corner_mode >= 2 && ((corner_presents / 300) & 1));
     const std::uint32_t nset = b.setup_count;
     g_zmax = b.zpsm == 0x30 ? 4294967295.0 : (b.zpsm == 0x32 || b.zpsm == 0x3A) ? 65535.0 : 16777215.0;  // the depth buffer's range (the painter clamps to it)
     g_zscale = b.zpsm == 0x30 ? 1.0 / 4294967296.0 : 1.0 / 16777216.0;
@@ -2072,6 +2101,17 @@ bool batch(const LiveBatch &b) {
         const bool paletted = tp == 0x13u || tp == 0x1Bu || tp == 0x14u || tp == 0x24u || tp == 0x2Cu;
         pal_batch = w[41] == 0u && (!(w[0] & 2u) || (paletted && w[24] == 0xFFFFFFFFu));
     }
+    std::uint8_t filt_batch = 0;
+    if (pal_batch) {
+        bool any = false, allb = true, allp = true;
+        for (std::uint32_t i = 0; i < nset; ++i) {
+            const std::uint32_t w0 = LV.setups[static_cast<std::size_t>(base + i) * kHwSetup];
+            if (!(w0 & 2u)) continue;
+            any = true;
+            if (w0 & 16384u) allp = false; else allb = false;
+        }
+        filt_batch = !any ? 0 : allb ? 1 : allp ? 2 : 0;
+    }
     const std::uint32_t run_first = static_cast<std::uint32_t>(LV.runs.size());
     Run cur;
     bool open = false;
@@ -2123,6 +2163,9 @@ bool batch(const LiveBatch &b) {
     bool adopt = PRE.on && PRE.told == b.prim_count;
     for (std::uint32_t i = 0; i < nset && adopt; ++i) adopt = boxes[i].ok;
     if (adopt) pre_close();
+    const bool corner_new = g_corner_new_now;
+    const bool corner_check = corner_new && g_corner_mode == 3 && corner_presents < 3000;
+    if (g_corner_mode == 3 && g_corner_checked >= g_corner_told + 100000) { g_corner_told = g_corner_checked; std::fprintf(stderr, "[corner] checked %llu shapes, %llu differ\n", (unsigned long long)g_corner_checked, (unsigned long long)g_corner_bad); }
     std::size_t pre_at = 0;
     std::uint32_t last_set = ~0u;  // the setup of the shape before, while its run is open: the same setup is the same look and the same scissor
     for (std::uint32_t i = 0; i < b.prim_count; ++i) {
@@ -2149,6 +2192,7 @@ bool batch(const LiveBatch &b) {
             close();
             cur.look = l;
             cur.pal = pal_batch;
+            cur.filt = filt_batch;
             cur.first_vertex = static_cast<std::uint32_t>(LV.vertices.size());
             std::memcpy(cur.scissor, bx.v, sizeof cur.scissor);
             cur.raw_scissor[0] = rs[0], cur.raw_scissor[1] = rs[1];
@@ -2172,6 +2216,48 @@ bool batch(const LiveBatch &b) {
         }
         const std::uint32_t si = base + r[0];
         const std::size_t before = LV.vertices.size();
+        if (corner_new) {
+        if (kind == 0) {
+            for (int k = 0; k < 3; ++k) {
+                const double dz = k == 0 ? 0.0 : f(r[24 + k]);
+                corner_in(LV.vertices, f(r[4 + 2 * k]), f(r[5 + 2 * k]), static_cast<double>(r[24]) + dz, r[12 + k], f(r[15 + 3 * k]), f(r[16 + 3 * k]), f(r[17 + 3 * k]), static_cast<float>((r[11] >> (8 * k)) & 0xFFu), si);
+            }
+        } else {
+            const float x0 = f(r[4]), y0 = f(r[5]), x1 = x0 + f(r[6]), y1 = y0 + f(r[7]);
+            const float s0 = f(r[15]), t0 = f(r[16]), s1 = f(r[18]), t1 = f(r[19]), q = f(r[20]), fog = static_cast<float>((r[11] >> 8) & 0xFFu);
+            const double z = r[24];
+            corner_in(LV.vertices, x0, y0, z, r[13], s0, t0, q, fog, si);
+            corner_in(LV.vertices, x1, y0, z, r[13], s1, t0, q, fog, si);
+            corner_in(LV.vertices, x0, y1, z, r[13], s0, t1, q, fog, si);
+            corner_in(LV.vertices, x1, y0, z, r[13], s1, t0, q, fog, si);
+            corner_in(LV.vertices, x1, y1, z, r[13], s1, t1, q, fog, si);
+            corner_in(LV.vertices, x0, y1, z, r[13], s0, t1, q, fog, si);
+        }
+            if (corner_check) {
+                static std::vector<Vtx> chk;
+                chk.clear();
+                {
+                    if (kind == 0) {
+                        for (int k = 0; k < 3; ++k) {
+                            const double dz = k == 0 ? 0.0 : f(r[24 + k]);
+                            corner(chk, f(r[4 + 2 * k]), f(r[5 + 2 * k]), static_cast<double>(r[24]) + dz, r[12 + k], f(r[15 + 3 * k]), f(r[16 + 3 * k]), f(r[17 + 3 * k]), static_cast<float>((r[11] >> (8 * k)) & 0xFFu), si);
+                        }
+                    } else {
+                        const float x0 = f(r[4]), y0 = f(r[5]), x1 = x0 + f(r[6]), y1 = y0 + f(r[7]);
+                        const float s0 = f(r[15]), t0 = f(r[16]), s1 = f(r[18]), t1 = f(r[19]), q = f(r[20]), fog = static_cast<float>((r[11] >> 8) & 0xFFu);
+                        const double z = r[24];
+                        corner(chk, x0, y0, z, r[13], s0, t0, q, fog, si);
+                        corner(chk, x1, y0, z, r[13], s1, t0, q, fog, si);
+                        corner(chk, x0, y1, z, r[13], s0, t1, q, fog, si);
+                        corner(chk, x1, y0, z, r[13], s1, t0, q, fog, si);
+                        corner(chk, x1, y1, z, r[13], s1, t1, q, fog, si);
+                        corner(chk, x0, y1, z, r[13], s0, t1, q, fog, si);
+                    }
+                }
+                ++g_corner_checked;
+                if (chk.size() != LV.vertices.size() - before || std::memcmp(chk.data(), LV.vertices.data() + before, chk.size() * sizeof(Vtx)) != 0) ++g_corner_bad;
+            }
+        } else {
         if (kind == 0) {
             for (int k = 0; k < 3; ++k) {
                 const double dz = k == 0 ? 0.0 : f(r[24 + k]);
@@ -2187,6 +2273,7 @@ bool batch(const LiveBatch &b) {
             corner(LV.vertices, x1, y0, z, r[13], s1, t0, q, fog, si);
             corner(LV.vertices, x1, y1, z, r[13], s1, t1, q, fog, si);
             corner(LV.vertices, x0, y1, z, r[13], s0, t1, q, fog, si);
+        }
         }
         const std::uint32_t n = static_cast<std::uint32_t>(LV.vertices.size() - before);
         cur.vertices += n;
@@ -2739,7 +2826,7 @@ void bind_gfx_shaders(Enc &e, int which) {
     if (e.shaders == which) return;
     const DkShader *s[2];
     s[0] = (which == 2 || which == 3 || which == 5) ? &g_gpu.full_vs : &g_gpu.vs;
-    s[1] = which == 0 ? &g_gpu.fs : which == 1 ? &g_gpu.fs_dual : which == 2 ? &g_gpu.load_c_fs : which == 3 ? &g_gpu.load_z_fs : which == 4 ? &g_gpu.fs_wrap : which == 6 ? &g_gpu.fs_pal : &g_gpu.wrap_resolve;
+    s[1] = which == 0 ? &g_gpu.fs : which == 1 ? &g_gpu.fs_dual : which == 2 ? &g_gpu.load_c_fs : which == 3 ? &g_gpu.load_z_fs : which == 4 ? &g_gpu.fs_wrap : which == 6 ? &g_gpu.fs_pal : which == 7 ? &g_gpu.fs_dual_pal : which == 8 ? &g_gpu.fs_pal_bl : which == 9 ? &g_gpu.fs_pal_pt : &g_gpu.wrap_resolve;
     dkCmdBufBindShaders(e.cb, DkStageFlag_GraphicsMask, s, 2);
     e.shaders = which;
 }
@@ -2991,10 +3078,29 @@ void live_encode_deko(DkCmdBuf cb, std::uint32_t upto, bool (*room)(void *, std:
                             static const int fpm = [] { const std::string v = os::env("PS2_GPU_HW_FSPAL"); return v.empty() ? 1 : std::atoi(v.c_str()); }();
                             const bool on = fpm == 1 || (fpm == 2 && g_ctx.presents && ((g_ctx.presents() / 300) & 1));
                             const bool dual_now = g_dual && r.look.alpha_two && !depth_only && !alpha_only;
-                            if (on && r.pal && !r.look.wrap && !dual_now) bind_gfx_shaders(e, 6);
-                            else if (e.shaders == 6) bind_gfx_shaders(e, dual_now ? 1 : 0);
+                            static const int fdm = [] { const std::string v = os::env("PS2_GPU_HW_FSPAL_DUAL"); return v.empty() ? 1 : std::atoi(v.c_str()); }();
+                            const bool don = g_gpu.fs_dual_pal_ok && (fdm == 1 || (fdm == 2 && g_ctx.presents && ((g_ctx.presents() / 300) & 1)));
+                            static const int ffm = [] { const std::string v = os::env("PS2_GPU_HW_FSFILT"); return v.empty() ? 1 : std::atoi(v.c_str()); }();
+                            const bool fon = ffm == 1 || (ffm == 2 && g_ctx.presents && ((g_ctx.presents() / 300) & 1));
+                            if (on && r.pal && !r.look.wrap && !dual_now) bind_gfx_shaders(e, (fon && r.filt == 1 && g_gpu.fs_pal_bl_ok) ? 8 : (fon && r.filt == 2 && g_gpu.fs_pal_pt_ok) ? 9 : 6);
+                            else if (on && r.pal && !r.look.wrap && dual_now && don) bind_gfx_shaders(e, 7);
+                            else if (e.shaders == 6 || e.shaders == 7 || e.shaders == 8 || e.shaders == 9) bind_gfx_shaders(e, dual_now ? 1 : 0);
                         }
                         dkCmdBufDraw(cb, DkPrimitive_Triangles, vertices, 1, first, 0);
+                        {
+                            static std::uint64_t fsc[10] = {}, fsv[10] = {}, last_blk = 0;
+                            const std::uint64_t blk = g_ctx.presents ? g_ctx.presents() / 300 : 0;
+                            if (blk != last_blk) {
+                                std::fprintf(stderr, "[fs-census] block %llu draws/verts: fs %llu/%llu dual %llu/%llu pal %llu/%llu dualpal %llu/%llu bl %llu/%llu pt %llu/%llu\n", (unsigned long long)last_blk,
+                                    (unsigned long long)fsc[0], (unsigned long long)fsv[0], (unsigned long long)fsc[1], (unsigned long long)fsv[1], (unsigned long long)fsc[6], (unsigned long long)fsv[6],
+                                    (unsigned long long)fsc[7], (unsigned long long)fsv[7], (unsigned long long)fsc[8], (unsigned long long)fsv[8], (unsigned long long)fsc[9], (unsigned long long)fsv[9]);
+                                for (auto &x : fsc) x = 0;
+                                for (auto &x : fsv) x = 0;
+                                last_blk = blk;
+                            }
+                            const int wsh = e.shaders >= 0 && e.shaders < 10 ? e.shaders : 0;
+                            ++fsc[wsh]; fsv[wsh] += vertices;
+                        }
                         ++LV.st.draws;
                     };
                     const auto piece = [&](std::uint32_t first, std::uint32_t vertices) {
