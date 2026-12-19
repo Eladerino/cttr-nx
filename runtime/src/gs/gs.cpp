@@ -543,6 +543,22 @@ std::uint32_t address32(std::uint32_t bp, std::uint32_t bw, std::uint32_t x, std
     return wrap(page_address(bp, bw, x, y, 64, 32) + g_off32[y & 31][x & 63]);
 }
 
+void address32_row(std::uint32_t bp, std::uint32_t bw, std::uint32_t x0, std::uint32_t y, std::uint32_t count, std::uint32_t *out) {
+    // address32 for count pixels of one row. A page is 64 pixels wide, so the page part of the address only changes every 64
+    // pixels: it is worked out once per page column here, where address32 divides for it on every pixel. Same arithmetic, so the
+    // same addresses (page_address with pw 64 has per_row = max(1, bw)).
+    const std::uint32_t row_base = bp * 256 + (y / 32) * std::max<std::uint32_t>(1, bw) * 8192;
+    const std::uint32_t *off = g_off32[y & 31];
+    std::uint32_t x = x0, i = 0;
+    while (i < count) {
+        const std::uint32_t base = row_base + (x / 64) * 8192;
+        const std::uint32_t run = std::min(count - i, 64u - (x & 63u));
+        for (std::uint32_t k = 0; k < run; ++k) out[i + k] = wrap(base + off[(x + k) & 63u]);
+        x += run;
+        i += run;
+    }
+}
+
 std::uint32_t read_pixel(std::uint32_t psm, std::uint32_t bp, std::uint32_t bw, std::uint32_t x, std::uint32_t y) {
     switch (psm) {
     case PSMCT32: return get<std::uint32_t>(page_address(bp, bw, x, y, 64, 32) + g_off32[y & 31][x & 63]);
