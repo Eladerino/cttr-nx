@@ -2562,6 +2562,34 @@ void pal_upload(std::uint32_t dbp, std::uint32_t dbw, std::uint32_t dpsm, std::u
     if (dpsm == 0 && bpp == 32 && lead_bits == 0 && rrw && pixels <= 4096 && size >= static_cast<std::size_t>(pixels) * 4) {
         const std::uint8_t *b = static_cast<const std::uint8_t *>(bytes);
         const std::uint32_t e = ++ev;
+        // PS2_GPU_HW_PAL_FAST: 1 walks the chunk row by row with address32_row (no divide or modulo per pixel, the page part once
+        // per 64 pixels); 2 does the same and also works every address out the old way, counting any difference (the proof that
+        // the record is written to exactly the same words). Off: the loop below, unchanged.
+        static const int fast = [] { const char *v = std::getenv("PS2_GPU_HW_PAL_FAST"); return v ? std::atoi(v) : 0; }();
+        if (fast) {
+            static std::uint32_t addr[4096];  // pixels <= 4096 here; only the window thread uploads
+            static std::uint64_t checked = 0, mismatched = 0;
+            std::uint32_t i = 0;
+            while (i < pixels) {
+                const std::uint32_t p = done + i;
+                const std::uint32_t x = p % rrw, run = std::min(rrw - x, pixels - i);
+                ps2::gs::address32_row(dbp, dbw, dsax + x, dsay + p / rrw, run, addr + i);
+                i += run;
+            }
+            for (i = 0; i < pixels; ++i) {
+                const std::uint32_t w = (addr[i] >> 2) & (kWords - 1);
+                if (fast == 2) {
+                    const std::uint32_t p = done + i;
+                    ++checked;
+                    if (w != ((ps2::gs::address32(dbp, dbw, dsax + p % rrw, dsay + p / rrw) >> 2) & (kWords - 1)) && ++mismatched <= 5)
+                        std::fprintf(stderr, "[pal-fast] MISMATCH dbp %u dbw %u x %u y %u\n", dbp, dbw, dsax + p % rrw, dsay + p / rrw);
+                }
+                wseq[w] = e, walpha[w] = b[4 * i + 3];
+            }
+            if (fast == 2 && (checked & ~0xFFFFull) != ((checked - pixels) & ~0xFFFFull))
+                std::fprintf(stderr, "[pal-fast] checked %llu pixels, %llu mismatches\n", static_cast<unsigned long long>(checked), static_cast<unsigned long long>(mismatched));
+            return;
+        }
         for (std::uint32_t i = 0; i < pixels; ++i) {
             const std::uint32_t p = done + i;
             const std::uint32_t w = (ps2::gs::address32(dbp, dbw, dsax + p % rrw, dsay + p / rrw) >> 2) & (kWords - 1);

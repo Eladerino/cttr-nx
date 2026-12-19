@@ -962,6 +962,59 @@ std::uint64_t g_cache_guard_waits = 0;
 #endif
 std::uint64_t g_cache_uids = 0, g_cache_uid = 0;  // entries made so far; the uid of the entry the last cache_find / cache_insert gave
 
+// Texture uploads (host-to-GS image transfers) are about a third of the window thread's walk at the heavy scenes. These switches
+// are read once, are off by default, and each can be A/B'd across boots on its own:
+// - PS2_GPU_IMAGE_STATS=1: what the uploads look like, logged as one [image-stats] line every 300 presents (counters only).
+// - PS2_GPU_IMAGE_COALESCE=<bytes>: chunks smaller than this are gathered and queued as one upload (see image_data).
+// - PS2_GPU_SEEN_TABLE=1: the "seen once" record of the content cache is a fixed table instead of a hash map (see queue_upload).
+namespace imgsw {
+std::size_t env_size(const char *name) {
+    const char *v = std::getenv(name);
+    return v ? static_cast<std::size_t>(std::strtoull(v, nullptr, 10)) : 0;
+}
+// function-local statics: config.txt is bridged into the environment after static initialisation
+bool stats() { static const bool v = env_size("PS2_GPU_IMAGE_STATS") != 0; return v; }
+std::size_t coalesce() { static const std::size_t v = env_size("PS2_GPU_IMAGE_COALESCE"); return v; }
+bool seen_table() { static const bool v = env_size("PS2_GPU_SEEN_TABLE") != 0; return v; }
+
+struct Stats {
+    std::uint64_t transfers = 0, uploads = 0, bytes = 0, size_class[4] = {}, hwreg_bytes = 0, gathered = 0;
+    std::uint64_t hits = 0, hit_bytes = 0, misses = 0, inserts = 0, insert_bytes = 0, forced_submits = 0;
+    std::uint64_t pal_pixels = 0, guard_waits = 0, guard_ns = 0;
+} g_stats;
+
+void frame() {
+    if (!stats()) return;
+    static unsigned presents = 0;
+    if (++presents < 300) return;
+    const double p = presents;
+    const Stats &t = g_stats;
+    std::fprintf(stderr, "[image-stats] per present over %u: transfers %.1f, uploads %.1f (%.1f KB; under 256 B %.1f, under 4 KB %.1f, under 64 KB %.1f, larger %.1f), "
+                         "8-byte writes %.1f KB, gathered flushes %.1f | cache hits %.1f (%.1f KB) misses %.1f inserts %.1f (%.1f KB), forced submits %.2f | "
+                         "pal per-pixel %.0f px | cacheguard waits %.2f (%.3f ms)\n",
+                 presents, t.transfers / p, t.uploads / p, t.bytes / p / 1024, t.size_class[0] / p, t.size_class[1] / p, t.size_class[2] / p, t.size_class[3] / p,
+                 t.hwreg_bytes / p / 1024, t.gathered / p, t.hits / p, t.hit_bytes / p / 1024, t.misses / p, t.inserts / p, t.insert_bytes / p / 1024,
+                 t.forced_submits / p, t.pal_pixels / p, t.guard_waits / p, t.guard_ns / p / 1e6);
+    g_stats = Stats{};
+    presents = 0;
+}
+
+// A direct-mapped record of contents seen once (PS2_GPU_SEEN_TABLE): a slot holding the key means "seen before". A collision only
+// forgets the other content, which then goes through the per-submit buffer one more time; it can never make a cache entry wrong,
+// because cache_find still compares the bytes.
+bool seen_before(std::uint64_t key) {
+    static std::unique_ptr<std::uint64_t[]> table = [] {
+        auto t = std::make_unique<std::uint64_t[]>(65536);
+        std::fill(t.get(), t.get() + 65536, ~0ull);
+        return t;
+    }();
+    std::uint64_t &slot = table[(key ^ (key >> 29)) & 65535u];
+    if (slot == key) return true;
+    slot = key;
+    return false;
+}
+}  // namespace imgsw
+
 std::uint64_t content_key(const std::uint8_t *p, std::size_t n) {
     std::uint64_t h = static_cast<std::uint64_t>(n) * 0x9E3779B97F4A7C15ull;
     const auto mix = [&h](std::uint64_t v) {
@@ -1001,7 +1054,12 @@ bool cache_insert(std::uint64_t key, const std::uint8_t *bytes, std::size_t n, s
         if (front.used == g_serial) return false;
 #ifdef PS2_DEKO
         if (front.used >= g_gpu_done_serial) {  // a submitted list may still read it
+            const auto guard_from = imgsw::stats() ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
             dkQueueWaitIdle(g_queue);
+            if (imgsw::stats()) {
+                ++imgsw::g_stats.guard_waits;
+                imgsw::g_stats.guard_ns += static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - guard_from).count());
+            }
             g_gpu_done_serial = g_serial;
             if (++g_cache_guard_waits <= 5 || g_cache_guard_waits % 100 == 0)
                 std::fprintf(stderr, "[gpu-deko] [cacheguard] wait %llu before evicting a cache entry of serial %llu (now %llu)\n",
@@ -2032,18 +2090,33 @@ std::uint64_t queue_upload(const std::uint8_t *bytes, std::size_t size, std::uin
     PreOp op;
     const auto n = static_cast<std::size_t>((used + 7) / 8);
     std::uint32_t offset = 0, source = 0;
+    if (imgsw::stats()) {
+        ++imgsw::g_stats.uploads;
+        imgsw::g_stats.bytes += n;
+        ++imgsw::g_stats.size_class[n < 256 ? 0 : n < 4096 ? 1 : n < 65536 ? 2 : 3];
+        if (im.dpsm == 0 && im.bpp == 32 && lead_bits == 0 && im.rrw && pixels <= 4096) imgsw::g_stats.pal_pixels += pixels;  // hw::pal_upload's per-pixel path
+    }
     if (n >= kCacheMinBytes) {
         const std::uint64_t key = content_key(bytes, n);
         bool cached = cache_find(key, bytes, n, offset);
-        if (!cached && ++g_cache_seen[key] >= 2) {
+        if (imgsw::stats()) {
+            if (cached) ++imgsw::g_stats.hits, imgsw::g_stats.hit_bytes += n;
+            else ++imgsw::g_stats.misses;
+        }
+        // The seen record decides only whether a content goes into the cache on its second sighting. The hash map version
+        // allocates a node per new content and clears all 65,536 at once when full; the table does neither.
+        if (!cached && (imgsw::seen_table() ? imgsw::seen_before(key) : ++g_cache_seen[key] >= 2)) {
             cached = cache_insert(key, bytes, n, offset);
+            if (cached && imgsw::stats()) ++imgsw::g_stats.inserts, imgsw::g_stats.insert_bytes += n;
             // The ring cannot evict its oldest entry while the pending submit reads it. A texture drawn every frame
             // is read again before the next insert, so without a submit here the cache would take nothing new
             // once it wraps, and every upload from then on goes through the per-submit buffer.
             if (!cached && !g_cache_ring.empty() && g_cache_ring.front().used == g_serial) {
+                if (imgsw::stats()) ++imgsw::g_stats.forced_submits;
                 emit_all();
                 submit(nullptr);
                 cached = cache_insert(key, bytes, n, offset);
+                if (cached && imgsw::stats()) ++imgsw::g_stats.inserts, imgsw::g_stats.insert_bytes += n;
             }
         }
         if (cached) source = 0x80000000u;
@@ -8525,7 +8598,14 @@ void image_begin(const State &s) {
     flush_image();
     Image &im = g_image;
     const std::uint64_t buf = s.bitbltbuf, pos = s.trxpos, reg = s.trxreg;
-    im = Image{};
+    if (imgsw::coalesce()) {  // keep the gathering buffer's memory from one transfer to the next instead of freeing it every time
+        std::vector<std::uint8_t> keep = std::move(im.pending);
+        keep.clear();
+        im = Image{};
+        im.pending = std::move(keep);
+    } else {
+        im = Image{};
+    }
     im.dbp = static_cast<std::uint32_t>(buf >> 32) & 0x3FFFu;
     im.dbw = static_cast<std::uint32_t>(buf >> 48) & 0x3Fu;
     im.dpsm = static_cast<std::uint32_t>(buf >> 56) & 0x3Fu;
@@ -8536,12 +8616,29 @@ void image_begin(const State &s) {
     im.bpp = bits_per_pixel(im.dpsm);
     im.id = ++g_image_ids ? g_image_ids : ++g_image_ids;
     im.active = im.total != 0;
+    if (imgsw::stats() && im.active) ++imgsw::g_stats.transfers;
     if (stat::g_on && im.active) stat::upload(im.dbp, im.dbw, im.dpsm, static_cast<int>(im.dsax), static_cast<int>(im.dsay), im.rrw, im.total / im.rrw, static_cast<std::uint64_t>(im.total) * im.bpp / 8);
 }
 
 void image_data(const std::uint8_t *data, std::size_t bytes) {
     Image &im = g_image;
     if (!im.active) return;
+    if (imgsw::stats() && bytes == 8) imgsw::g_stats.hwreg_bytes += 8;
+    // PS2_GPU_IMAGE_COALESCE: every chunk that goes straight to queue_upload pays the fixed cost of one upload (a record, a range
+    // check against the open batch, the card path's page records, the content cache's lookup) however few bytes it holds. A game
+    // that sends a texture in many small GIF packets, or 8 bytes at a time through HWREG, pays it hundreds of times. Gathering the
+    // small chunks into the pending buffer and queueing them as one upload costs one more cached copy of those bytes instead.
+    // It is the deferral the 24-bit formats already take: draw(), the next transfer, a CLUT load, a local copy, a download and
+    // every flush queue what is pending first, so the upload still lands before anything reads that memory.
+    if (const std::size_t gather = imgsw::coalesce(); gather && !(im.pending.empty() && !im.lead_bits && bytes >= gather)) {
+        im.pending.insert(im.pending.end(), data, data + bytes);
+        const std::uint64_t rest_bits = static_cast<std::uint64_t>(im.total - im.done) * im.bpp + im.lead_bits;
+        if (im.pending.size() >= gather || static_cast<std::uint64_t>(im.pending.size()) * 8 >= rest_bits) {
+            if (imgsw::stats()) ++imgsw::g_stats.gathered;
+            flush_image();
+        }
+        return;
+    }
     if (im.pending.empty() && !im.lead_bits) {
         const std::uint64_t used = queue_upload(data, bytes, 0);
         const std::size_t whole = static_cast<std::size_t>(used / 8);
@@ -9263,6 +9360,7 @@ std::uint32_t display_params(const DisplaySource &src, std::uint32_t scratch_at)
 #ifdef PS2_DEKO
 bool present(const DisplaySource &src) {
     if (!dpres::g_swapchain) return false;
+    imgsw::frame();
     const bool presentlog = g_presentlog_enabled;
     const auto t_from = presentlog ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
     flush_all();
