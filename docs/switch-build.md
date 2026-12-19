@@ -43,7 +43,9 @@ swapchain), `PS2_GPU_HW=1` (the card path), `PS2_GPU_HW_SWITCH_MIN=0`, `PS2_GPU_
 the GPU (`slot_wait`, `inflight`, `frame_wait`), the render work (`draw`, `image`, `emit_pre`, `flush_batch`, `submit_prep`,
 `upload`, `card`, `encode`, `present`), the thread waiting for work (`idle`) and everything else (`other`). The means add up to the
 total's mean, so a run can check that nothing went missing. It is off by default and costs a clock read at each part boundary when
-on, so compare it against a boot without it before trusting parts that small.
+on, so compare it against a boot without it before trusting parts that small. `python3 scripts/walkpart.py <logs>` turns the lines into a
+table per boot and checks the total against the `[present]` period (`PS2_DEKO_PRESENTLOG=1`); `--aa` measures the overhead from
+boots labelled `:on` and `:off`.
 
 ## Shaders
 
