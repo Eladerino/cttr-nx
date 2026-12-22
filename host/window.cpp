@@ -162,6 +162,8 @@ bool g_look_forced = false;
 std::string g_speed_title = "ps2-native-recomp";
 std::string g_game_title;  // optional PS2_WINDOW_TITLE, supplied by the launcher
 std::string g_notice_text;
+std::string g_menu_notice;  // the last confirmation made while the menu is open (set_notice), drawn in the menu until it times out
+Uint32 g_menu_notice_until = 0;
 const char *const kStartNotice = "F1 = menu";  // the title for the first 30 s
 Uint32 g_notice_until = 0;
 // A short tone mixed into the game's sound says that a key worked, which the title cannot do in full screen. 0 none, else the kind of
@@ -1095,6 +1097,7 @@ void menu_paint(bool show_again = true) {
         v.cheat_coins_hold_on = cheat::is_on(cheat::Id::coins_hold);
         v.cheat_movies_on = cheat::is_on(cheat::Id::movies);
         v.cheat_armed = g_menu.cheat_armed_cmd();
+        v.notice = g_menu_notice;
         // SESSION: the renderer IN FORCE, from the backend that actually initialised — not from the
         // config value. gpu::mode() is set by gpu::init() only on its success path (gpu.cpp: every failure
         // returns first, leaving Mode::off), so a deko init fallback reads "CPU software" here, where the
@@ -1194,6 +1197,7 @@ void open_menu(const char *why) {
     reload_keys_if_changed();
     g_note_text.clear();
     g_key_note.clear();
+    g_menu_notice.clear();
     g_menu.open();
     g_menu.set_key_rows(keymap::kChangeableCount);
     g_menu_hold.store(true, std::memory_order_release);
@@ -1258,6 +1262,7 @@ void menu_flip_config(const char *key, int mode) {
 void close_menu(const char *why) {
     if (!g_menu.is_open()) return;
     g_menu.close();
+    g_menu_notice.clear();  // the next open starts on the page intros
     menu_flush_config();  // config.txt takes the menu's changes now (§2.4: batched, on close)
     g_block_input[0] = g_block_input[1] = true;
     menu_paint();  // takes the panel away (shown at once, before the game's next picture)
@@ -1273,6 +1278,12 @@ void set_notice(const std::string &text) {
     g_notice_text = text;
     g_notice_until = SDL_GetTicks() + 5000;
     refresh_title();
+    // Switch has no window title, so a confirmation made in the menu is also drawn in the menu (menu_paint). Kept apart from
+    // g_notice_text, which also carries the game's own notices and the start hint, so the menu shows only its own answers.
+    if (g_menu.is_open()) {
+        g_menu_notice = text;
+        g_menu_notice_until = g_notice_until;
+    }
 }
 
 // the lines of keys.ini for these buttons, written with the keys now in force (comments and every other line stay as they are)
@@ -1457,10 +1468,10 @@ void menu_command(quickmenu::Command c, int step) {
         const bool on = cheat::warnings_on();  // the displayed value (cached getter)
         menu_set_config("PS2_CHEAT_WARNINGS", on ? "0" : "1");
         cheat::invalidate_warnings();  // the cache drops, so the next draw reads the new value
-        if (on) {  // just turned off: the JSRF second warning, verbatim sentences (menu.c:796-798), as
-                   // a title notice (single line: the window title takes no line break) + a log line.
-            set_notice(std::string("The cheat warning will not be shown again. The confirmations on completion rows remain. ") +
-                       "You are on your own with progress-affecting cheats.");
+        if (on) {  // just turned off: a short second warning (after JSRF's), kept to two lines so it fits the
+                   // menu's page note, where Switch shows it, as well as the window title.
+            set_notice(quickmenu::tr("Cheat warning off. Completion rows still ask twice.",
+                                     "Aviso de trucos apagado. Las filas de completado siguen preguntando dos veces."));
             std::fprintf(stderr, "[menu] cheat warnings off: the warning stays away; the confirmations on progress cheats remain\n");
         }
         break;
@@ -1745,6 +1756,10 @@ void show_notice() {
     } else if (!g_notice_text.empty() && static_cast<Sint32>(SDL_GetTicks() - g_notice_until) >= 0) {
         g_notice_text.clear();
         refresh_title();
+    }
+    if (!g_menu_notice.empty() && static_cast<Sint32>(SDL_GetTicks() - g_menu_notice_until) >= 0) {
+        g_menu_notice.clear();
+        if (g_menu.is_open()) menu_paint();  // the game sends no pictures while it waits, so the page intro comes back only if drawn now
     }
     if (!g_note_text.empty() && static_cast<Sint32>(SDL_GetTicks() - g_note_until) >= 0) {
         g_note_text.clear();
