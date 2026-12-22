@@ -55,6 +55,7 @@
 #include "ps2/crash.hpp"
 #include "ps2/hitch.hpp"
 #include "ps2/os.hpp"
+#include "ps2/pace.hpp"
 #include "ps2/video.hpp"
 #include "stretch.hpp"
 #if defined(PS2_GPU) || defined(__SWITCH__)  // Switch: the deko3d native present takes the panel too
@@ -183,6 +184,7 @@ int g_menu_texture_w = 0, g_menu_texture_h = 0;
 Uint32 g_menu_opened_ticks = 0;
 bool g_block_input[2] = {};
 int g_stick_step[2] = {};  // the left stick moving the highlight: -1 up, 1 down, 0 near the middle
+int g_stick_side[2] = {};  // the left stick changing a value: -1 left, 1 right, 0 near the middle
 // The inner resolution (PS2_SCALE): the one of this run, and the one keys.ini holds for the next start (the menu changes that one).
 int g_scale_now = 1, g_scale_next = 1;
 bool g_vsync_now = false, g_vsync_next = false;  // vertical sync of this run (PS2_PRESENT_MODE fifo) and of the next start (keys.ini)
@@ -1024,6 +1026,20 @@ void window_pixels(int &w, int &h) {
     else SDL_GetWindowSizeInPixels(g_window, &w, &h);
 }
 
+// What PS2_PACE will do at the next start, as the Frame rate row shows it: "30", "20" or "15" (a cap, ps2/pace.hpp), "audio"
+// (the sound device paces the game), or "off". An unset or unreadable value is off: this game is not in pace.hpp's built-in
+// list, so the runtime holds nothing then. ("60" is pace.hpp's word for off, not a doubled rate.)
+std::string menu_pace_word() {
+    const std::string setting = ps2::os::env("PS2_PACE");
+    if (setting == "audio") return setting;
+    switch (ps2::pace::parse(setting)) {
+    case 2: return "30";
+    case 3: return "20";
+    case 4: return "15";
+    default: return "off";
+    }
+}
+
 // Makes the panel (the menu, or the note after it) for the window's size and hands it to the one who draws (or takes it away).
 void menu_paint(bool show_again = true) {
     if (show_again) g_menu_redraw = true;
@@ -1054,7 +1070,7 @@ void menu_paint(bool show_again = true) {
         // consumers make, so the panel shows what a restart would actually apply.
         v.reverb_on = ps2::os::env("PS2_SPU2_REVERB") != "0";
         v.widescreen_on = ps2::os::env("PS2_WIDESCREEN") != "0";
-        v.pace = ps2::os::env("PS2_PACE").empty() ? "30" : ps2::os::env("PS2_PACE");
+        v.pace = menu_pace_word();
         v.deinterlace_on = ps2::os::env("PS2_NO_DEINTERLACE") != "1";
         v.menu_signboard = ps2::os::env("PS2_MENU_STYLE") == "cartoon";  // "cartoon" names the Signboard look (kept for old config.txt files)
         v.renderer_gpu = ps2::os::env("PS2_GS") != "off";  // the Renderer row's chip: the config value, what the next start applies (not the renderer in force — that is v.session below)
@@ -1095,7 +1111,20 @@ void menu_paint(bool show_again = true) {
         const char *renderer_name = renderer_mode == ps2::gs::gpu::Mode::primary   ? "GPU"
                                     : renderer_mode == ps2::gs::gpu::Mode::mirror ? "GPU + CPU"
                                                                                   : "CPU software";
-        v.session = std::string("Renderer in force: ") + renderer_name + ", scale " + std::to_string(g_scale_now) + "x (0.1.0)";
+#ifdef PS2_DEKO
+        // gpu.cpp reads PS2_SCALE and PS2_SHARP_2D with std::getenv, which config.txt never reaches on Horizon, the deko
+        // shaders bake SCALE=1 and SHARP=1 anyway (a scale above 1 would drop to the software renderer), and the present
+        // is a fixed linear blit that never reads the picture look. So the rows show what is drawn rather than a store
+        // value nothing reads.
+        v.fixed_on_switch = true;
+        v.look = keymap::look_name(2);  // "Soft": the present's linear filter
+        v.scale_now = v.scale_next = 1;
+        v.sharp_now = v.sharp_next = 1;
+        const int scale_in_force = 1;
+#else
+        const int scale_in_force = g_scale_now;
+#endif
+        v.session = std::string("Renderer in force: ") + renderer_name + ", scale " + std::to_string(scale_in_force) + "x (0.1.0)";
 #if defined(PS2_CONFIG_FILE)
         v.scale_locked = false;  // config.txt is the menu's own store here: the row edits it for the next start
         v.sharp_locked = false;  // (MENU-INPUT-SETTINGS.md §2.3: a class-B knob is never locked on Switch)
@@ -1327,6 +1356,12 @@ void menu_command(quickmenu::Command c, int step) {
         g_note_wanted = true;
         ps2::quick_request(ps2::QuickKey::load);
         return;
+#ifdef PS2_DEKO
+    // fixed on this build (see menu_paint): nothing is written, so config.txt and keys.ini keep what they had
+    case Command::look: case Command::scale: case Command::sharp_2d:
+        set_notice(quickmenu::tr("Fixed on Switch: the GPU renderer does not change this", "Fijo en Switch: el renderizador de GPU no lo cambia"));
+        break;
+#else
     case Command::look: cycle_look(step); break;
     case Command::scale:
 #if defined(PS2_CONFIG_FILE)
@@ -1366,6 +1401,7 @@ void menu_command(quickmenu::Command c, int step) {
         set_notice(std::string("Text and menus: ") + keymap::sharp_2d_word(g_sharp_next) + (g_sharp_next == g_sharp_now ? "" : ", used when the game starts the next time"));
         std::fprintf(stderr, "[menu] 2D art %s for the next start (this run: %s)\n", keymap::sharp_2d_word(g_sharp_next), keymap::sharp_2d_word(g_sharp_now));
         break;
+#endif
     case Command::fullscreen: toggle_fullscreen(); break;
     case Command::deadzone:  // Class A (immediate + write-through): g_keys updates at once and the pad
         // path reads g_keys.stick_deadzone live every poll, so the running game feels the new dead zone at
@@ -1389,7 +1425,7 @@ void menu_command(quickmenu::Command c, int step) {
     // closes; the running game keeps this run's values, as the entries' "at the next start" says.
     case Command::reverb: menu_flip_config("PS2_SPU2_REVERB", 0); break;
     case Command::widescreen: menu_flip_config("PS2_WIDESCREEN", 0); break;
-    case Command::pace: menu_set_config("PS2_PACE", ps2::os::env("PS2_PACE") == "60" ? "30" : "60"); break;
+    case Command::pace: menu_set_config("PS2_PACE", menu_pace_word() == "off" ? "30" : "off"); break;
     case Command::deinterlace: menu_flip_config("PS2_NO_DEINTERLACE", -1); break;
     // Unlike the rows above, the look is the menu's own: the next panel is drawn from the store, so it changes at once.
     // "cartoon" is the stored name of the Signboard look (it replaced the Cartoon look and keeps its value).
@@ -1398,9 +1434,11 @@ void menu_command(quickmenu::Command c, int step) {
     case Command::mipmaps: menu_flip_config("PS2_MIPMAP", 0); break;
     case Command::decode: menu_flip_config("PS2_DECODE", 0); break;
     case Command::gpu_clock: {
-        // Stock -> 460 -> 768 -> 921 -> Stock: kept in config.txt for the next start and applied at once (switch_entry.cpp clocks)
+        // Stock -> 460 -> 768 -> Stock: Nintendo's own GPU modes only (921 is above any of them, and the port aims at stock
+        // clocks), kept in config.txt for the next start and applied at once (switch_entry.cpp clocks). A hand-set rate
+        // outside these goes back to Stock on the next press.
         const std::string now = ps2::os::env("PS2_GPU_MHZ");
-        const std::string next = (now.empty() || now == "0") ? "460" : now == "460" ? "768" : now == "768" ? "921" : "0";
+        const std::string next = (now.empty() || now == "0") ? "460" : now == "460" ? "768" : "0";
         menu_set_config("PS2_GPU_MHZ", next);
 #ifdef __SWITCH__
         switch_clocks_request(static_cast<unsigned>(std::atoi(next.c_str())));
@@ -1421,7 +1459,7 @@ void menu_command(quickmenu::Command c, int step) {
         cheat::invalidate_warnings();  // the cache drops, so the next draw reads the new value
         if (on) {  // just turned off: the JSRF second warning, verbatim sentences (menu.c:796-798), as
                    // a title notice (single line: the window title takes no line break) + a log line.
-            set_notice(std::string("The cheat warning will not be shown again. The confirmations on map jumps remain. ") +
+            set_notice(std::string("The cheat warning will not be shown again. The confirmations on completion rows remain. ") +
                        "You are on your own with progress-affecting cheats.");
             std::fprintf(stderr, "[menu] cheat warnings off: the warning stays away; the confirmations on progress cheats remain\n");
         }
@@ -1510,9 +1548,11 @@ bool menu_pointer_select() {
 void maybe_cheat_gate() {
     if (!g_menu.on_cheats_page()) return;
     if (cheat::warned() || !cheat::warnings_on()) return;
-    g_menu.open_modal("BEFORE YOU CHEAT",
-                      "Cheats change the game's live state. Most are session-only and vanish when the game closes, but map jumps can move your story progress, and the game may offer to save it that way. Back up your save first, or use a separate save for cheat runs.",
-                      "A I UNDERSTAND", "B GO BACK");
+    // The JSRF text this came from warned about map jumps; this game's page has none, its lasting rows are the completion ones.
+    g_menu.open_modal(quickmenu::tr("BEFORE YOU CHEAT", "ANTES DE USAR TRUCOS"),
+                      quickmenu::tr("Cheats change the game's live state. Most are session-only and vanish when the game closes, but the completion rows write progress the game can save. Back up your save first, or use a separate save for cheat runs.",
+                                    "Los trucos cambian el estado del juego. Casi todos son solo de esta sesión y desaparecen al cerrar el juego, pero las filas de completado escriben progreso que el juego puede guardar. Haz una copia de tu partida primero, o usa otra partida para los trucos."),
+                      quickmenu::tr("A I UNDERSTAND", "A ENTENDIDO"), quickmenu::tr("B GO BACK", "B VOLVER"));
 }
 
 // Keys, buttons and the mouse for the menu. True when the event was the menu's (while it is open every key and button is).
@@ -1662,6 +1702,13 @@ bool menu_event(const SDL_Event &e) {
             const int now = e.caxis.value < -20000 ? -1 : e.caxis.value > 20000 ? 1 : (std::abs(e.caxis.value) < 8000 ? 0 : was);
             if (now && now != was) move(now);
             was = now;
+        } else if (e.caxis.axis == SDL_CONTROLLER_AXIS_LEFTX) {
+            // left and right step a value once per push, as up and down move once; without this the stick only
+            // reached a value through the held repeat, which fired its first step after 275 ms
+            int &was = g_stick_side[g_pads[1] && SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(g_pads[1])) == e.caxis.which ? 1 : 0];
+            const int now = e.caxis.value < -20000 ? -1 : e.caxis.value > 20000 ? 1 : (std::abs(e.caxis.value) < 8000 ? 0 : was);
+            if (now && now != was) side(now);
+            was = now;
         }
         return true;
     case SDL_MOUSEMOTION:
@@ -1767,7 +1814,10 @@ void menu_repeat_tick() {
         g_menu.move(y);
         menu_paint();
     }
-    if (x) menu_command(g_menu.side(), x);
+    // A held left or right repeats only on the dead zone, the one row that steps through a range. Every other row cycles
+    // a few choices, so a repeat every 50 ms left it on whichever one the release fell on (and the GPU clock row asked for
+    // a new clock each time).
+    if (x && g_menu.side() == quickmenu::Command::deadzone) menu_command(g_menu.side(), x);
 }
 
 void poll() {
