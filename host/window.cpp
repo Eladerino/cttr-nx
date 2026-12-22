@@ -1147,6 +1147,7 @@ void menu_paint(bool show_again = true) {
         v.session = std::string(quickmenu::tr("Renderer in force: ", "Renderizador: ")) + renderer_name + quickmenu::tr(", scale ", ", escala ") + std::to_string(g_scale_now) + "x";
         v.version = "0.1.0";
         v.fps_on = g_fps_overlay;
+        v.menu_signboard = ps2::os::env("PS2_MENU_STYLE") == "cartoon";  // "cartoon" names the Signboard look (kept for old config.txt files)
         v.rumble_on = g_rumble_on;
         v.prompts_on = ps2::os::env("PS2_TEXSWAP") != "0";
         v.audio_stretch_on = ps2::os::env("PS2_AUDIO_STRETCH") != "0";
@@ -1569,6 +1570,9 @@ void menu_command(quickmenu::Command c, int step) {
     case Command::audio_stretch:  // live: the sound device takes it at its next block
         menu_flip_config("PS2_AUDIO_STRETCH", 0);
         if (g_pipe) g_pipe->set_stretch(ps2::os::env("PS2_AUDIO_STRETCH") != "0");
+        break;
+    case Command::menu_style:  // the menu's own look: the next panel is drawn from the store, so it changes at once
+        menu_set_config("PS2_MENU_STYLE", ps2::os::env("PS2_MENU_STYLE") == "cartoon" ? "classic" : "cartoon");
         break;
     case Command::menu_language:
         quickmenu::set_language(quickmenu::spanish() ? "en" : "es");

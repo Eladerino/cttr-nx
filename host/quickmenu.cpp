@@ -1,4 +1,5 @@
 #include "quickmenu.hpp"
+#include "signboard_raster.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -855,7 +856,8 @@ constexpr Entry kGamePage[] = {{Command::none, "PLAY", "PARTIDA", "", 0},
                                {Command::reverb, nullptr, nullptr, "", 0},
                                {Command::audio_stretch, nullptr, nullptr, "", 0},
                                {Command::none, "MENU", "MENÚ", "", 0},
-                               {Command::menu_language, nullptr, nullptr, "", 0}};
+                               {Command::menu_language, nullptr, nullptr, "", 0},
+                               {Command::menu_style, nullptr, nullptr, "", 0}};
 constexpr Entry kDisplayPage[] = {{Command::none, "SCREEN", "PANTALLA", "", 0},
                                   {Command::widescreen, nullptr, nullptr, "", 0},
                                   {Command::fullscreen, nullptr, nullptr, "F11", 1},
@@ -966,6 +968,7 @@ Kind kind_of(Command c) {
         return Kind::toggle;
     case Command::look: case Command::scale: case Command::sharp_2d: case Command::deadzone: case Command::invert:
     case Command::button_layout: case Command::pace: case Command::renderer: case Command::gpu_clock: case Command::menu_language:
+    case Command::menu_style:
         return Kind::choice;
     case Command::session: return Kind::info;
     default: return Kind::action;
@@ -1010,6 +1013,7 @@ std::string entry_label(Command c, const Values &v, bool quit_armed) {
     case Command::reverb: return tr("Sound reverb", "Reverberación");
     case Command::audio_stretch: return tr("Smooth sound in slowdowns", "Sonido suave al ralentizarse");
     case Command::menu_language: return tr("Menu language", "Idioma del menú");
+    case Command::menu_style: return tr("Menu look", "Estilo del menú");
     case Command::widescreen: return tr("Widescreen", "Pantalla panorámica");
     case Command::pace: return tr("Frame rate", "Fotogramas");
     case Command::fps_overlay: return tr("Show frame rate", "Mostrar fotogramas");
@@ -1070,6 +1074,7 @@ std::string entry_value(Command c, const Values &v) {
     case Command::renderer: return v.renderer_gpu ? "GPU" : tr("CPU software", "CPU por programa");
     case Command::gpu_clock: return v.gpu_mhz.empty() ? std::string(tr("System", "Sistema")) : v.gpu_mhz + " MHz";
     case Command::menu_language: return spanish() ? "Español" : "English";
+    case Command::menu_style: return v.menu_signboard ? tr("Signboard", "Letrero") : tr("Standard", "Estándar");
     case Command::update_check: return v.update_text;
     case Command::session: return v.session + (v.version.empty() ? "" : std::string(tr(". Version ", ". Versión ")) + v.version);
     default: return "";
@@ -1100,6 +1105,8 @@ std::string help_text(Command c) {
     case Command::reverb: return tr("The echo the game adds to its sound. Off sounds drier, with no echo in big rooms.", "El eco que el juego añade al sonido. Sin él suena más seco, sin eco en las salas grandes.");
     case Command::audio_stretch: return tr("When the game runs below full speed, its sound is slowed to match at the same pitch. Off plays it as it comes, with short gaps instead.", "Cuando el juego va por debajo de su velocidad, el sonido se ralentiza al mismo tono. Sin esto suena tal cual, con pequeños cortes.");
     case Command::menu_language: return tr("The language of this menu. The game's own text does not change.", "El idioma de este menú. Los textos del juego no cambian.");
+    case Command::menu_style: return tr("How this menu looks. Signboard is a wooden sign with hanging tabs and the help on a pinned note. Changes at once.",
+                                        "Cómo se ve este menú. Letrero es un cartel de madera con pestañas colgantes y la ayuda en una nota clavada. Cambia al momento.");
     case Command::widescreen: return tr("The 16:9 picture. Off shows the game in 4:3 with bars at the sides.", "La imagen 16:9. Sin ella el juego se ve en 4:3, con barras a los lados.");
     case Command::fullscreen: return tr("Fills the screen with the window.", "La ventana ocupa toda la pantalla.");
     case Command::look: return tr("How the picture is smoothed. Applies at once.", "Cómo se suaviza la imagen. Se aplica al momento.");
@@ -1160,6 +1167,727 @@ bool is_progress_cheat(Command c) {
     default: return false;
     }
 }
+
+// Capitals for the Signboard's bubble lettering: its font has Á É Ñ in capitals but not Í Ó Ú Ü, so those fold to plain
+// I O U instead of showing the '?' fallback (the standard look's own font has them all).
+std::string sign_caps(const std::string &s) {
+    std::string out;
+    for (unsigned code : letters(s)) {
+        unsigned up = code;
+        if (code >= 'a' && code <= 'z') up = code - 'a' + 'A';
+        else if (code == 0xE1) up = 0xC1;
+        else if (code == 0xE9) up = 0xC9;
+        else if (code == 0xED || code == 0xCD) up = 'I';
+        else if (code == 0xF3 || code == 0xD3) up = 'O';
+        else if (code == 0xFA || code == 0xDA || code == 0xFC || code == 0xDC) up = 'U';
+        else if (code == 0xF1) up = 0xD1;
+        if (up < 0x80) out += static_cast<char>(up);
+        else { out += static_cast<char>(0xC0 | (up >> 6)); out += static_cast<char>(0x80 | (up & 0x3F)); }
+    }
+    return out;
+}
+
+// --- helpers the Signboard look shares with the older menu: letter counts and word wrap by letters ---
+int width_of(const std::string &s) { return static_cast<int>(letters(s).size()); }
+std::vector<std::string> wrap(const std::string &text, int max_chars) {
+    std::vector<std::string> lines;
+    std::string cur;
+    std::size_t i = 0;
+    while (i < text.size()) {
+        const std::size_t sp = text.find(' ', i);
+        const std::string word = text.substr(i, sp == std::string::npos ? sp : sp - i);
+        if (!cur.empty() && width_of(cur) + 1 + width_of(word) > max_chars) { lines.push_back(cur); cur.clear(); }
+        if (!cur.empty()) cur += ' ';
+        cur += word;
+        if (sp == std::string::npos) break;
+        i = sp + 1;
+    }
+    if (!cur.empty()) lines.push_back(cur);
+    return lines;
+}
+
+
+// --- The Signboard look (PS2_MENU_STYLE=cartoon) ---
+// A nailed board of red-brown planks with the tabs hanging from a rail, the rows in a routed-out recess and the
+// help on a pinned parchment sheet: the game's wooden-sign menus in spirit, drawn entirely by the port (no game
+// art is copied or shipped; the only game art on screen is the wumpa cursor, read from the player's own disc as
+// before, with our drawn fruit when it is not there). Every position below is written in "board px": pixels of
+// the approved 1280 x 720 design, where the board spans (72, 54) to (1208, 664). Pen::X/Y/L turn those into
+// panel pixels for the current scale, so the same numbers draw the same board at 720p (s = 2, 1:1) and 1080p
+// (s = 3, 1.5x).
+namespace sb {
+using raster::Mask;
+using raster::Pt;
+
+constexpr std::uint32_t kInk = rgba(38, 16, 10, 255), kInk2 = rgba(62, 28, 16, 255), kGrain = rgba(174, 99, 40, 150),
+                        kSeam = rgba(98, 33, 20, 255), kNail = rgba(205, 190, 160, 255), kRecess = rgba(70, 26, 16, 255),
+                        kGoldT = rgba(255, 226, 70, 255), kGoldB = rgba(250, 168, 0, 255), kGoldD = rgba(160, 96, 0, 255),
+                        kCream = rgba(255, 240, 205, 255), kDimCream = rgba(230, 180, 140, 255), kParch = rgba(246, 226, 178, 255),
+                        kParchD = rgba(214, 180, 120, 255), kParchInk = rgba(92, 50, 22, 255), kRed = rgba(214, 46, 30, 255),
+                        kRedD = rgba(130, 20, 12, 255), kCyan = rgba(90, 214, 246, 255), kLeafG = rgba(88, 185, 71, 255),
+                        kRope = rgba(196, 160, 98, 255), kRail = rgba(94, 60, 30, 255), kRailLit = rgba(150, 104, 54, 255),
+                        kWhite = rgba(245, 240, 225, 255), kBlack = rgba(24, 20, 18, 255), kShadow = rgba(10, 5, 2, 255);
+constexpr std::uint32_t kWood[4] = {rgba(148, 54, 34, 255), rgba(140, 50, 31, 255), rgba(156, 60, 36, 255), rgba(135, 46, 30, 255)};
+
+constexpr double kBX0 = 72, kBY0 = 54, kBX1 = 1208, kBY1 = 664;    // the board
+constexpr double kRX = kBX0 + 20, kRW = 676, kBY = kBY0 + 136, kBH = 410;  // the rows recess (the parchment sits right of it)
+constexpr double kRailY = kBY0 + 80;
+constexpr double kMargin = 40;                                     // room round the board for shadows and the tyre
+constexpr int kUnitsW = 608, kUnitsH = 345;                        // panel size in font px (board + margins) / 2
+// Tab tilts in degrees, counter-clockwise, one per page: fixed so the tabs hang the same way every time.
+constexpr double kTabTilt[kPageCount] = {-0.88, -0.63, 1.36, -0.58, -0.97, 1.1, 0.8};  // GAME .. INFO, CHEATS
+
+inline std::uint32_t with_alpha(std::uint32_t c, int a) { return (c & 0x00FFFFFFu) | static_cast<std::uint32_t>(a) << 24; }
+
+// The title's letters as round-capped strokes on a 5 x 7 grid (every letter the same weight and width).
+struct Stroke {
+    int n;
+    Pt p[8];
+};
+inline const std::vector<Stroke> &title_glyph(char ch) {
+    static const std::vector<Stroke> C{{8, {{5, 1.2}, {4, 0}, {1.2, 0}, {0, 1.2}, {0, 5.8}, {1.2, 7}, {4, 7}, {5, 5.8}}}};
+    static const std::vector<Stroke> T{{2, {{0, 0}, {5, 0}}}, {2, {{2.5, 0}, {2.5, 7}}}};
+    static const std::vector<Stroke> R{{7, {{0, 7}, {0, 0}, {3.8, 0}, {5, 1.1}, {5, 2.5}, {3.8, 3.6}, {0, 3.6}}}, {2, {{2.6, 3.6}, {5, 7}}}};
+    static const std::vector<Stroke> N{{4, {{0, 7}, {0, 0}, {5, 7}, {5, 0}}}};
+    static const std::vector<Stroke> X{{2, {{0, 0}, {5, 7}}}, {2, {{5, 0}, {0, 7}}}};
+    static const std::vector<Stroke> none;
+    switch (ch) {
+    case 'C': return C;
+    case 'T': return T;
+    case 'R': return R;
+    case 'N': return N;
+    case 'X': return X;
+    default: return none;
+    }
+}
+
+// A flat RGBA layer with its own origin, for the parts that are painted level and then turned (tabs, the
+// RESTART stamp, the parchment, the tyre) and for cached bubble lettering.
+struct Layer {
+    int x = 0, y = 0, w = 0, h = 0;
+    std::vector<std::uint32_t> px;
+    void reset(int x_, int y_, int w_, int h_) {
+        x = x_; y = y_; w = std::max(0, w_); h = std::max(0, h_);
+        px.assign(static_cast<std::size_t>(w) * h, 0);
+    }
+};
+
+// Everything draws through a Pen: board px in, anti-aliased panel pixels out. `ox`/`oy` move the pen into a
+// layer (its top-left in panel pixels), so the same calls paint the panel or a layer.
+struct Pen {
+    raster::Surface S;
+    double f;          // panel px per board px (s / 2)
+    double ox, oy;     // panel px of board px (0, 0)
+    // An optional turn (the pinned parchment's degree): every point is turned about (rcx, rcy) after mapping,
+    // counter-clockwise for a positive angle, the same sense as raster::over_rotated().
+    double rs = 0, rc = 1, rcx = 0, rcy = 0;
+    void turn(double deg, double cx, double cy) {
+        rs = std::sin(deg * 3.14159265358979 / 180);
+        rc = std::cos(deg * 3.14159265358979 / 180);
+        rcx = cx;
+        rcy = cy;
+    }
+    double X(double x) const { return x * f + ox; }
+    double Y(double y) const { return y * f + oy; }
+    double L(double v) const { return v * f; }
+    Pt turned(Pt p) const {
+        if (rs == 0) return p;
+        const double dx = p.x - rcx, dy = p.y - rcy;
+        return {rcx + dx * rc + dy * rs, rcy - dx * rs + dy * rc};
+    }
+    Pt at(double x, double y) const { return turned({X(x), Y(y)}); }
+    std::vector<Pt> map(const std::vector<Pt> &m) const {
+        std::vector<Pt> o(m.size());
+        for (std::size_t i = 0; i < m.size(); ++i) o[i] = at(m[i].x, m[i].y);
+        return o;
+    }
+    Mask poly_mask(const std::vector<Pt> &m) const {
+        const std::vector<Pt> p = map(m);
+        Mask k = raster::mask_around(p.data(), static_cast<int>(p.size()), 1);
+        raster::cover_poly(k, p.data(), static_cast<int>(p.size()));
+        return k;
+    }
+    void poly(const std::vector<Pt> &m, std::uint32_t c) { S.paint(poly_mask(m), c); }
+    Mask line_mask(const std::vector<Pt> &m, double w, bool closed) const {
+        const std::vector<Pt> p = map(m);
+        Mask k = raster::mask_around(p.data(), static_cast<int>(p.size()), L(w));
+        raster::cover_polyline(k, p.data(), static_cast<int>(p.size()), L(w), closed);
+        return k;
+    }
+    void lines(const std::vector<Pt> &m, double w, std::uint32_t c, bool closed = false) { S.paint(line_mask(m, w, closed), c); }
+    void line(double x0, double y0, double x1, double y1, double w, std::uint32_t c) { lines({{x0, y0}, {x1, y1}}, w, c); }
+    void ellipse(double x0, double y0, double x1, double y1, std::uint32_t c) {  // bounding box, like the design's
+        const Pt a = at(x0, y0), b = at(x1, y1);
+        Mask k(static_cast<int>(a.x) - 1, static_cast<int>(a.y) - 1, static_cast<int>(b.x - a.x) + 4, static_cast<int>(b.y - a.y) + 4);
+        raster::cover_ellipse(k, (a.x + b.x) / 2, (a.y + b.y) / 2, (b.x - a.x) / 2, (b.y - a.y) / 2);
+        S.paint(k, c);
+    }
+    void ring(double cx, double cy, double rx, double ry, double w, std::uint32_t c) {  // an ellipse outline w wide, inside the box
+        std::vector<Pt> m;
+        for (int i = 0; i < 40; ++i) m.push_back({cx + std::cos(i * 6.2831853 / 40) * (rx - w / 2), cy + std::sin(i * 6.2831853 / 40) * (ry - w / 2)});
+        lines(m, w, c, true);
+    }
+    Mask rrect_mask(double x0, double y0, double x1, double y1, double r) const {
+        const Pt a = at(x0, y0), b = at(x1, y1);
+        Mask k(static_cast<int>(a.x) - 1, static_cast<int>(a.y) - 1, static_cast<int>(b.x - a.x) + 4, static_cast<int>(b.y - a.y) + 4);
+        raster::cover_rrect(k, a.x, a.y, b.x, b.y, L(r));
+        return k;
+    }
+    void rrect(double x0, double y0, double x1, double y1, double r, std::uint32_t c) { S.paint(rrect_mask(x0, y0, x1, y1, r), c); }
+    void rrect_v(double x0, double y0, double x1, double y1, double r, std::uint32_t top, std::uint32_t bot) {
+        S.paint_v(rrect_mask(x0, y0, x1, y1, r), top, bot, Y(y0), Y(y1));
+    }
+    // The menu's own 5 x 8 font, one font px = 2 board px. `outline` rings every lit pixel one font px in ink,
+    // which is what keeps cream lettering readable on red wood.
+    int fpx() const { return std::max(1, static_cast<int>(std::lround(L(2)))); }
+    void text(double x, double y, const std::string &line, std::uint32_t c, bool outline = false) {
+        const int p = fpx(), x0 = static_cast<int>(std::lround(X(x))), y0 = static_cast<int>(std::lround(Y(y)));
+        if (rs != 0) {  // on a turned pen each font pixel is placed at its turned centre, edges anti-aliased
+            int lx = x0;
+            for (unsigned code : letters(line)) {
+                const char *g = glyph_of(code);
+                for (int row = 0; row < 8; ++row)
+                    for (int col = 0; col < 5; ++col) {
+                        if (g[row * 6 + col] != '#') continue;
+                        const Pt q = turned({lx + (col + 0.5) * p, y0 + (row + 0.5) * p});
+                        S.rect_aa(q.x - p / 2.0, q.y - p / 2.0, q.x + p / 2.0, q.y + p / 2.0, c);
+                    }
+                lx += 6 * p;
+            }
+            return;
+        }
+        for (int pass = outline ? 0 : 1; pass < 2; ++pass) {
+            int lx = x0;
+            for (unsigned code : letters(line)) {
+                const char *g = glyph_of(code);
+                for (int row = 0; row < 8; ++row)
+                    for (int col = 0; col < 5; ++col) {
+                        if (g[row * 6 + col] != '#') continue;
+                        if (pass == 0) S.rect(lx + (col - 1) * p, y0 + (row - 1) * p, 3 * p, 3 * p, kInk);
+                        else S.rect(lx + col * p, y0 + row * p, p, p, c);
+                    }
+                lx += 6 * p;
+            }
+        }
+    }
+};
+
+inline double text_w(const std::string &s, double px) { return width_of(s) * 6 * px; }
+
+inline std::vector<Pt> wobble_poly(double x0, double y0, double x1, double y1, raster::Rand &rnd, double amt, double step) {
+    std::vector<Pt> p;
+    for (double x = x0; x < x1; x += step) p.push_back({x, y0 + rnd.uniform(-amt, amt)});
+    for (double y = y0; y < y1; y += step) p.push_back({x1 + rnd.uniform(-amt, amt), y});
+    for (double x = x1; x > x0; x -= step) p.push_back({x, y1 + rnd.uniform(-amt, amt)});
+    for (double y = y1; y > y0; y -= step) p.push_back({x0 + rnd.uniform(-amt, amt), y});
+    return p;
+}
+
+// A soft drop shadow: the shape's own mask, blurred and painted dark at an offset.
+inline void drop_shadow(Pen &pen, Mask m, double dx, double dy, double blur, int alpha) {
+    const int r = std::max(1, static_cast<int>(std::lround(pen.L(blur))));
+    Mask g(m.x - 3 * r, m.y - 3 * r, m.w + 6 * r, m.h + 6 * r);
+    for (int y = 0; y < m.h; ++y)
+        for (int x = 0; x < m.w; ++x) g.a[static_cast<std::size_t>(y + 3 * r) * g.w + x + 3 * r] = m.a[static_cast<std::size_t>(y) * m.w + x];
+    raster::blur(g, std::max(1, r - 1));
+    pen.S.paint(g, with_alpha(kShadow, alpha), static_cast<int>(std::lround(pen.L(dx))), static_cast<int>(std::lround(pen.L(dy))));
+}
+
+// a mask with b's coverage multiplied in (b looked up in panel coordinates)
+inline Mask clipped(const Mask &a, const Mask &b) {
+    Mask o = a;
+    for (int y = 0; y < o.h; ++y)
+        for (int x = 0; x < o.w; ++x) {
+            std::uint8_t &v = o.a[static_cast<std::size_t>(y) * o.w + x];
+            if (v) v = static_cast<std::uint8_t>(v * b.at(o.x + x, o.y + y) / 255);
+        }
+    return o;
+}
+
+// Bubble lettering from the 5 x 8 font: the lit pixels are merged into one smooth blob (blur, then a soft
+// threshold), inked round, filled top-to-bottom and given a gleam along the top. Worked at 4x and averaged
+// down, so the round edges come out anti-aliased at any scale. Each finished word is cached, since the
+// heads and the help heading repeat frame after frame.
+inline const Layer &bubble_word(const std::string &word, double px, std::uint32_t top, std::uint32_t bot, std::uint32_t ink) {
+    struct Entry {
+        std::string word;
+        int px100;
+        std::uint32_t top, bot, ink;
+        Layer layer;
+    };
+    static std::vector<Entry> cache;
+    const int key = static_cast<int>(std::lround(px * 100));
+    for (const Entry &e : cache)
+        if (e.word == word && e.px100 == key && e.top == top && e.bot == bot && e.ink == ink) return e.layer;
+    if (cache.size() > 48) cache.clear();
+    const int n = width_of(word), q = 4;
+    const double p4 = px * q;  // one font px at 4x
+    const int pad = static_cast<int>(std::ceil(3 * p4));
+    const int W4 = static_cast<int>(std::ceil(n * 6 * p4)) + 2 * pad, H4 = static_cast<int>(std::ceil(8 * p4)) + 2 * pad;
+    Mask m(0, 0, W4, H4);
+    int i = 0;
+    for (unsigned code : letters(word)) {
+        const char *g = glyph_of(code);
+        for (int row = 0; row < 8; ++row)
+            for (int col = 0; col < 5; ++col) {
+                if (g[row * 6 + col] != '#') continue;
+                const int x0 = pad + static_cast<int>(std::lround((i * 6 + col) * p4)), y0 = pad + static_cast<int>(std::lround(row * p4));
+                const int x1 = pad + static_cast<int>(std::lround((i * 6 + col + 1) * p4)), y1 = pad + static_cast<int>(std::lround((row + 1) * p4));
+                for (int y = y0; y < y1; ++y)
+                    for (int x = x0; x < x1; ++x) m.a[static_cast<std::size_t>(y) * W4 + x] = 255;
+            }
+        ++i;
+    }
+    const auto smooth = [&](Mask k, int grow) {
+        if (grow > 0) {
+            Mask g = raster::grown(k, grow);
+            for (int y = 0; y < H4; ++y)
+                for (int x = 0; x < W4; ++x) k.a[static_cast<std::size_t>(y) * W4 + x] = g.at(x, y);
+        }
+        raster::blur(k, std::max(1, static_cast<int>(std::lround(p4 * 0.42)) - 1));
+        for (std::uint8_t &v : k.a) v = static_cast<std::uint8_t>(std::clamp((v - 95) * 255 / 30, 0, 255));
+        return k;
+    };
+    const Mask fill4 = smooth(m, 0), ink4 = smooth(m, static_cast<int>(std::lround(p4 * 0.55)));
+    const int W = (W4 + q - 1) / q, H = (H4 + q - 1) / q;
+    const auto down = [&](const Mask &k) {
+        Mask o(0, 0, W, H);
+        for (int y = 0; y < H; ++y)
+            for (int x = 0; x < W; ++x) {
+                int sum = 0;
+                for (int j = 0; j < q; ++j)
+                    for (int k2 = 0; k2 < q; ++k2) sum += k.at(x * q + k2, y * q + j);
+                o.a[static_cast<std::size_t>(y) * W + x] = static_cast<std::uint8_t>(sum / (q * q));
+            }
+        return o;
+    };
+    const Mask fill = down(fill4), inked = down(ink4);
+    Entry e{word, key, top, bot, ink, {}};
+    e.layer.reset(-pad / q, -pad / q, W, H);
+    raster::Surface s{e.layer.px.data(), W, H};
+    s.paint(inked, ink);
+    s.paint_v(fill, top, bot, pad / q, pad / q + 7 * px);
+    Mask gleam(0, 0, W, H);  // the fill minus itself moved down a little leaves a lit top edge
+    const int sh = std::max(1, static_cast<int>(std::lround(px * 0.6)));
+    for (int y = 0; y < H; ++y)
+        for (int x = 0; x < W; ++x) {
+            const int v = fill.at(x, y) - fill.at(x, y - sh);
+            gleam.a[static_cast<std::size_t>(y) * W + x] = static_cast<std::uint8_t>(std::max(0, v) * 7 / 10);
+        }
+    s.paint(gleam, rgba(255, 255, 235, 255));
+    cache.push_back(std::move(e));
+    return cache.back().layer;
+}
+
+inline void blit_layer(raster::Surface &dst, const Layer &l, int at_x, int at_y) {
+    for (int y = 0; y < l.h; ++y) {
+        const int gy = at_y + l.y + y;
+        if (gy < 0 || gy >= dst.h) continue;
+        for (int x = 0; x < l.w; ++x) {
+            const int gx = at_x + l.x + x;
+            if (gx < 0 || gx >= dst.w) continue;
+            const std::uint32_t c = l.px[static_cast<std::size_t>(y) * l.w + x];
+            if (c >> 24) raster::over(dst.px[static_cast<std::size_t>(gy) * dst.w + gx], c | 0xFF000000u, static_cast<int>(c >> 24));
+        }
+    }
+}
+
+// A Pen that paints into a fresh layer covering the board-px box (x0, y0)-(x1, y1).
+inline Pen layer_pen(const Pen &pen, Layer &L, double x0, double y0, double x1, double y1) {
+    L.reset(static_cast<int>(std::floor(pen.X(x0))), static_cast<int>(std::floor(pen.Y(y0))), static_cast<int>(std::ceil(pen.L(x1 - x0))) + 2,
+            static_cast<int>(std::ceil(pen.L(y1 - y0))) + 2);
+    return Pen{{L.px.data(), L.w, L.h}, pen.f, pen.ox - L.x, pen.oy - L.y};
+}
+
+// A flat layer turned `deg` about panel point (cx, cy), as a new layer (bounding box grown to hold the corners).
+inline Layer turned_layer(const Layer &flat, double deg, double cx, double cy) {
+    const int m = static_cast<int>(std::ceil(std::max(flat.w, flat.h) * std::fabs(std::sin(deg * 3.14159265358979 / 180)))) + 2;
+    Layer r;
+    r.reset(flat.x - m, flat.y - m, flat.w + 2 * m, flat.h + 2 * m);
+    raster::Surface rs{r.px.data(), r.w, r.h};
+    raster::over_rotated(rs, flat.px, flat.w, flat.h, m, m, deg, cx - r.x, cy - r.y);
+    return r;
+}
+
+// Finished pieces that repeat frame after frame (tabs, value pills, stamps, the swoosh), each painted once at
+// this scale and then only copied. Keys carry everything the piece depends on, its place included.
+struct Pieces {
+    struct Entry {
+        std::string key;
+        Layer layer;
+    };
+    std::vector<Entry> e;
+    template <class Make> const Layer &get(const std::string &key, Make &&make) {
+        for (const Entry &x : e)
+            if (x.key == key) return x.layer;
+        if (e.size() >= 160) e.clear();  // a bound, not a policy: every page of the menu needs well under this
+        e.push_back({key, make()});
+        return e.back().layer;
+    }
+};
+
+// px: one font pixel in board px (the design uses 3 for heads)
+inline void bubble(Pen &pen, double x, double y, const std::string &word, double px, std::uint32_t top, std::uint32_t bot, std::uint32_t ink = kInk) {
+    const Layer &l = bubble_word(word, pen.L(px), top, bot, ink);
+    blit_layer(pen.S, l, static_cast<int>(std::lround(pen.X(x))), static_cast<int>(std::lround(pen.Y(y))));
+}
+
+// The CTTR NX title: stroke letters, ink ring, cyan rim, a gold (or orange-to-red) blend and a gleam.
+inline double title(Pen &pen, double x, double y, const char *word, double u, std::uint32_t top, std::uint32_t bot) {
+    const double adv = 8.0, stroke = 1.55, bob = 0.18;
+    const auto mask = [&](double width) {
+        Mask m(static_cast<int>(pen.X(x - 4 * u)), static_cast<int>(pen.Y(y - 4 * u)), static_cast<int>(pen.L((std::strlen(word) * adv + 8) * u)),
+               static_cast<int>(pen.L(15 * u)));
+        for (int i = 0; word[i]; ++i) {
+            const double oy = (i % 2 ? bob : -bob) * u, ox = x + i * adv * u + stroke * u / 2;
+            for (const Stroke &st : title_glyph(word[i])) {
+                std::vector<Pt> p;
+                for (int k = 0; k < st.n; ++k) p.push_back(pen.at(ox + st.p[k].x * u, y + st.p[k].y * u + oy));
+                raster::cover_polyline(m, p.data(), st.n, pen.L(width));
+            }
+        }
+        return m;
+    };
+    pen.S.paint(mask((stroke + 3.6) * u), kCyan);
+    pen.S.paint(mask((stroke + 1.8) * u), kInk);
+    const Mask fill = mask(stroke * u);
+    pen.S.paint_v(fill, top, bot, pen.Y(y), pen.Y(y + 7 * u));
+    Mask gleam(fill.x, fill.y, fill.w, fill.h);
+    const int sh = std::max(1, static_cast<int>(std::lround(pen.L(0.45 * u))));
+    for (int yy = 0; yy < fill.h; ++yy)
+        for (int xx = 0; xx < fill.w; ++xx) {
+            const int v = fill.a[static_cast<std::size_t>(yy) * fill.w + xx] - fill.at(fill.x + xx, fill.y + yy - sh);
+            gleam.a[static_cast<std::size_t>(yy) * fill.w + xx] = static_cast<std::uint8_t>(std::max(0, v) * 3 / 4);
+        }
+    pen.S.paint(gleam, rgba(255, 255, 235, 255));
+    return std::strlen(word) * adv * u;
+}
+
+// A half wreath of pointed gold leaves on an arc.
+inline void laurel(Pen &pen, double cx, double cy, bool flip) {
+    const double sgn = flip ? -1 : 1;
+    for (int i = 0; i < 7; ++i) {
+        const double a = (115 + i * 22) * 3.14159265358979 / 180, r = 30;
+        const double x = cx + sgn * std::cos(a) * r * 0.75, y = cy - std::sin(a) * r;
+        const double ang = a + 3.14159265358979 / 2 * (flip ? -1 : 1);
+        double dx = std::cos(ang) * sgn * 0.75, dy = -std::sin(ang);
+        const double n = std::hypot(dx, dy);
+        dx /= n; dy /= n;
+        const double nx = -dy, ny = dx, Ln = 13, Wd = 5;
+        for (int pass = 0; pass < 2; ++pass) {
+            const double g = pass == 0 ? 2.5 : 0;
+            pen.poly({{x - dx * (Ln + g), y - dy * (Ln + g)}, {x + nx * (Wd + g), y + ny * (Wd + g)}, {x + dx * (Ln + g), y + dy * (Ln + g)}, {x - nx * (Wd + g), y - ny * (Wd + g)}},
+                     pass == 0 ? kInk : (i % 2 ? kGoldT : kGoldB));
+        }
+    }
+}
+
+// A capsule with an ink edge `w` thick and a top-to-bottom blend inside (value pills, footer tokens).
+inline void pill(Pen &pen, double x0, double y0, double x1, double y1, std::uint32_t top, std::uint32_t bot, double w = 3) {
+    pen.rrect(x0, y0, x1, y1, (y1 - y0) / 2, kInk);
+    pen.rrect_v(x0 + w, y0 + w, x1 - w, y1 - w, (y1 - y0) / 2 - w, top, bot);
+}
+
+inline void tri(Pen &pen, double cx, double cy, double sz, bool left) {
+    if (left) pen.poly({{cx + sz * 0.6, cy - sz}, {cx + sz * 0.6, cy + sz}, {cx - sz * 0.8, cy}}, kInk);
+    else pen.poly({{cx - sz * 0.6, cy - sz}, {cx - sz * 0.6, cy + sz}, {cx + sz * 0.8, cy}}, kInk);
+}
+
+// Our own round red fruit, the cursor when the player's wumpa icon cannot be read.
+inline void fruit(Pen &pen, double x, double y, double r) {
+    pen.ellipse(x - r - 2, y - r - 2, x + r + 2, y + r + 2, kInk);
+    pen.ellipse(x - r, y - r, x + r, y + r, kRed);
+    pen.ellipse(x - r * 0.55, y - r * 0.6, x - r * 0.1, y - r * 0.2, rgba(255, 150, 120, 255));
+    const std::vector<Pt> leaf{{x, y - r}, {x + r * 0.9, y - r * 1.6}, {x + r * 0.25, y - r * 0.75}};
+    pen.lines(leaf, 1, kInk, true);
+    pen.poly(leaf, kLeafG);
+}
+
+// The player's wumpa icon (21 x 21, loaded from their disc) scaled to the fruit's box with bilinear sampling.
+inline void wumpa_icon_at(Pen &pen, double cx, double cy, double size, const std::uint32_t *icon) {
+    const double d = pen.L(size), x0 = pen.X(cx) - d / 2, y0 = pen.Y(cy) - d / 2;
+    for (int y = static_cast<int>(y0); y < static_cast<int>(y0 + d) + 1; ++y)
+        for (int x = static_cast<int>(x0); x < static_cast<int>(x0 + d) + 1; ++x) {
+            if (x < 0 || y < 0 || x >= pen.S.w || y >= pen.S.h) continue;
+            const double sx = (x + 0.5 - x0) / d * kWumpaIconW - 0.5, sy = (y + 0.5 - y0) / d * kWumpaIconH - 0.5;
+            const int ix = static_cast<int>(std::floor(sx)), iy = static_cast<int>(std::floor(sy));
+            const double fx = sx - ix, fy = sy - iy;
+            double a = 0, rr = 0, gg = 0, bb = 0;
+            for (int k = 0; k < 4; ++k) {
+                const int qx = ix + (k & 1), qy = iy + (k >> 1);
+                if (qx < 0 || qy < 0 || qx >= kWumpaIconW || qy >= kWumpaIconH) continue;
+                const std::uint32_t c = icon[qy * kWumpaIconW + qx];
+                const double w = ((k & 1) ? fx : 1 - fx) * ((k >> 1) ? fy : 1 - fy) * ((c >> 24) & 0xFF);
+                a += w; rr += (c & 0xFF) * w; gg += ((c >> 8) & 0xFF) * w; bb += ((c >> 16) & 0xFF) * w;
+            }
+            if (a < 0.5) continue;
+            raster::over(pen.S.px[static_cast<std::size_t>(y) * pen.S.w + x],
+                         raster::pack(static_cast<int>(rr / a), static_cast<int>(gg / a), static_cast<int>(bb / a), 255), static_cast<int>(a));
+        }
+}
+
+// The selected row: a gold paint stroke with ragged ends and an ink edge.
+inline void swoosh(Pen &pen, double x0, double y0, double x1, double y1) {
+    raster::Rand rnd{0x5EED5u};  // the same rag every frame, so it does not shimmer
+    const double my = (y0 + y1) / 2;
+    std::vector<Pt> p{{x0 + 6, y0 + 3}};
+    for (double x = x0 + 30; x < x1; x += 30) p.push_back({x, y0 + rnd.uniform(-1.5, 1.5)});
+    p.push_back({x1, y0 + 4}); p.push_back({x1 + 8, my}); p.push_back({x1 - 2, y1 - 2});
+    for (double x = x1 - 30; x > x0; x -= 30) p.push_back({x, y1 + rnd.uniform(-1.5, 1.5)});
+    p.push_back({x0, y1 - 2}); p.push_back({x0 - 6, my});
+    std::vector<Pt> sh(p), up(p);
+    for (Pt &q : sh) { q.x += 3; q.y += 4; }
+    for (Pt &q : up) q.y = std::min(q.y, my - 2);
+    pen.poly(sh, rgba(30, 10, 5, 255));
+    pen.poly(p, kGoldB);
+    pen.poly(up, kGoldT);
+    pen.lines(p, 3, kInk, true);
+}
+
+// A start-line strip of black and white squares inside an ink edge.
+inline void checker(Pen &pen, double x0, double y0, double x1, int rows, double sq) {
+    const double h = rows * sq;
+    pen.rrect(x0 - 2, y0 - 2, x1 + 2, y0 + h + 2, 0, kInk);
+    for (int r = 0; r < rows; ++r) {
+        int i = 0;
+        for (double x = x0; x < x1; x += sq, ++i)
+            pen.rrect(x, y0 + r * sq, std::min(x1, x + sq), y0 + (r + 1) * sq, 0, (i + r) % 2 ? kWhite : kBlack);
+    }
+}
+
+// A waving chequered flag on a short pole.
+inline void flag(Pen &pen, double x, double y, double w, double h) {
+    pen.line(x, y - 4, x, y + h + 26, 6, kInk);
+    pen.line(x, y - 4, x, y + h + 26, 3, kRailLit);
+    pen.ellipse(x - 5, y - 10, x + 5, y, kInk);
+    pen.ellipse(x - 3, y - 8, x + 3, y - 2, kGoldT);
+    const int cols = 6, rows = 4;
+    const auto P = [&](int i, int j) {
+        const double u = static_cast<double>(i) / cols;
+        return Pt{x + 3 + u * w, y + j * h / rows + std::sin(u * 3.14159265358979 * 1.6) * 5};
+    };
+    std::vector<Pt> outline;
+    for (int i = 0; i <= cols; ++i) outline.push_back(P(i, 0));
+    outline.push_back(P(cols, rows));
+    for (int i = cols; i >= 0; --i) outline.push_back(P(i, rows));
+    pen.poly(outline, kInk);
+    for (int i = 0; i < cols; ++i)
+        for (int j = 0; j < rows; ++j) {
+            std::vector<Pt> q{P(i, j), P(i + 1, j), P(i + 1, j + 1), P(i, j + 1)};
+            for (Pt &k : q) k.y += (j == 0 ? 1.5 : 0) - (j == rows - 1 ? 1.5 : 0);
+            pen.poly(q, (i + j) % 2 ? kWhite : kBlack);
+        }
+    pen.lines(outline, 3, kInk, true);
+}
+
+// A chunky tyre: tread blocks, dark sidewall, gold five-bolt hub, turned `angle` degrees, with a soft shadow.
+inline void tire(Pen &pen, double cx, double cy, double r, double angle) {
+    const double S = r * 2.6;
+    Layer L;
+    L.reset(static_cast<int>(pen.X(cx - S / 2)), static_cast<int>(pen.Y(cy - S / 2)), static_cast<int>(pen.L(S)) + 2, static_cast<int>(pen.L(S)) + 2);
+    Pen lp{{L.px.data(), L.w, L.h}, pen.f, pen.ox - L.x, pen.oy - L.y};
+    const double pi = 3.14159265358979;
+    lp.ellipse(cx - r - 3, cy - r - 3, cx + r + 3, cy + r + 3, kInk);
+    for (int i = 0; i < 22; ++i) {
+        const double a = 2 * pi * i / 22, w = 0.09;
+        const auto ring = [&](double o, double rr) { return Pt{cx + std::cos(a + o) * rr, cy + std::sin(a + o) * rr}; };
+        lp.poly({ring(-w, r - 2), ring(-w, r + 6), ring(w, r + 6), ring(w, r - 2)}, kInk);
+        lp.poly({ring(-w * 0.6, r), ring(-w * 0.6, r + 3.5), ring(w * 0.6, r + 3.5), ring(w * 0.6, r)}, rgba(58, 54, 52, 255));
+    }
+    lp.ellipse(cx - r, cy - r, cx + r, cy + r, rgba(46, 42, 40, 255));
+    lp.ring(cx, cy, r * 0.78, r * 0.78, 3, rgba(78, 72, 68, 255));
+    const double hr = r * 0.48;
+    lp.ellipse(cx - hr - 3, cy - hr - 3, cx + hr + 3, cy + hr + 3, kInk);
+    lp.ellipse(cx - hr, cy - hr, cx + hr, cy + hr, kGoldB);
+    lp.ellipse(cx - hr, cy - hr, cx + hr * 0.7, cy + hr * 0.3, kGoldT);
+    for (int i = 0; i < 5; ++i) {
+        const double a = 2 * pi * i / 5 - pi / 2, bx = cx + std::cos(a) * hr * 0.55, by = cy + std::sin(a) * hr * 0.55;
+        lp.ellipse(bx - 2.2, by - 2.2, bx + 2.2, by + 2.2, kGoldD);
+    }
+    lp.ellipse(cx - 4, cy - 4, cx + 4, cy + 4, kInk);
+    lp.ellipse(cx - 2, cy - 2, cx + 2, cy + 2, kGoldT);
+    std::vector<Pt> sheen;  // a short highlight arc on the sidewall
+    for (int k = 0; k <= 10; ++k) {
+        const double t = (200 + k * 5) * pi / 180;
+        sheen.push_back({cx + std::cos(t) * (r * 0.9 - 1.5), cy + std::sin(t) * (r * 0.9 - 1.5)});
+    }
+    lp.lines(sheen, 3, rgba(120, 112, 106, 255));
+    Layer T;  // the tyre turned
+    T.reset(L.x, L.y, L.w, L.h);
+    raster::Surface ts{T.px.data(), T.w, T.h};
+    raster::over_rotated(ts, L.px, L.w, L.h, 0, 0, angle, L.w / 2.0, L.h / 2.0);
+    Mask a(T.x, T.y, T.w, T.h);
+    for (std::size_t i = 0; i < T.px.size(); ++i) a.a[i] = static_cast<std::uint8_t>(T.px[i] >> 24);
+    drop_shadow(pen, a, 6, 8, 6, 150);
+    blit_layer(pen.S, T, 0, 0);
+}
+
+// Faint tread trails burnt into the wood along a gentle curve.
+inline void skids(Pen &pen, double x0, double y0, double length) {
+    for (int lane = 0; lane < 2; ++lane)
+        for (double t = 0; t < length; t += 9) {
+            const double u = t / length, X = x0 + t, Y = y0 + lane * 14 + std::sin(u * 3.14159265358979) * -8;
+            pen.rrect(X, Y, X + 5, Y + 8, 0, rgba(40, 12, 6, static_cast<int>(115 * std::sin(u * 3.14159265358979) + 15)));
+        }
+}
+
+// The parts that never change while the menu is open at one scale: board, title, lights, flag, rail, recess,
+// checker strip, tyre and footer tokens, and the bare parchment sheet (kept apart, since its help text is
+// written on it every frame before it is turned). Built once per scale, then copied each frame.
+struct Static {
+    int s = -1, w = 0, h = 0;
+    std::vector<std::uint32_t> board;
+    double parch_cx = 0, parch_cy = 0;  // the parchment's turn centre, panel px (the help is written on the same turn)
+    Pieces pieces;
+};
+
+inline void build_static(Static &st, int s) {
+    st.s = s;
+    st.w = kUnitsW * s;
+    st.h = kUnitsH * s;
+    st.board.assign(static_cast<std::size_t>(st.w) * st.h, 0);
+    st.pieces.e.clear();
+    Pen pen{{st.board.data(), st.w, st.h}, s / 2.0, (kMargin - kBX0) * s / 2.0, (kMargin - kBY0) * s / 2.0};
+    raster::Rand rnd{11};
+    // the board: wobbly ink outline round horizontal planks, with a drop shadow
+    const std::vector<Pt> outline = wobble_poly(kBX0, kBY0, kBX1, kBY1, rnd, 2.5, 40);
+    const Mask shape = pen.poly_mask(outline);
+    drop_shadow(pen, shape, 8, 10, 10, 150);
+    {
+        std::vector<std::uint32_t> planks(st.board.size(), 0);
+        Pen pp{{planks.data(), st.w, st.h}, pen.f, pen.ox, pen.oy};
+        int n = 0;
+        for (double y = kBY0; y < kBY1; y += 44, ++n) {
+            const double h = std::min(44.0, kBY1 - y);
+            pp.rrect(kBX0, y, kBX1, y + h, 0, kWood[n % 4]);
+            for (int g = 0; g < 7; ++g) {
+                const double gy = y + rnd.range(4, std::max(5, static_cast<int>(h) - 4)), gx = rnd.range(static_cast<int>(kBX0), static_cast<int>(kBX1) - 60);
+                const double gl = rnd.range(60, 260);
+                pp.line(gx, gy, std::min(kBX1, gx + gl), gy + rnd.range(-2, 2), 2, kGrain);
+            }
+            if (rnd.next() < 0.6) {  // a knot
+                const double kx = rnd.range(static_cast<int>(kBX0) + 80, static_cast<int>(kBX1) - 80), ky = y + h / 2;
+                pp.ring(kx, ky, 9, 5, 2, kSeam);
+            }
+            pp.line(kBX0, y + h - 1, kBX1, y + h - 1, 2, kSeam);
+            pp.line(kBX0, y + 1, kBX1, y + 1, 1, rgba(196, 108, 58, 120));
+            for (const double nx : {kBX0 + 14, kBX1 - 14}) {
+                const double ny = y + h / 2;
+                pp.ellipse(nx - 4, ny - 4, nx + 4, ny + 4, kInk2);
+                pp.ellipse(nx - 3, ny - 4, nx + 2, ny + 1, kNail);
+            }
+        }
+        for (int y = 0; y < shape.h; ++y)  // the planks, cut to the board's outline
+            for (int x = 0; x < shape.w; ++x) {
+                const int gx = shape.x + x, gy = shape.y + y, cov = shape.a[static_cast<std::size_t>(y) * shape.w + x];
+                if (!cov || gx < 0 || gy < 0 || gx >= st.w || gy >= st.h) continue;
+                const std::uint32_t c = planks[static_cast<std::size_t>(gy) * st.w + gx];
+                if (c >> 24) raster::over(st.board[static_cast<std::size_t>(gy) * st.w + gx], c | 0xFF000000u, static_cast<int>((c >> 24) * cov / 255));
+            }
+    }
+    pen.lines(outline, 5, kInk, true);
+    skids(pen, kBX0 + 660, kBY0 + 22, 300);
+    // title: CTTR NX centred between the laurels, subtitle beside
+    const double tx = kBX0 + 34, ty = kBY0 + 16, u = 5.0, nx_end = tx + 284;
+    laurel(pen, tx + 2, ty + 30, false);
+    const double span = 6 * 8.0 * u + 16 - (8.0 - 5 - 1.55) * u;
+    const double sx = (tx + 2 + nx_end + 16) / 2 - span / 2;
+    const double cw = title(pen, sx, ty + 4, "CTTR", u, kGoldT, kGoldB);
+    title(pen, sx + cw + 16, ty + 4, "NX", u, rgba(255, 120, 70, 255), kRed);
+    laurel(pen, nx_end + 16, ty + 30, true);
+    pen.text(nx_end + 60, ty + 22, "OFFICIAL ENTRY - SETTINGS", kCream, true);
+    // start lights, top right, and the flag beside them
+    const double lx1 = kBX1 - 30, lx0 = lx1 - 92, ly = ty + 14;
+    pen.rrect(lx0, ly, lx1, ly + 30, 15, kInk);
+    pen.rrect(lx0 + 3, ly + 3, lx1 - 3, ly + 27, 12, rgba(70, 40, 22, 255));
+    const std::uint32_t lamps[3] = {kRed, kGoldB, kLeafG};
+    for (int i = 0; i < 3; ++i) {
+        const double cx = lx0 + 22 + i * 24, cy = ly + 15;
+        pen.ellipse(cx - 9, cy - 9, cx + 9, cy + 9, kInk);
+        pen.ellipse(cx - 7, cy - 7, cx + 7, cy + 7, lamps[i]);
+        pen.ellipse(cx - 5, cy - 5, cx - 1, cy - 2, rgba(255, 250, 230, 255));
+    }
+    flag(pen, lx0 - 66, ly - 12, 44, 28);
+    // the rail the tabs hang from
+    pen.rrect(kBX0 + 18, kRailY - 6, kBX1 - 18, kRailY + 6, 6, kInk);
+    pen.rrect(kBX0 + 20, kRailY - 4, kBX1 - 20, kRailY + 4, 4, kRail);
+    pen.line(kBX0 + 26, kRailY - 1, kBX1 - 26, kRailY - 1, 2, kRailLit);
+    // the rows recess: routed out, darker, inner shadow top-left, lit lower lip
+    {
+        const double x0 = kRX, y0 = kBY, x1 = kRX + kRW, y1 = kBY + kBH, r = 14;
+        pen.rrect(x0, y0, x1, y1, r, kInk);
+        pen.rrect(x0 + 3, y0 + 3, x1 - 3, y1 - 3, r - 3, kRecess);
+        Mask ring = pen.rrect_mask(x0 + 3, y0 + 3, x1 + 3, y1 + 3, r);
+        const Mask inner = pen.rrect_mask(x0 + 9, y0 + 9, x1 - 3, y1 - 3, r - 6);
+        for (int y = 0; y < ring.h; ++y)
+            for (int x = 0; x < ring.w; ++x) {
+                std::uint8_t &v = ring.a[static_cast<std::size_t>(y) * ring.w + x];
+                v = static_cast<std::uint8_t>(std::max(0, v - inner.at(ring.x + x, ring.y + y)));
+            }
+        const int br = std::max(1, static_cast<int>(std::lround(pen.L(3))));
+        Mask g(ring.x - 3 * br, ring.y - 3 * br, ring.w + 6 * br, ring.h + 6 * br);
+        for (int y = 0; y < ring.h; ++y)
+            for (int x = 0; x < ring.w; ++x) g.a[static_cast<std::size_t>(y + 3 * br) * g.w + x + 3 * br] = ring.a[static_cast<std::size_t>(y) * ring.w + x];
+        raster::blur(g, std::max(1, br - 1));
+        pen.S.paint(clipped(g, pen.rrect_mask(x0, y0, x1, y1, r)), rgba(0, 0, 0, 120));
+        Mask edge = pen.rrect_mask(x0, y0, x1, y1, r);
+        const Mask hole = pen.rrect_mask(x0 + 3, y0 + 3, x1 - 3, y1 - 3, r - 3);
+        for (int y = 0; y < edge.h; ++y)
+            for (int x = 0; x < edge.w; ++x) {
+                std::uint8_t &v = edge.a[static_cast<std::size_t>(y) * edge.w + x];
+                v = static_cast<std::uint8_t>(std::max(0, v - hole.at(edge.x + x, edge.y + y)));
+            }
+        pen.S.paint(edge, kInk);
+        pen.line(x0 + r, y1 + 1, x1 - r, y1 + 1, 2, rgba(190, 104, 56, 255));
+    }
+    // footer: button tokens, the start-line strip and the tyre in the corner
+    {
+        static const char *const kTokens[][2] = {{"A", "SELECT"}, {"B", "BACK"}, {"L R", "PAGES"}, {"+", "CLOSE"}, {"D-PAD", "MOVE"}, {"< >", "ADJUST"}};
+        const double fy = kBY1 - 50;
+        double fx = kBX0 + 28;
+        for (const auto &t : kTokens) {
+            const double bw = std::max(28.0, text_w(t[0], 2) + 16);
+            pen.rrect(fx, fy, fx + bw, fy + 28, 14, kInk);
+            pen.rrect(fx + 3, fy + 3, fx + bw - 3, fy + 25, 11, kGoldB);
+            pen.rrect(fx + 3, fy + 3, fx + bw - 3, fy + 13, 8, kGoldT);
+            pen.text(fx + std::floor((bw - text_w(t[0], 2)) / 2) + 1, fy + 7, t[0], kInk);
+            pen.text(fx + bw + 8, fy + 7, t[1], kCream, true);
+            fx += bw + text_w(t[1], 2) + 30;
+        }
+    }
+    checker(pen, kBX0 + 24, kBY1 - 18, kBX1 - 120, 2, 7);
+    tire(pen, kBX1 - 30, kBY1 - 14, 40, 12);
+    // the bare parchment sheet (shadow included), painted level in its own layer and laid on turned a degree;
+    // the help text is written each frame through a pen with the same turn
+    {
+        const double hx0 = kRX + kRW + 22, hx1 = kBX1 - 22, y0 = kBY - 4, y1 = kBY + kBH + 4, padb = 30;
+        Layer L;
+        L.reset(static_cast<int>(pen.X(hx0 - padb)), static_cast<int>(pen.Y(y0 - padb)), static_cast<int>(pen.L(hx1 - hx0 + 2 * padb)),
+                static_cast<int>(pen.L(y1 - y0 + 2 * padb)));
+        Pen lp{{L.px.data(), L.w, L.h}, pen.f, pen.ox - L.x, pen.oy - L.y};
+        const std::vector<Pt> poly = wobble_poly(hx0, y0, hx1, y1, rnd, 3, 18);
+        const Mask m = lp.poly_mask(poly);
+        drop_shadow(lp, m, 6, 8, 6, 140);
+        lp.S.paint(m, kParch);
+        Mask burn = lp.line_mask(poly, 14, true);  // a soft burnt edge, inside the sheet only
+        const int br = std::max(1, static_cast<int>(std::lround(lp.L(5))));
+        Mask g(burn.x - 3 * br, burn.y - 3 * br, burn.w + 6 * br, burn.h + 6 * br);
+        for (int y = 0; y < burn.h; ++y)
+            for (int x = 0; x < burn.w; ++x) g.a[static_cast<std::size_t>(y + 3 * br) * g.w + x + 3 * br] = burn.a[static_cast<std::size_t>(y) * burn.w + x];
+        raster::blur(g, std::max(1, br - 1));
+        lp.S.paint(clipped(g, m), kParchD);
+        lp.lines(poly, 3, kInk2, true);
+        const double cx = (hx0 + hx1) / 2;
+        lp.ellipse(cx - 7, y0 + 6, cx + 7, y0 + 20, kInk2);
+        lp.ellipse(cx - 5, y0 + 7, cx + 3, y0 + 15, kNail);
+        st.parch_cx = pen.X(cx);
+        st.parch_cy = pen.Y(kBY);
+        raster::over_rotated(pen.S, L.px, L.w, L.h, L.x, L.y, -1.0, st.parch_cx, st.parch_cy);
+    }
+}
+
+}  // namespace sb
+
 
 // Capitals for heads and plates. The system font has every capital; the pixel font lacks Í Ó Ú Ü, which fold to I O U there.
 std::string upper(const std::string &s) {
@@ -1488,6 +2216,10 @@ void Menu::draw(int window_width, int window_height, const Values &values, Pictu
         draw_keys(window_width, window_height, values, out);
         return;
     }
+    if (values.menu_signboard) {  // the Signboard look is its own painter and geometry over the same pages and rows
+        draw_signboard(window_width, window_height, values, out);
+        return;
+    }
     hits_.clear();
     float open_fade = 1;
     const Frame f = begin_panel(window_width, window_height, out, opened_at_, open_fade);
@@ -1787,6 +2519,233 @@ void Menu::draw_modal(Picture &out, float u, float px, float py, float pw, float
     };
     button(w0, g0, t0, modal_.focus == 0);
     button(w1, g1, t1, modal_.focus == 1);
+}
+
+// The Signboard look (PS2_MENU_STYLE=cartoon): the same pages and rows as the standard panel, painted as the wooden sign of
+// the sb namespace. Brought over from the Signboard menu (Dec 15) onto this menu: the page tables, labels, values and help
+// are this menu's own, so both looks always offer the same rows.
+void Menu::draw_signboard(int window_width, int window_height, const Values &values, Picture &out) {
+    using namespace sb;
+    hits_.clear();
+    const int page = page_index();
+    const std::vector<Entry> rows = page_rows(page, values);
+    const std::vector<int> sel = selectable_rows(rows);
+    if (!sel.empty()) selected_ = std::clamp(selected_, 0, static_cast<int>(sel.size()) - 1);
+    const int sel_row = sel.empty() ? -1 : sel[selected_];
+    const int s = std::clamp(std::min(window_height * 17 / 20 / 305, window_width * 23 / 25 / 568), 1, 6);
+    static Static st;
+    if (st.s != s) build_static(st, s);
+    out.width = st.w;
+    out.height = st.h;
+    out.x = std::max(0, (window_width - out.width) / 2);
+    out.y = std::max(0, (window_height - out.height) / 2);
+    out.rgba = st.board;
+    Pen pen{{out.rgba.data(), out.width, out.height}, s / 2.0, (kMargin - kBX0) * s / 2.0, (kMargin - kBY0) * s / 2.0};
+    // Tabs hang from the rail on two ropes; the open page's tab hangs lower, gold, with a shadow. Each tab is painted level,
+    // turned and kept (two versions per tab: open and not; the language is part of the key, since the names change with it).
+    {
+        double x = kBX0 + 28;
+        for (int p = 0; p < kPageCount; ++p) {
+            const std::string label = page_tab(p);
+            const bool active = p == page;
+            const double w = text_w(label, 2) + 46, h = 30, top = kRailY + (active ? 16 : 6);
+            const Layer &tab = st.pieces.get("tab" + std::to_string(p) + (active ? "a" : "i") + (spanish() ? "es" : ""), [&] {
+                Layer L;
+                Pen lp = layer_pen(pen, L, x - 10, kRailY - 10, x + w + 16, kRailY + h + 30);
+                for (const double rx : {x + 12, x + w - 12}) {
+                    lp.line(rx, kRailY, rx, top + 4, 4, sb::kInk);
+                    lp.line(rx, kRailY, rx, top + 4, 2, kRope);
+                }
+                std::uint32_t tcol, nfill, ncol;
+                if (active) {
+                    lp.rrect(x + 3, top + 5, x + w + 3, top + h + 5, 7, rgba(20, 8, 4, 170));
+                    lp.rrect(x, top, x + w, top + h, 7, sb::kInk);
+                    lp.rrect(x + 3, top + 3, x + w - 3, top + h - 3, 5, kGoldB);
+                    lp.rrect(x + 3, top + 3, x + w - 3, top + h / 2, 5, kGoldT);
+                    tcol = sb::kInk; nfill = sb::kInk; ncol = kGoldT;
+                } else {
+                    lp.rrect(x, top, x + w, top + h, 7, sb::kInk);
+                    lp.rrect(x + 3, top + 3, x + w - 3, top + h - 3, 5, rgba(126, 44, 28, 255));
+                    lp.line(x + 8, top + 11, x + w - 8, top + 11, 2, rgba(160, 76, 40, 255));
+                    tcol = kCream; nfill = kGoldB; ncol = sb::kInk;
+                }
+                const double cx = x + 17, cy = top + h / 2;
+                lp.ellipse(cx - 10, cy - 10, cx + 10, cy + 10, sb::kInk);
+                lp.ellipse(cx - 8, cy - 8, cx + 8, cy + 8, nfill);
+                lp.text(cx - 5 + 1, cy - 7, std::to_string(p + 1), ncol);
+                lp.text(x + 32, cy - 7, label, tcol, !active);
+                return turned_layer(L, kTabTilt[p], pen.X(x + w / 2), pen.Y(kRailY));
+            });
+            blit_layer(pen.S, tab, 0, 0);
+            x += w + 12;
+        }
+    }
+    // Rows in the recess, from its top: 14 font px a row and half a row of air before every head but the first (the
+    // Signboard geometry, in board px twice that).
+    const double base = kBY + 4;
+    const auto row_y = [&](int r) {
+        int off = 6 + r * 14;
+        for (int h = 1; h <= r; ++h)
+            if (rows[static_cast<std::size_t>(h)].head) off += 7;
+        return base + 2 * off;
+    };
+    if (sel_row >= 0) {
+        const double y = row_y(sel_row);
+        blit_layer(pen.S, st.pieces.get("swoosh" + std::to_string(static_cast<int>(y)), [&] {
+            Layer L;
+            Pen lp = layer_pen(pen, L, kRX, y - 8, kRX + kRW, y + 34);
+            swoosh(lp, kRX + 12, y - 4, kRX + kRW - 16, y + 26);
+            return L;
+        }), 0, 0);
+    }
+    for (int r = 0; r < static_cast<int>(rows.size()); ++r) {
+        const Entry &e = rows[static_cast<std::size_t>(r)];
+        const double y = row_y(r);
+        if (e.head) {
+            bubble(pen, kRX + 18, y - 2, sign_caps(spanish() && e.head_es ? e.head_es : e.head), 3, kGoldT, kGoldB);
+            continue;
+        }
+        const Command cmd = e.cmd;
+        const bool lit = r == sel_row;
+        if (selectable(e)) {  // the mouse: one rectangle per highlightable line, in window pixels
+            const auto it = std::find(sel.begin(), sel.end(), r);
+            hits_.push_back({out.x + static_cast<int>(std::lround(pen.X(kRX + 12))), out.y + static_cast<int>(std::lround(pen.Y(y - 3))),
+                             static_cast<int>(std::lround(pen.L(kRW - 28))), static_cast<int>(std::lround(pen.L(28))),
+                             static_cast<int>(it - sel.begin())});
+        }
+        if (lit) {
+            if (const std::uint32_t *icon = wumpa_icon()) wumpa_icon_at(pen, kRX + 32, y + 11, 22, icon);
+            else fruit(pen, kRX + 32, y + 11, 9);
+        }
+        // the session line is read-only: its own text (renderer, scale, version) is the label, cut to the recess
+        std::string label = cmd == Command::session ? entry_value(Command::session, values) : entry_label(cmd, values, quit_armed_);
+        if (cmd == Command::session) {
+            const std::vector<unsigned> ls = letters(label);
+            if (ls.size() > 48) {
+                std::string cut;
+                for (std::size_t k = 0; k < 45; ++k) {
+                    const unsigned c = ls[k];
+                    if (c < 0x80) cut += static_cast<char>(c);
+                    else if (c < 0x800) { cut += static_cast<char>(0xC0 | (c >> 6)); cut += static_cast<char>(0x80 | (c & 0x3F)); }
+                    else { cut += static_cast<char>(0xE0 | (c >> 12)); cut += static_cast<char>(0x80 | ((c >> 6) & 0x3F)); cut += static_cast<char>(0x80 | (c & 0x3F)); }
+                }
+                label = cut + "...";
+            }
+        }
+        pen.text(kRX + 58, y + 4, label, lit ? sb::kInk : (cmd == Command::session ? kDimCream : kCream), !lit);
+        double right = kRX + kRW - 30;
+        const std::string key = kConsole || !e.key ? "" : e.key;
+        if (!key.empty()) {  // a hotkey hint (desktop only): small, at the far right
+            pen.text(right - text_w(key, 2), y + 4, key, lit ? sb::kInk : kDimCream, !lit);
+            right -= text_w(key, 2) + 10;
+        }
+        double stamp_right = right;
+        // the value pill: a toggle shows on/off, a choice its value, both with the ink triangles that say left and right
+        // change it; a plain readout (the update state) gets the pill without them. The session line is read on the note.
+        const Kind kind = kind_of(cmd);
+        std::string shown;
+        if (kind == Kind::toggle) shown = toggle_on(cmd, values) ? tr("on", "sí") : tr("off", "no");
+        else if (kind != Kind::info) shown = entry_value(cmd, values);
+        const bool arrows = (kind == Kind::toggle || kind == Kind::choice) && !shown.empty();
+        if (!shown.empty()) {
+            const double vx1 = right, vx0 = vx1 - (text_w(shown, 2) + (arrows ? 52 : 28));
+            const std::string pkey = "pill" + std::to_string(static_cast<int>(vx0 * 2)) + "|" + std::to_string(static_cast<int>(y)) + (lit ? "L" : "") +
+                                     (arrows ? "A" : "") + shown;
+            blit_layer(pen.S, st.pieces.get(pkey, [&] {
+                Layer L;
+                Pen lp = layer_pen(pen, L, vx0 - 2, y - 3, vx1 + 2, y + 25);
+                pill(lp, vx0, y - 1, vx1, y + 23, lit ? rgba(255, 248, 220, 255) : kGoldT, lit ? rgba(250, 214, 140, 255) : kGoldB);
+                if (arrows) {
+                    tri(lp, vx0 + 15, y + 11, 5, true);
+                    tri(lp, vx1 - 15, y + 11, 5, false);
+                }
+                lp.text(vx0 + (arrows ? 26 : 14), y + 4, shown, sb::kInk);
+                return L;
+            }), 0, 0);
+            stamp_right = vx0 - 12;
+        }
+        if (has_restart_badge(cmd, values)) {  // a red RESTART stamp, knocked on at a slight angle
+            const double sw = text_w("RESTART", 2) + 18, sx1 = stamp_right, sx0 = sx1 - sw;
+            blit_layer(pen.S, st.pieces.get("stamp" + std::to_string(static_cast<int>(sx0 * 2)) + "|" + std::to_string(static_cast<int>(y)), [&] {
+                Layer L;
+                Pen lp = layer_pen(pen, L, sx0 - 2, y - 3, sx1 + 2, y + 25);
+                lp.rrect(sx0, y - 1, sx1, y + 23, 5, sb::kInk);
+                lp.rrect(sx0 + 3, y + 2, sx1 - 3, y + 20, 3, sb::kRed);
+                lp.text(sx0 + 9, y + 4, "RESTART", rgba(255, 236, 220, 255));
+                return turned_layer(L, 3, pen.X((sx0 + sx1) / 2), pen.Y(y + 11));
+            }), 0, 0);
+        }
+    }
+    // Help on the pinned parchment (laid on turned with the board): written through a pen with the same turn.
+    {
+        Pen hp = pen;
+        hp.turn(-1.0, st.parch_cx, st.parch_cy);
+        const double hx0 = kRX + kRW + 22, hx1 = kBX1 - 22, tx = hx0 + 22;
+        const int chars = static_cast<int>((hx1 - hx0 - 44) / 12);
+        const Command sel_cmd = sel_row >= 0 ? rows[static_cast<std::size_t>(sel_row)].cmd : Command::session;
+        std::string heading, body;
+        if (sel_cmd == Command::session) {
+            heading = sign_caps(tr("THIS BUILD", "ESTA VERSIÓN"));
+            body = entry_value(Command::session, values);
+        } else {
+            heading = sign_caps(entry_label(sel_cmd, values, quit_armed_));
+            body = sel_cmd == Command::update_check && !values.update_help.empty() ? values.update_help : help_text(sel_cmd);
+        }
+        double y = kBY + 30;
+        {
+            const double head_px = std::min(3.0, (hx1 - hx0 - 44) / std::max(1, width_of(heading) * 6));  // a long heading shrinks to fit
+            const Layer &word = bubble_word(heading, pen.L(head_px), rgba(230, 90, 40, 255), kRedD, rgba(70, 28, 12, 255));
+            const int ox = static_cast<int>(std::lround(pen.X(tx))) + word.x, oy = static_cast<int>(std::lround(pen.Y(y))) + word.y;
+            raster::over_rotated(pen.S, word.px, word.w, word.h, ox, oy, -1.0, st.parch_cx, st.parch_cy);
+        }
+        y += 40;
+        const std::vector<std::string> intro = wrap(page_intro(page), chars);
+        const double divider = kBY + kBH - 22 - (42 + 22 * static_cast<double>(intro.size()));
+        for (const std::string &line : wrap(body, chars)) {
+            if (y + 16 > divider - 8) break;  // never write over the page note
+            hp.text(tx, y, line, kParchInk);
+            y += 22;
+        }
+        if (has_restart_badge(sel_cmd, values)) {
+            y += 10;
+            for (const std::string &line : wrap(tr("Takes effect when the game restarts.", "Se aplica al reiniciar."), chars)) {
+                if (y + 16 > divider - 8) break;
+                hp.text(tx, y, line, rgba(196, 70, 20, 255));
+                y += 22;
+            }
+        }
+        blit_layer(pen.S, st.pieces.get("divider" + std::to_string(static_cast<int>(divider)), [&] {  // the dashes above the page note
+            Layer L;
+            Pen lp = layer_pen(pen, L, hx0, divider - 12, hx1, divider + 12);
+            lp.turn(-1.0, st.parch_cx - L.x, st.parch_cy - L.y);
+            raster::Rand rnd{7};
+            for (double i = 0; i < hx1 - hx0 - 44; i += 14) lp.line(tx + i, divider, tx + 8 + i, divider + rnd.range(-1, 1), 2, kParchD);
+            return L;
+        }), 0, 0);
+        y = divider + 18;
+        hp.text(tx, y, page_tab(page), rgba(176, 64, 22, 255));
+        y += 24;
+        for (const std::string &line : intro) {
+            hp.text(tx, y, line, rgba(130, 90, 50, 255));
+            y += 22;
+        }
+    }
+    double fx = kBX0 + 28;
+    {
+        static const char *const kTokens[][2] = {{"A", "SELECT"}, {"B", "BACK"}, {"L R", "PAGES"}, {"+", "CLOSE"}, {"D-PAD", "MOVE"}, {"< >", "ADJUST"}};
+        for (const auto &t : kTokens) fx += std::max(28.0, text_w(t[0], 2) + 16) + text_w(t[1], 2) + 30;
+    }
+    const double fy = kBY1 - 50;
+    if (quit_armed_ || cheat_armed_ != Command::none) {  // the confirm token joins the footer while a quit or a progress cheat is armed
+        const double bw = 28;
+        pen.rrect(fx, fy, fx + bw, fy + 28, 14, sb::kInk);
+        pen.rrect(fx + 3, fy + 3, fx + bw - 3, fy + 25, 11, sb::kRed);
+        pen.text(fx + 9, fy + 7, "A", kCream);
+        pen.text(fx + bw + 8, fy + 7, "CONFIRM", kCream, true);
+    } else if (!values.status.empty()) {  // the answer to the last change ("Coins set to 9,999,999"), where the confirm token goes
+        pen.text(fx, fy + 7, values.status, kGoldT, true);
+    }
+    if (modal_.open) draw_modal(out, static_cast<float>(s) / 2.0f, 0.0f, 0.0f, static_cast<float>(out.width), static_cast<float>(out.height));
 }
 
 void Menu::draw_keys(int window_width, int window_height, const Values &values, Picture &out) {

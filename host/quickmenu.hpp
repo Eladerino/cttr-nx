@@ -43,6 +43,7 @@ enum class Command {
     prompts,        // PS2_TEXSWAP: the Switch button prompts in the game's own menus (default on)
     audio_stretch,  // PS2_AUDIO_STRETCH: when the game slows down, its sound is stretched (default) or played with gaps
     menu_language,  // PS2_MENU_LANG: English or Spanish for this menu
+    menu_style,     // PS2_MENU_STYLE: this menu's look, Standard or Signboard ("cartoon" in config.txt), applies at once
     update_check,   // info page: check for, download or apply an update (the label is the updater's state text)
     update_later    // info page: put off an update that is ready to apply (shown only while one is)
 };
@@ -92,6 +93,7 @@ struct Values {
     std::string update_text;      // its state ("Checking...", "Up to date", "Downloading 42%"), shown in the row's chip
     std::string version;          // this build's version, for the info page
     bool update_later_on = false; // an update is ready to apply: the Later row is shown
+    bool menu_signboard = false;  // PS2_MENU_STYLE=cartoon: the Signboard look ("cartoon" kept from the older Cartoon look)
     // the keys page: one row per button (label and its keys, in the order of keys.ini) and a message line (what the last change did)
     struct KeyRow {
         std::string label, keys;
@@ -181,6 +183,7 @@ private:
     };
     Modal modal_;
     void draw_modal(Picture &out, float u, float px, float py, float pw, float ph);
+    void draw_signboard(int window_width, int window_height, const Values &values, Picture &out);  // the Signboard look
     // where the last drawing put the entries, for the mouse: one rectangle per highlightable line, in window pixels
     struct Hit {
         int x, y, w, h, index;
