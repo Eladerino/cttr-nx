@@ -77,7 +77,7 @@ Replace `cttr-nx.nro` with the new one, and copy over any shader files the relea
 
 `config.txt` next to the NRO holds the port's options, one `KEY=VALUE` per line. The shipped file sets:
 
-- `PS2_SCALE=1` - internal resolution scale. Higher is slower. Leave it at 1.
+- `PS2_SCALE=1` - internal resolution scale. The deko3d renderer is built for 1x only, so leave it at 1; the quick menu's Resolution row shows it as fixed on Switch.
 - `PS2_NO_LOG_COPY=1` - keeps the engine from trying to copy its log through a pipe, which the Switch build does not use.
 - `PS2_DEKO_PRESENT=1` - pictures go out through deko3d's own swapchain.
 - `PS2_GPU_HW=1`, `PS2_GPU_HW_SWITCH_MIN=0`, `PS2_GPU_HW_Z32=1`, `PS2_GPU_HW_DEC=0` - the card path: the game's draws run on the Switch GPU.
@@ -101,6 +101,15 @@ Quick menu (Minus + Plus) → **Controller** → **Button layout** picks how the
 
 The choice is kept in `keys.ini` as `button_layout = labels` or `positions`. `scripts/prompts/` rebuilds `prompts.bin` from the
 art and your own `FRONTEND.RCF`.
+
+### Menu look
+
+Quick menu → **Display** → **Menu look** switches the quick menu between **Classic** (default) and **Signboard**, a wooden
+pit sign: tabs hang from a rail, the current row gets a painted swoosh, values sit on cream pills, and the help is on a note
+pinned to the right, with a chequered strip and a tyre along the bottom. It changes at once and is kept in `config.txt` as
+`PS2_MENU_STYLE=classic` or `cartoon` (the stored name is still `cartoon`, from the earlier look, so old configs keep working).
+Both looks are drawn by the port itself; the only game art in either is the wumpa marker, read from your own disc, with a
+drawn fruit in its place when it is not there. The mouse picks the row under the pointer in both looks.
 
 ### Known state
 

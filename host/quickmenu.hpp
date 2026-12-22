@@ -24,6 +24,7 @@ enum class Command {
                             // (deadzone and invert are class A: live g_keys + immediate keys.ini rewrite)
     button_layout,  // controller: the face buttons by label or by position (the game's button prompts follow, at once)
     reverb, widescreen, pace, deinterlace,  // config.txt rows (game and display pages): they take effect at the next start
+    menu_style,    // display page: this menu's look, Classic or Cartoon (PS2_MENU_STYLE), drawn at once and kept in config.txt
     renderer, mipmaps, decode,              // config.txt rows (graphics page): the same
     gpu_clock,     // graphics page (Switch): the GPU clock, applied at once and kept in config.txt (PS2_GPU_MHZ)
     gpu_stat, raster_skip, dec_stat, vu_interp, vu_check,  // config.txt rows (developer page): the same
@@ -45,6 +46,9 @@ struct Values {
     bool scale_locked = false;  // PS2_SCALE is set: keys.ini does not count
     int sharp_now = 1, sharp_next = 1;  // the 2D art filter (0 soft, 1 sharp, 2 sharpest): this run's, and keys.ini's for the next start
     bool sharp_locked = false;  // PS2_SHARP_2D is set
+    // Switch (deko3d): the inner scale and the 2D sharpening are baked into the precompiled shaders, and the
+    // present is one linear blit, so Resolution, Text and menus and Picture look show what is drawn and stay put.
+    bool fixed_on_switch = false;
     bool fullscreen = false;
     int deadzone = 0;        // percent
     int invert = 0;          // 0 no, 1 x, 2 y, 3 both
@@ -52,12 +56,13 @@ struct Values {
     // the config.txt rows (class B: the value in the file, for the next start; the window reads them per drawing)
     bool reverb_on = true;        // PS2_SPU2_REVERB: the sound's reverb
     bool widescreen_on = true;    // PS2_WIDESCREEN: the entry's --widescreen flag
-    std::string pace;             // PS2_PACE: "30" native, "60" double
+    std::string pace;             // PS2_PACE for the next start: "30", "20" or "15" (a cap), "audio", or "off" (the window works it out)
     bool deinterlace_on = true;   // PS2_NO_DEINTERLACE, inverted: the field blending of interlaced pictures
+    bool menu_signboard = false;  // PS2_MENU_STYLE=cartoon: the Signboard look (value kept from the Cartoon look); anything else is Classic
     bool renderer_gpu = true;     // PS2_GS: the GPU painter, or the CPU software one
     bool mipmaps_on = true;       // PS2_MIPMAP
     bool decode_on = true;        // PS2_DECODE: the texture decode cache's planning
-    std::string gpu_mhz;          // PS2_GPU_MHZ: "" the system's own clock (stock), else 460 / 768 / 921
+    std::string gpu_mhz;          // PS2_GPU_MHZ: "" the system's own clock (stock), else 460 / 768 (the menu offers nothing above Nintendo's own modes)
     std::string gpu_mhz_now;      // READ-BACK (Step 4, not in vuprof-tree): the GPU clock running now in MHz, "" when unknown
     bool gpu_stat_on = false;     // PS2_GPU_STAT (developer): the frame-rate readout
     bool raster_skip_on = false;  // PS2_RASTER_SKIP (developer, diagnostic)
@@ -122,6 +127,8 @@ public:
     Command cheat_armed_cmd() const { return cheat_armed_; }  // the progress row armed for its second press, or none
     void return_to_previous_page();  // GO BACK from the gate modal: back to the page stepped from
     void draw(int window_width, int window_height, const Values &values, Picture &out);
+    // The Signboard look: a wooden sign with its own geometry; same rows and keys, hit areas set the same way (draw() calls it).
+    void draw_signboard(int window_width, int window_height, const Values &values, Picture &out);
     // A small panel with one line of text at the top of the window (for a few seconds after the menu is closed: "Saved", "Loaded")
     static void draw_note(int window_width, int window_height, const std::string &text, Picture &out);
 

@@ -7,8 +7,8 @@
 #include "../kernel.hpp"
 #ifdef PS2_GPU
 #include "gpu/gpu.hpp"
-#include "../texswap.hpp"
 #endif
+#include "../texswap.hpp"  // used on every build (feed_image, the texture swap replay), not only with PS2_GPU
 
 #include "ps2/hitch.hpp"
 #include "ps2/os.hpp"
