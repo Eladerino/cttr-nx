@@ -161,6 +161,33 @@ static int run(const std::string &fixture_json, const std::string &work) {
     check(slurp(app + "/cttr-nx.nro").find("NEW-NRO") != std::string::npos &&
               !fs::exists(app + "/update-journal.txt"),
           "rollback restored previous nro");
+    // 7. A crash after the journal line but before the backup: the live build was never touched and must survive.
+    {
+        const std::string before = slurp(app + "/cttr-nx.nro");
+        fs::remove(app + "/cttr-nx.nro.upd-bak", ec);
+        dump(app + "/update-journal.txt", "phase=swapping\ntag=v9.9.12\nswapped=" + app + "/cttr-nx.nro\n");
+        Updater up5(app, t);
+        check(up5.recover_on_init(), "early-crash rollback acts");
+        check(fs::exists(app + "/cttr-nx.nro") && slurp(app + "/cttr-nx.nro") == before &&
+                  !fs::exists(app + "/update-journal.txt"),
+              "early-crash rollback keeps the live nro");
+    }
+    // 8. A version part too long for an int is refused, not thrown.
+    check(!parse_version("v99999999999.0").valid, "ver overlong part rejected");
+    // 9. A release with no shaders archive: the download count is the NRO's size once.
+    {
+        make_fake_nro(remote + "/cttr-nx.nro", "NEWER-NRO");
+        const std::string h = sha256_file(remote + "/cttr-nx.nro");
+        const auto n = static_cast<long long>(fs::file_size(remote + "/cttr-nx.nro"));
+        std::ofstream j(remote + "/latest", std::ios::trunc);
+        j << "{\"tag_name\":\"v9.9.13\",\"assets\":[{\"name\":\"cttr-nx.nro\",\"size\":" << n
+          << ",\"digest\":\"sha256:" << h << "\",\"browser_download_url\":\"fixture://remote/cttr-nx.nro\"}]}";
+        j.close();
+        Updater up6(app, t);
+        check(up6.run_check("0.1.0") && up6.run_install(), "nro-only install runs");
+        check(up6.poll().dl_done == n, "nro-only download counted once");
+        check(slurp(app + "/cttr-nx.nro").find("NEWER-NRO") != std::string::npos, "nro-only nro swapped");
+    }
     delete t;
     std::printf("DONE failures=%d\n", g_fail);
     return g_fail;

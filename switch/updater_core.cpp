@@ -38,7 +38,8 @@ Version parse_version(const std::string &tag) {
     std::string part;
     int i = 0;
     while (std::getline(ss, part, '.')) {
-        if (part.empty() || i >= 4) return Version{};
+        // nine digits at most: std::stoi throws on a part too long for an int, and nothing here catches it
+        if (part.empty() || part.size() > 9 || i >= 4) return Version{};
         v.part[i++] = std::stoi(part);
     }
     v.valid = i > 0;
@@ -215,6 +216,21 @@ bool Updater::run_check(const std::string &current_version) {
 }
 
 namespace {
+bool move_file(const std::string &from, const std::string &to);
+// Undo one journalled swap: a "created" file is removed; a "swapped" one is put back from its backup, but only when the
+// backup exists. The journal line is written before anything moves, so a line whose backup was never made means the live
+// file was never touched, and it must be left alone (removing it would delete the build that is still installed).
+void undo_swap(const std::string &live, bool existed) {
+    std::error_code ec;
+    if (!existed) {
+        fs::remove(live, ec);
+        return;
+    }
+    if (!fs::exists(live + ".upd-bak", ec)) return;
+    fs::remove(live, ec);
+    move_file(live + ".upd-bak", live);
+}
+
 bool move_file(const std::string &from, const std::string &to) {
     std::error_code ec;
     fs::rename(from, to, ec);
@@ -251,9 +267,11 @@ bool Updater::run_install() {
     if (!transport_->fetch_to_file(nro->url, dl + "/cttr-nx.nro", &got))
         return fail("download failed (nro)");
     status_.dl_done += got;
-    if (shaders && !transport_->fetch_to_file(shaders->url, dl + "/cttr-nx-shaders.zip", &got))
-        return fail("download failed (shaders)");
-    status_.dl_done += got;
+    if (shaders) {
+        if (!transport_->fetch_to_file(shaders->url, dl + "/cttr-nx-shaders.zip", &got))
+            return fail("download failed (shaders)");
+        status_.dl_done += got;  // (without shaders this used to add the NRO's size a second time)
+    }
 
     status_.stage = Stage::Verifying;
     if (sha256_file(dl + "/cttr-nx.nro") != nro->sha256)
@@ -281,14 +299,23 @@ bool Updater::run_install() {
         j << "phase=swapping\n";
         j << "tag=" << release_.tag << "\n";
     }
+    // The journal line and the in-memory record come before anything moves. Written after both moves (as before), a failure
+    // or a crash between the backup and the new file's move left the live file missing and recorded nowhere, so neither
+    // the rollback below nor recover_on_init() put the old build back.
     auto swap_one = [&](const std::string &staged, const std::string &live) -> bool {
-        bool existed = fs::exists(live);
-        if (existed && !move_file(live, live + ".upd-bak")) return false;
-        if (!move_file(staged, live)) return false;
+        const bool existed = fs::exists(live);
+        // A backup left over from an earlier run (recover_on_init has already dealt with any journal) would be mistaken for
+        // this swap's backup if the move below failed, so it goes first.
+        if (existed) fs::remove(live + ".upd-bak", ec);
+        {
+            std::ofstream j(journal_path(), std::ios::app);
+            if (!j) return false;
+            j << (existed ? "swapped=" : "created=") << live << "\n";
+            if (!j.flush()) return false;
+        }
         moves.emplace_back(live, existed);
-        std::ofstream j(journal_path(), std::ios::app);
-        j << (existed ? "swapped=" : "created=") << live << "\n";
-        return true;
+        if (existed && !move_file(live, live + ".upd-bak")) return false;
+        return move_file(staged, live);
     };
     bool ok = swap_one(payload + "/cttr-nx.nro", app_dir_ + "/cttr-nx.nro");
     if (ok && fs::exists(payload + "/shaders")) {
@@ -302,10 +329,7 @@ bool Updater::run_install() {
     }
     if (!ok) {
         // Roll back from the in-memory move list (journal mirrors it).
-        for (auto it = moves.rbegin(); it != moves.rend(); ++it) {
-            fs::remove(it->first, ec);
-            if (it->second) move_file(it->first + ".upd-bak", it->first);
-        }
+        for (auto it = moves.rbegin(); it != moves.rend(); ++it) undo_swap(it->first, it->second);
         fs::remove(journal_path(), ec);
         fs::remove_all(stage_dir(), ec);
         return fail("swap failed midway; previous build restored");
@@ -338,10 +362,7 @@ bool Updater::recover_on_init() {
     std::error_code ec;
     if (phase == "swapping") {
         // Crashed mid-swap: restore every backup, drop created files.
-        for (auto it = moves.rbegin(); it != moves.rend(); ++it) {
-            fs::remove(it->first, ec);
-            if (it->second) move_file(it->first + ".upd-bak", it->first);
-        }
+        for (auto it = moves.rbegin(); it != moves.rend(); ++it) undo_swap(it->first, it->second);
         fs::remove(journal_path(), ec);
         return true;
     }
