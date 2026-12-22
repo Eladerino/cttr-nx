@@ -26,6 +26,9 @@
 #include "ps2/state_request.hpp"
 #include "ps2/system.hpp"
 #include "ps2/video.hpp"
+#if defined(__linux__)
+#include <sched.h>  // sched_getcpu: the core-number stand-in for PS2_CORES below
+#endif
 
 #ifdef __EMSCRIPTEN__
 #include <emscripten.h>
@@ -794,7 +797,19 @@ unsigned long __stdcall GetCurrentProcessorNumber(void);
 // kernel/svc.h). It is declared here on non-Windows only — __SWITCH__ is
 // NOT defined by the TU compile (llvm-mingw clang++), so gating on it
 // would leave the declaration (and the core_sample branch below) dead.
-#ifndef _WIN32
+// A Linux, macOS or browser build of the runtime (the game-free tests, the desktop runner) has no libnx, so it gets a stand-in
+// with the same name: the host's own core number on Linux, 0 elsewhere. Without it those builds do not link. The Switch build
+// defines none of __linux__, __APPLE__ and __EMSCRIPTEN__ (a Generic aarch64 target), so it still calls libnx.
+#if defined(__linux__) || defined(__APPLE__) || defined(__EMSCRIPTEN__)
+inline unsigned int svcGetCurrentProcessorNumber(void) {
+#if defined(__linux__)
+    const int core = sched_getcpu();
+    return core < 0 ? 0u : static_cast<unsigned int>(core);
+#else
+    return 0;
+#endif
+}
+#elif !defined(_WIN32)
 extern "C" {
 unsigned int svcGetCurrentProcessorNumber(void);
 }
