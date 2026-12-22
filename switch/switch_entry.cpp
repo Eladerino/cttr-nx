@@ -31,6 +31,12 @@
 #endif
 
 int ps2_host_main(int argc, char **argv);
+#ifdef CTTR_FIRST_RUN
+#include "first_run.hpp"  // first start: builds games/cttr_us/ from the player's own ISO on the SD card
+#endif
+#ifdef CTTR_UPDATER
+#include "updater_cttr.hpp"  // in-app updater: menu-triggered only; init just stores its config
+#endif
 #ifdef __SWITCH__
 void switch_crash_report();  // host/switch_crash.cpp: prints the [crash] startup line
 
@@ -106,8 +112,8 @@ void switch_clocks_start() {
         if (const char *v = std::getenv(c.key)) c.want_hz.store(static_cast<u32>(std::strtoul(v, nullptr, 10)) * 1000000u);
         c.last_hz = clock_read(c.module);
     }
-    // the quick menu's GPU clock row writes only PS2_GPU_MHZ: 460 and up bring memory to 1600 MHz (Nintendo's own 460.8 MHz mode does)
-    if (g_clocks[1].want_hz.load() >= 460000000u && !g_clocks[2].want_hz.load()) g_clocks[2].want_hz.store(1600000000u);
+    // The quick menu's GPU clock row writes only PS2_GPU_MHZ and holds only the GPU: memory is held only when PS2_EMC_MHZ asks,
+    // so an overclock tool's memory rate stands (holding 1600 MHz here pulled a 2366 MHz overclock down every 20 ms).
     std::fprintf(stderr, "[clocks] start: cpu %u MHz, gpu %u MHz, emc %u MHz; asked cpu %u gpu %u emc %u (0 = leave)\n", g_clocks[0].last_hz / 1000000u,
                  g_clocks[1].last_hz / 1000000u, g_clocks[2].last_hz / 1000000u, g_clocks[0].want_hz.load() / 1000000u, g_clocks[1].want_hz.load() / 1000000u,
                  g_clocks[2].want_hz.load() / 1000000u);
@@ -127,11 +133,10 @@ void switch_clocks_start() {
     (void)watch;
 }
 // The quick menu's GPU clock row (host/window.cpp): hold this GPU rate from now on (0 = stop holding; the system's mode clock
-// comes back at its next reset). 460 and up also hold memory at 1600 MHz.
+// comes back at its next reset). Memory is left alone.
 extern "C" void switch_clocks_request(unsigned gpu_mhz) {
     if (!g_clkrst_ok) return;
     g_clocks[1].want_hz.store(gpu_mhz * 1000000u);
-    g_clocks[2].want_hz.store(gpu_mhz >= 460 ? 1600000000u : 0u);
     std::fprintf(stderr, "[clocks] menu: gpu %s\n", gpu_mhz ? std::to_string(gpu_mhz).c_str() : "stock");
 }
 // The menu's read-back (Step 4, not in vuprof-tree): the GPU clock running now in MHz (0 = unknown:
@@ -140,6 +145,21 @@ extern "C" void switch_clocks_request(unsigned gpu_mhz) {
 extern "C" unsigned switch_clocks_gpu_now() {
     if (!g_clkrst_ok) return 0;
     return g_clocks[1].last_hz / 1000000u;
+}
+// The four face buttons as the console itself names them, read straight from HID (window.cpp's pad read): bit 0 A,
+// 1 B, 2 X, 3 Y. SDL's controller mapping on Switch did not give the PlayStation layout under either setting, so the
+// face buttons skip it. Reading the shared HID state here is side by side with SDL's own reader and changes nothing for it.
+extern "C" unsigned switch_face_buttons() {
+    static PadState pad;
+    static bool ready = false;
+    if (!ready) {
+        padInitializeAny(&pad);  // every controller and handheld, so a second pad or a test pad drives it too
+        ready = true;
+    }
+    padUpdate(&pad);
+    const u64 held = padGetButtons(&pad);
+    return ((held & HidNpadButton_A) ? 1u : 0u) | ((held & HidNpadButton_B) ? 2u : 0u) | ((held & HidNpadButton_X) ? 4u : 0u) |
+           ((held & HidNpadButton_Y) ? 8u : 0u);
 }
 #endif
 
@@ -156,9 +176,19 @@ int main(int, char **) {
     // pipe() is stubbed on Switch (see switch/shims.cpp), so send the streams
     // to files directly and the run's log still lands on disk.
     std::freopen("sdmc:/switch/cttr-ps2/stderr.log", "w", stderr);
+#ifdef CTTR_FIRST_RUN
+    // Before anything opens the screen, and before stdout goes to its log file (the setup screen
+    // is the libnx text console, which draws whatever is printed to stdout): when the game folder
+    // is not set up, show the setup screen, set it up from the player's ISO, then carry on.
+    std::setvbuf(stderr, nullptr, _IONBF, 0);
+    if (!cttr_first_run_setup()) return 0;
+#endif
     std::freopen("sdmc:/switch/cttr-ps2/stdout.log", "w", stdout);
     std::setvbuf(stderr, nullptr, _IONBF, 0);
     std::setvbuf(stdout, nullptr, _IOLBF, 0);
+#ifdef CTTR_UPDATER
+    cttr_update_init();  // no network: resumes an update downloaded on an earlier run, if any
+#endif
 #ifdef __SWITCH__
     switch_crash_report();  // M3 passenger (ps22switch crash tooling): proves the fault handler is linked in
 #endif

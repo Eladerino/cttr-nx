@@ -243,9 +243,19 @@ void time_frames() {
     }
 }
 
+// set_patch_skip(): the addresses left out of the patch pass, 0 for a free slot; and the value to put back once
+std::atomic<std::uint32_t> g_patch_skip[8];
+std::atomic<std::uint32_t> g_patch_restore[8];
+std::atomic<bool> g_patch_restore_due[8];
+
 void apply_patches(bool boot) {
+    for (int i = 0; i < 8; ++i)
+        if (g_patch_restore_due[i].exchange(false)) st32(g_patch_skip[i].load(), g_patch_restore[i].load());
     for (const Patch &p : g_options.patches) {
         if (boot ? p.place == 1 : p.place == 0) continue;
+        bool skipped = false;
+        for (int i = 0; i < 8 && !skipped; ++i) skipped = g_patch_skip[i].load(std::memory_order_relaxed) == p.address;
+        if (skipped) continue;
         switch (p.bytes) {
         case 1: st8(p.address, static_cast<std::uint8_t>(p.value)); break;
         case 2: st16(p.address, static_cast<std::uint16_t>(p.value)); break;
@@ -254,6 +264,27 @@ void apply_patches(bool boot) {
         }
     }
 }
+
+}  // namespace (reopened below)
+
+void set_patch_skip(std::uint32_t address, bool skip, std::uint32_t restore) {
+    int slot = -1, free_slot = -1;
+    for (int i = 0; i < 8; ++i) {
+        if (g_patch_skip[i].load() == address) slot = i;
+        else if (free_slot < 0 && g_patch_skip[i].load() == 0) free_slot = i;
+    }
+    if (!skip) {
+        if (slot >= 0) g_patch_skip[slot].store(0);
+        return;
+    }
+    if (slot < 0) slot = free_slot;
+    if (slot < 0) return;
+    g_patch_restore[slot].store(restore);
+    g_patch_skip[slot].store(address);
+    g_patch_restore_due[slot].store(true);
+}
+
+namespace {
 
 // PS2_TRACK=address,length (hex, bytes of main memory): at every frame print the words of that range that changed since the
 // last frame ("[track] frame N addr value"), the first frame prints them all. For finding what a game keeps in a state variable.

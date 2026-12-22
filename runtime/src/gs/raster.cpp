@@ -6,6 +6,8 @@
 #include <cstdlib>
 #include <cstring>
 
+namespace ps2::gs { bool mipmap_off(); }  // gs.cpp: PS2_MIPMAP=0, or the quick menu's mipmaps row
+
 namespace ps2::gs::raster {
 
 namespace {
@@ -426,7 +428,7 @@ Setup make_setup(const State &st) {
     s.lodl = static_cast<int>(c.tex1 >> 19) & 3;
     s.lodk = static_cast<float>(static_cast<std::int32_t>(static_cast<std::uint32_t>(c.tex1 >> 32) << 20) >> 20) / 16.0f;
     const bool min_linear = s.mmin == 1 || s.mmin >= 4;
-    static const bool off = std::getenv("PS2_MIPMAP") && std::getenv("PS2_MIPMAP")[0] == '0';  // as in gpu.cpp make_mip
+    const bool off = ps2::gs::mipmap_off();  // as in gpu.cpp make_mip
     s.mip = !off && (s.mmag != static_cast<int>(min_linear) || (s.mxl > 0 && s.mmin >= 2));
     mip_levels(c, s.lbp, s.lbw);
     s.wms = static_cast<int>(c.clamp) & 3;
