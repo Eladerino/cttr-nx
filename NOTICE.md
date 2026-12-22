@@ -30,6 +30,10 @@ built upon keeps its own licence and copyright.
   nemesis2000 and PeterDelta (widescreen), asasega (60 FPS), and CRASHARKI
   (PSP unlock). The authors are also credited in `install_files.hpp`
   itself, where the patch is bundled so setup needs no network.
+- **stb_truetype** by Sean Barrett - https://github.com/nothings/stb
+  Version 1.28, in `host/third_party/stb_truetype.h`. The quick menu uses it
+  to draw text with the console's own system font. Public domain or MIT, at
+  your choice. Full text: `LICENSES/stb-truetype.txt`.
 
 ## Build-time dependencies (not vendored in this tree)
 
@@ -39,6 +43,13 @@ built upon keeps its own licence and copyright.
 - **SDL2**, zlib licence - the host/windowing layer the engine builds on
   (downloaded at build time by the engine's fetch scripts, never
   committed; see `.gitignore`).
+- **libcurl** (curl licence) and **zlib / MiniZip** (zlib licence), from
+  the devkitPro portlibs - the in-app updater's HTTPS client and zip
+  reader. Their notices ship in the release under
+  `licenses/updater-third-party.txt`.
+- **cacert.pem**, the Mozilla CA bundle as published by the curl project,
+  MPL-2.0 - fetched by `release/package.sh` and shipped unmodified next to
+  the NRO so the updater can check github.com's certificate.
 
 ## Bundled art
 
