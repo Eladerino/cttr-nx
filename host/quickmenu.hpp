@@ -77,6 +77,9 @@ struct Values {
     bool cheat_movies_on = false;      // unlock all movies (place-1 hold)
     Command cheat_armed = Command::none;  // the progress row armed for its second press (Quit-arm pattern)
     std::string session;          // the developer page's read-only line: the renderer in force and the scale
+    // A confirmation made while the menu is open ("Coins set to 9,999,999"), for a few seconds; "" when none. The window title
+    // carries it too, but Switch shows no title, so the page note at the foot of the help shows it in place of the page intro.
+    std::string notice;
     // the keys page: one row per button (label and its keys, in the order of keys.ini) and a message line (what the last change did)
     struct KeyRow {
         std::string label, keys;

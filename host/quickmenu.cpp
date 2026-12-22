@@ -2167,7 +2167,8 @@ void Menu::draw(int window_width, int window_height, const Values &values, Pictu
         // fixed to the panel's foot (bottom margin 6 font px). The help body above never reaches it: the longest help
         // block is ~74 font px (renderer: heading + 4-line body + warn), the intro starts no higher than 149 font px.
         {
-            const std::vector<std::string> ilines = wrap(page_intro(page), help_iw / (6 * s));
+            const bool note = !values.notice.empty();
+            const std::vector<std::string> ilines = wrap(note ? values.notice : std::string(page_intro(page)), help_iw / (6 * s));
             const int intro_h = 1 + 4 * s + 8 * s + 4 * s + 10 * s * static_cast<int>(ilines.size());
             int iy = body_y + body_h * s - 6 * s - intro_h;
             c.fill(help_ix, iy, help_iw, 1, kEdge);
@@ -2175,7 +2176,7 @@ void Menu::draw(int window_width, int window_height, const Values &values, Pictu
             c.text(help_ix, iy, s, page_tab(page), kAccent);
             iy += 8 * s + 4 * s;
             for (const std::string &line : ilines) {
-                c.text(help_ix, iy, s, line, kDim);
+                c.text(help_ix, iy, s, line, note ? kAmber : kDim);
                 iy += 10 * s;
             }
         }
@@ -2367,7 +2368,8 @@ void Menu::draw_signboard(int window_width, int window_height, const Values &val
             raster::over_rotated(pen.S, word.px, word.w, word.h, ox, oy, -1.0, st.parch_cx, st.parch_cy);
         }
         y += 40;
-        const std::vector<std::string> intro = wrap(page_intro(page), chars);
+        const bool note = !values.notice.empty();  // a confirmation takes the page intro's place under the page name
+        const std::vector<std::string> intro = wrap(note ? values.notice : std::string(page_intro(page)), chars);
         const double divider = kBY + kBH - 22 - (42 + 22 * static_cast<double>(intro.size()));
         for (const std::string &line : wrap(body, chars)) {
             if (y + 16 > divider - 8) break;  // never write over the page note
@@ -2394,7 +2396,7 @@ void Menu::draw_signboard(int window_width, int window_height, const Values &val
         hp.text(tx, y, page_tab(page), rgba(176, 64, 22, 255));
         y += 24;
         for (const std::string &line : intro) {
-            hp.text(tx, y, line, rgba(130, 90, 50, 255));
+            hp.text(tx, y, line, note ? rgba(196, 70, 20, 255) : rgba(130, 90, 50, 255));  // a confirmation in the warn line's red
             y += 22;
         }
     }
