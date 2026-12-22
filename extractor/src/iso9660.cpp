@@ -177,13 +177,13 @@ bool Iso9660::read_all(const IsoEntry &entry, std::vector<std::uint8_t> &out) {
 bool Iso9660::copy_to(const IsoEntry &entry, std::FILE *out,
                       const std::function<void(std::uint64_t, std::uint64_t)> &progress) {
     if (std::fseek(file_, long(entry.offset), SEEK_SET) != 0) return fail("seek failed in the image");
-    std::uint8_t chunk[1 << 22];
+    std::vector<std::uint8_t> chunk(std::size_t(1) << 22);  // 4 MiB: on the heap, not the thread's stack
     std::uint64_t left = entry.size, done = 0;
     while (left) {
-        const std::size_t want = left < sizeof chunk ? std::size_t(left) : sizeof chunk;
-        const std::size_t got = std::fread(chunk, 1, want, file_);
+        const std::size_t want = left < chunk.size() ? std::size_t(left) : chunk.size();
+        const std::size_t got = std::fread(chunk.data(), 1, want, file_);
         if (!got) return fail("the disc image ends early (truncated rip or copy?) in " + entry.path);
-        if (std::fwrite(chunk, 1, got, out) != got) return fail("write failed (card full?)");
+        if (std::fwrite(chunk.data(), 1, got, out) != got) return fail("write failed (card full?)");
         left -= got;
         done += got;
         if (progress) progress(done, entry.size);
@@ -194,13 +194,13 @@ bool Iso9660::copy_to(const IsoEntry &entry, std::FILE *out,
 bool Iso9660::copy_image_to(std::FILE *out,
                             const std::function<void(std::uint64_t, std::uint64_t)> &progress) {
     if (std::fseek(file_, 0, SEEK_SET) != 0) return fail("seek failed in the image");
-    std::uint8_t chunk[1 << 22];
+    std::vector<std::uint8_t> chunk(std::size_t(1) << 22);  // 4 MiB: on the heap, not the thread's stack
     std::uint64_t left = size_, done = 0;
     while (left) {
-        const std::size_t want = left < sizeof chunk ? std::size_t(left) : sizeof chunk;
-        const std::size_t got = std::fread(chunk, 1, want, file_);
+        const std::size_t want = left < chunk.size() ? std::size_t(left) : chunk.size();
+        const std::size_t got = std::fread(chunk.data(), 1, want, file_);
         if (!got) return fail("the disc image ends early (truncated rip or copy?)");
-        if (std::fwrite(chunk, 1, got, out) != got) return fail("write failed (card full?)");
+        if (std::fwrite(chunk.data(), 1, got, out) != got) return fail("write failed (card full?)");
         left -= got;
         done += got;
         if (progress) progress(done, size_);
