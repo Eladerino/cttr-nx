@@ -973,7 +973,7 @@ const char *page_intro(int page) {
     case 2: return tr("Engine and picture quality: how the game is drawn.", "Motor y calidad de imagen: cómo se dibuja el juego.");
     case 3: return tr("Pad: stick dead zone, right stick direction and button layout.", "Mando: zona muerta, dirección del stick derecho y botones.");
     case 4: return tr("Development tools: for testing only. Everything off by default.", "Herramientas de desarrollo: solo para pruebas. Todo apagado por defecto.");
-    default: return tr("Cheats: session rows last this run only. Completion rows write progress the game can save. Back up first.", "Trucos: las filas de sesión duran esta partida. Las de completado escriben progreso que se guarda. Haz copia antes.");
+    default: return tr("Cheats: session rows last this run only. Completion rows write progress the game can save. Back up first.", "Trucos: los de sesión duran solo esta partida; los de completado se pueden guardar. Haz copia antes.");
     }
 }
 
