@@ -36,6 +36,21 @@ It also links the release deko3d library from `scripts/build-deko3d.sh` (`build-
 `release/config.txt` is the shipping set: `PS2_SCALE=1`, `PS2_NO_LOG_COPY=1`, `PS2_DEKO_PRESENT=1` (present through deko3d's
 swapchain), `PS2_GPU_HW=1` (the card path), `PS2_GPU_HW_SWITCH_MIN=0`, `PS2_GPU_HW_Z32=1`, `PS2_GPU_HW_DEC=0`.
 
+## Texture upload switches
+
+Image transfers (the game's texture uploads) are about a third of the window thread's walk in the heavy scenes. These switches go
+in `config.txt`, are off by default, and are meant to be tried one at a time against a boot without them:
+
+- `PS2_GPU_IMAGE_STATS=1` logs an `[image-stats]` line every 300 presents: transfers, uploads and their sizes, 8-byte (HWREG)
+  writes, content cache hits, misses and inserts, forced submits, pixels through the palette record's per-pixel loop, and the
+  cache guard's full GPU waits. Counters only, nothing changes.
+- `PS2_GPU_IMAGE_COALESCE=<bytes>` (16384 is a good start) gathers upload chunks smaller than that into one upload, the way the
+  24-bit formats are already deferred. Same bytes, same order, fewer uploads.
+- `PS2_GPU_HW_PAL_FAST=1` works out the palette record's addresses a row at a time instead of dividing for every pixel. `=2` does
+  that and also checks every address against the old way, logging `[pal-fast]` lines with any mismatch.
+- `PS2_GPU_SEEN_TABLE=1` keeps the content cache's "seen once" record in a fixed table instead of a hash map that allocates per
+  new texture and is cleared all at once when it fills.
+
 ## Shaders
 
 `runtime/src/gs/gpu/card_shaders/` holds the sources (`card/` the hardware-draw pipeline, `na/`, `lite/`, `tc/` the raster
