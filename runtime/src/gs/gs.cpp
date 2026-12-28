@@ -5,9 +5,7 @@
 #include "raster.hpp"
 #include "../hw.hpp"
 #include "../kernel.hpp"
-#ifdef PS2_GPU
-#include "gpu/gpu.hpp"
-#endif
+#include "gpu/gpu.hpp"  // included on every build: the no-GPU stub below names its Mode, and the header itself is backend-free
 #include "../texswap.hpp"  // used on every build (feed_image, the texture swap replay), not only with PS2_GPU
 
 #include "ps2/hitch.hpp"
@@ -1355,6 +1353,15 @@ void vblank(bool start) {
 }
 
 bool interlaced_odd_field() { return g_odd_field; }
+
+#ifndef PS2_GPU
+namespace gpu {
+// No GPU backend is compiled in, so gpu::init never runs and the mode the
+// window's menu reads (gpu::mode(), read on every build) stays off. A GPU
+// build defines this variable in gpu.cpp instead.
+Mode g_current_mode = Mode::off;
+}  // namespace gpu
+#endif
 
 bool attach_window(int kind, void *display, std::uint64_t window, void *surface, const char *selector, std::uint32_t width, std::uint32_t height) {
 #ifdef PS2_GPU
