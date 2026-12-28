@@ -12,6 +12,10 @@
 # Inputs: the Android SDK + NDK under $ANDROID_SDK_ROOT (default ~/Android/Sdk,
 # newest NDK in it), cmake + ninja from the SDK's cmake package when present.
 # SDL2 2.32.10 is fetched and hash-checked by CMake (cmake/android_app.cmake).
+# PS2_WGPU_DIR is pointed at an empty folder on purpose: the main CMakeLists
+# turns PS2_GPU on whenever a wgpu-native sits in third_party/, and a desktop
+# wgpu staged there for the native runner must not leak into the Android
+# build (M1 has no GPU backend; the wgpu-for-Android source is an M2 call).
 set -e
 cd "$(dirname "$0")/.."
 
@@ -38,6 +42,7 @@ ARGS=(-S . -B "$BUILD" -G Ninja
     -DANDROID_PLATFORM=android-26
     -DANDROID_STL=c++_static
     -DCMAKE_BUILD_TYPE=Release
+    -DPS2_WGPU_DIR="$PWD/build-android/no-wgpu"
     -DPS2_ANDROID=ON
     -DPS2_NO_STORE_WATCH=ON
     -DPS2_GAME_DIRECT_FLAGS=ON)
