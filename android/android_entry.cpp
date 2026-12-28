@@ -38,15 +38,13 @@ std::vector<std::string> g_args;
 std::vector<char *> g_argv;
 
 std::string base_dir() {
-    if (char *p = SDL_AndroidGetExternalStoragePath()) {
-        std::string s = p;
-        SDL_free(p);
-        if (!s.empty()) return s;
+    // SDL 2.32 returns a const char * owned by SDL here (older SDL2 returned a
+    // char * to free); copy it out and leave the original alone.
+    if (const char *p = SDL_AndroidGetExternalStoragePath()) {
+        if (*p) return p;
     }
-    if (char *p = SDL_AndroidGetInternalStoragePath()) {
-        std::string s = p;
-        SDL_free(p);
-        if (!s.empty()) return s;
+    if (const char *p = SDL_AndroidGetInternalStoragePath()) {
+        if (*p) return p;
     }
     return ".";
 }
