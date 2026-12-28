@@ -112,8 +112,11 @@ echo "== sign"
 if [ -n "${CTTR_KEYSTORE:-}" ]; then
     [ -n "${CTTR_KEYSTORE_PASS:-}" ] && [ -f "$CTTR_KEYSTORE_PASS" ] || {
         echo "CTTR_KEYSTORE is set but CTTR_KEYSTORE_PASS does not name a file holding its password" >&2; exit 1; }
+    # Only --ks-pass is named: apksigner falls back to the keystore
+    # password for the key, while a second file: read would consume the
+    # password file's second line and fail.
     SIGN=(--ks "$CTTR_KEYSTORE" --ks-pass "file:$CTTR_KEYSTORE_PASS"
-          --key-pass "file:$CTTR_KEYSTORE_PASS" --ks-key-alias "${CTTR_KEY_ALIAS:-cttr-android}")
+          --ks-key-alias "${CTTR_KEY_ALIAS:-cttr-android}")
     echo "keystore: $CTTR_KEYSTORE"
 else
     echo "WARNING: CTTR_KEYSTORE is not set, minting a throwaway key in the work folder." >&2
@@ -125,7 +128,7 @@ else
         -dname "CN=CTTR throwaway test key" \
         -storepass "$TPASS" -keypass "$TPASS" >/dev/null 2>&1
     SIGN=(--ks "$W/throwaway.keystore" --ks-pass "file:$W/throwaway.pass"
-          --key-pass "file:$W/throwaway.pass" --ks-key-alias throwaway)
+          --ks-key-alias throwaway)
 fi
 "$BT/apksigner" sign "${SIGN[@]}" --out "$APK" "$W/aligned.apk"
 
