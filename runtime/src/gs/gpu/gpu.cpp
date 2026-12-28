@@ -9026,6 +9026,11 @@ bool attach_surface(const SurfaceTarget &target) {
     WGPUSurfaceSourceMetalLayer metal = WGPU_SURFACE_SOURCE_METAL_LAYER_INIT;
     metal.layer = target.surface;
     sd.nextInChain = &metal.chain;
+#elif defined(__ANDROID__)
+    if (target.kind != SurfaceTarget::Android || !target.surface) return false;
+    WGPUSurfaceSourceAndroidNativeWindow android = WGPU_SURFACE_SOURCE_ANDROID_NATIVE_WINDOW_INIT;
+    android.window = target.surface;
+    sd.nextInChain = &android.chain;
 #else
     WGPUSurfaceSourceXlibWindow xlib = WGPU_SURFACE_SOURCE_XLIB_WINDOW_INIT;
     WGPUSurfaceSourceWaylandSurface wayland = WGPU_SURFACE_SOURCE_WAYLAND_SURFACE_INIT;

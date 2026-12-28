@@ -437,6 +437,15 @@ if(NOT EMSCRIPTEN)
     endif()
 endif()
 
+# The Android app: its own target shape (libmain.so for SDL2's Android port) over the same
+# runtime and front end. Everything Android lives in cmake/android_app.cmake; with
+# PS2_ANDROID off this block is inert and the desktop and Switch configures are unchanged.
+option(PS2_ANDROID "Build the Android app library (libmain.so) instead of the desktop program" OFF)
+if(PS2_ANDROID)
+    include("${CMAKE_SOURCE_DIR}/cmake/android_app.cmake")
+    return()
+endif()
+
 if(PS2_GENERATED)
     file(GLOB PS2_UNITS CONFIGURE_DEPENDS "${PS2_GENERATED}/*.cpp")
     add_library(ps2game STATIC ${PS2_UNITS})

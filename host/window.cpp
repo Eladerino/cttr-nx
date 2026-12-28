@@ -314,6 +314,12 @@ bool attach_gpu() {
         target.surface = info.info.win.window;
         break;
 #endif
+#if defined(SDL_VIDEO_DRIVER_ANDROID)
+    case SDL_SYSWM_ANDROID:
+        target.kind = ps2::WindowTarget::Android;
+        target.surface = info.info.android.window;  // the ANativeWindow; gpu.cpp's wgpu surface source takes it as-is
+        break;
+#endif
     default: return false;
     }
     const bool attached = ps2::attach_window(target);
