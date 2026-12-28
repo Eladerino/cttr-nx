@@ -22,6 +22,7 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <string>
 #include <sys/stat.h>
 #include <vector>
@@ -107,6 +108,31 @@ extern "C" int SDL_main(int, char **) {
         return 1;
     }
 
+    // The settings file, as on Switch (config.txt beside the card folder there; here at the top of the
+    // app's files folder). The runtime keeps the quick menu's settings in it (PS2_CONFIG_FILE, os.hpp),
+    // but the path belongs to the package and is only known now, so it is named for the runtime here,
+    // before the host runs and anything reads the table. The Widescreen row is read back out of it the
+    // way switch_entry.cpp reads it: the flag below is passed only when the setting is on, and the
+    // setting itself is put in the environment so the menu's shown state agrees with the picture. No
+    // file, or no line in it, keeps the launcher default: widescreen on.
+    const std::string config = base + "/config.txt";
+    setenv("PS2_CONFIG_PATH", config.c_str(), 1);
+    bool widescreen = true;
+    if (FILE *f = std::fopen(config.c_str(), "r")) {
+        char line[256];
+        while (std::fgets(line, sizeof line, f)) {
+            const char *key = "PS2_WIDESCREEN=";
+            const std::size_t n = std::strlen(key);
+            if (std::strncmp(line, key, n) != 0) continue;
+            const char *value = line + n;
+            widescreen = std::strncmp(value, "0", 1) != 0;
+            std::fprintf(stderr, "[cttr-android] PS2_WIDESCREEN=%s (from config.txt)\n", widescreen ? "1" : "0");
+            break;
+        }
+        std::fclose(f);
+    }
+    setenv("PS2_WIDESCREEN", widescreen ? "1" : "0", 1);
+
     g_args = {base + "/cttr-nx",
               game + "/patched/SLUS_211.91",
               "--disc", game + "/disc.iso",
@@ -114,9 +140,9 @@ extern "C" int SDL_main(int, char **) {
               "--game-dir", game,
               "--memcard", game + "/memcard.ps2",
               "--patches", game + "/patches_run.txt",
-              "--misses", game + "/misses.txt",
-              "--widescreen",
-              "--fullscreen"};
+              "--misses", game + "/misses.txt"};
+    if (widescreen) g_args.emplace_back("--widescreen");
+    g_args.emplace_back("--fullscreen");
     g_argv.clear();
     for (std::string &s : g_args) g_argv.push_back(s.data());
     g_argv.push_back(nullptr);

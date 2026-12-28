@@ -172,7 +172,7 @@ bool open(const std::string &name, std::uint64_t size, Reader reader, Probe prob
     if (!texswap_loaded) {
         texswap_loaded = true;
         std::string swap = os::env("PS2_TEXSWAP");
-#if defined(PS2_CONFIG_FILE)  // Horizon: the swap file sits beside config.txt
+#if defined(PS2_CONFIG_FILE) && !defined(__ANDROID__)  // Horizon: the swap file sits beside config.txt (a Switch card path; Android, which also keeps a config file, has no card and no default swap file)
         if (swap.empty()) swap = "sdmc:/switch/cttr-ps2/prompts.bin";
 #endif
         if (!swap.empty() && swap != "0") {

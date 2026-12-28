@@ -17,6 +17,15 @@ endif()
 # fully pre-generated game library.
 target_compile_definitions(ps2runtime PUBLIC PS2_NO_LIVE=1)
 
+# The quick menu's settings file, as on Switch: PS2_CONFIG_FILE makes ps2::os keep its settings in a
+# KEY=VALUE file and flush the menu's changes to it, so the next-start rows (the DISPLAY page's Widescreen
+# first among them) persist across launches instead of resetting, and the entry can honour them when it
+# builds the argument list. The file's path is the entry's to name at run time (os.hpp's
+# config_file_path reads the PS2_CONFIG_PATH environment variable on Android, because the app's files
+# folder belongs to the package and is only known then); the build-time value here is the fallback no
+# Android run should reach.
+target_compile_definitions(ps2runtime PUBLIC PS2_CONFIG_FILE=1 PS2_CONFIG_PATH="config.txt")
+
 # SDL2, the front end's framework on every target, built from the pinned source
 # release (the same 2.32.10 scripts/fetch_sdl2.sh pins for the Windows package;
 # the SHA-256 is GitHub's published digest for this asset).

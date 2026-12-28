@@ -54,10 +54,21 @@ namespace detail {
 #ifndef PS2_CONFIG_PATH
 #define PS2_CONFIG_PATH "sdmc:/switch/cttr-ps2/config.txt"
 #endif
+// The file the table is read from and flushed to. On Android the file lives in the app's own files folder,
+// whose path only the entry knows (it belongs to the package, and the package id is not final), so the entry
+// names it in the PS2_CONFIG_PATH environment variable before the host runs and that name wins; everywhere
+// else, and on Android when the entry has not named one, the build-time path above is the file.
+inline const char *config_file_path() {
+#if defined(__ANDROID__)
+    const char *named = std::getenv("PS2_CONFIG_PATH");
+    if (named && *named) return named;
+#endif
+    return PS2_CONFIG_PATH;
+}
 inline std::map<std::string, std::string> &config_table() {
     static std::map<std::string, std::string> table = [] {
         std::map<std::string, std::string> parsed;
-        if (std::FILE *f = std::fopen(PS2_CONFIG_PATH, "r")) {
+        if (std::FILE *f = std::fopen(config_file_path(), "r")) {
             char line[512];
             while (std::fgets(line, sizeof line, f)) {
                 std::string s(line);
@@ -190,7 +201,7 @@ inline std::vector<std::string> config_flush(const std::vector<std::string> &key
         if (table.count(key) && std::find(wanted.begin(), wanted.end(), key) == wanted.end()) wanted.push_back(key);
     if (wanted.empty()) return {};
     std::string text;
-    if (std::FILE *f = std::fopen(PS2_CONFIG_PATH, "r")) {
+    if (std::FILE *f = std::fopen(detail::config_file_path(), "r")) {
         char chunk[4096];
         std::size_t n = 0;
         while ((n = std::fread(chunk, 1, sizeof chunk, f)) > 0) text.append(chunk, n);
@@ -225,7 +236,7 @@ inline std::vector<std::string> config_flush(const std::vector<std::string> &key
     for (std::size_t i = 0; i < wanted.size(); ++i)
         if (!done[i]) out += wanted[i] + "=" + table.at(wanted[i]) + "\n";
     std::string why;
-    if (!replace_file(PS2_CONFIG_PATH, out.data(), out.size(), &why)) return {};
+    if (!replace_file(detail::config_file_path(), out.data(), out.size(), &why)) return {};
     return wanted;
 }
 #endif
