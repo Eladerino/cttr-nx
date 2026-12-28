@@ -1,15 +1,18 @@
 package org.cttrnx.test;
 
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.view.ViewGroup;
 
 import org.libsdl.app.SDLActivity;
 
 import java.io.File;
 
 /**
- * The game activity: SDLActivity under the port's own name, so the Android
- * shell has a class of its own for the later work to hang off.
+ * The game activity: SDLActivity under the port's own name.
  *
  * onCreate is the shell's installed() gate, mirroring the Switch build's
  * first-run check (switch/first_run.cpp): when the game folder in this
@@ -21,11 +24,40 @@ import java.io.File;
  * program's command line rooted at the same external files folder (and
  * repeats this gate natively as a backstop).
  *
- * Later work attaches here, not in SDLActivity:
- *   work item 3 (touch): the touch pad view and its settings bridge are
- *     added over this activity's SDL surface.
+ * Work item 3 adds the touch pad over the SDL surface, in the sibling
+ * ports' shape (SPM's GameActivity): the pad is a view of its own added
+ * over the game, its state crosses to the native side through the seam
+ * in android/android_touch.cpp (whose state host/window.cpp merges into
+ * its pad poll, so the game cannot tell the pad from a controller), and
+ * a short poll carries the native menu's touch settings down (on/off,
+ * what the right side does, opacity), the menu's open state (glass taps
+ * go to the menu, and Back becomes the menu's back), and the menu's
+ * layout-editor request up. The pad never hides under the menu: this
+ * menu is a pad menu, so the pad stays up and drives it.
  */
-public class CttrActivity extends SDLActivity {
+public class CttrActivity extends SDLActivity implements TouchPadView.Out {
+
+    // The touch seam (android/android_touch.cpp). The state calls are
+    // the pad's whole output; the rest is the menu bridge.
+    private native void nativeSetTouchState(int buttons, float lx, float ly, float rx, float ry);
+    private native void nativeSetTouchSwipe(float sx, float sy, boolean held);
+    private native void nativeMenuButton();
+    private native void nativeMenuBack();
+    private native void nativeMenuTouch(float fx, float fy);
+    private native boolean nativeMenuOpen();
+    /** {on, rightMode, opacity, revision} when the settings changed
+     *  since `revision`, else null. */
+    private native int[] nativeTouchSettings(int revision);
+    /** A queued request from the native menu (1 = open the layout
+     *  editor), or 0. */
+    private native int nativeTakeTouchRequest();
+
+    private static final int REQ_EDIT_LAYOUT = 1;
+
+    private TouchPadView mPad;
+    private final Handler mUi = new Handler(Looper.getMainLooper());
+    private int mSeenRevision = -1;
+    private boolean mMenuOpen = false;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -38,5 +70,110 @@ public class CttrActivity extends SDLActivity {
             return;
         }
         super.onCreate(savedInstanceState);
+
+        final SharedPreferences prefs = getSharedPreferences("touch_layout", MODE_PRIVATE);
+        mPad = new TouchPadView(this, new PadModel.Store() {
+            @Override
+            public String get(String key) {
+                return prefs.getString(key, null);
+            }
+
+            @Override
+            public void put(String key, String value) {
+                SharedPreferences.Editor e = prefs.edit();
+                if (value == null) e.remove(key);
+                else e.putString(key, value);
+                e.apply();
+            }
+        }, this);
+        addContentView(mPad, new ViewGroup.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        mUi.post(mPoll);
+    }
+
+    /** The settings bridge, in SPM's GameActivity shape: what the
+     *  native menu changed, the menu's open state, and its requests,
+     *  ten times a second. Cheap reads; nothing here allocates steady
+     *  state beyond the settings array when something actually changed. */
+    private final Runnable mPoll = new Runnable() {
+        @Override
+        public void run() {
+            if (mPad != null) {
+                try {
+                    int[] s = nativeTouchSettings(mSeenRevision);
+                    if (s != null && s.length == 4) {
+                        mSeenRevision = s[3];
+                        mPad.showControls(s[0] != 0);
+                        mPad.setRightMode(s[1]);
+                        mPad.setOpacity(s[2]);
+                    }
+                    boolean open = nativeMenuOpen();
+                    if (open != mMenuOpen) {
+                        mMenuOpen = open;
+                        mPad.setMenu(open);
+                    }
+                    if (nativeTakeTouchRequest() == REQ_EDIT_LAYOUT) {
+                        mPad.edit(PadModel.EDIT_LAYOUT);
+                    }
+                } catch (Throwable ignored) {
+                    // The library is loaded by SDL before the pad exists;
+                    // a missed poll is retried by the next one.
+                }
+                mUi.postDelayed(this, 100);
+            }
+        }
+    };
+
+    @Override
+    protected void onPause() {
+        if (mPad != null) {
+            mPad.release();  // (reports the cleared state through changed())
+        }
+        super.onPause();
+    }
+
+    @Override
+    public void onBackPressed() {
+        // With the menu up, Back is the menu's back (SPM's shape); the
+        // native side closes the menu at its top level. Otherwise the
+        // system's own behaviour stands.
+        if (mMenuOpen) {
+            try {
+                nativeMenuBack();
+            } catch (Throwable ignored) {}
+            return;
+        }
+        super.onBackPressed();
+    }
+
+    // TouchPadView.Out
+
+    @Override
+    public void changed(int buttons, float lx, float ly, float rx, float ry,
+                        float sx, float sy, boolean swipeHeld) {
+        try {
+            nativeSetTouchState(buttons, lx, ly, rx, ry);
+            nativeSetTouchSwipe(sx, sy, swipeHeld);
+        } catch (Throwable ignored) {}
+    }
+
+    @Override
+    public void menu() {
+        try {
+            nativeMenuButton();
+        } catch (Throwable ignored) {}
+    }
+
+    @Override
+    public void tap(float x, float y) {
+        try {
+            nativeMenuTouch(x, y);
+        } catch (Throwable ignored) {}
+    }
+
+    @Override
+    public void editorClosed() {
+        // Nothing to tell the native side: it closed the menu when it
+        // asked for the editor, and the pad's settings are its own.
     }
 }
