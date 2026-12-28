@@ -66,9 +66,17 @@ endif()
 
 # The app library. host/main.cpp keeps its own main renamed, as on Switch;
 # android_entry.cpp provides SDL_main. The front-end sources are the desktop
-# window set (PS2_WINDOW), unchanged.
+# window set (PS2_WINDOW), unchanged. Work item 2 adds the in-app import:
+# android/jni_import.cpp bridges SetupActivity to the extractor's setup core,
+# so the core's sources (the same set switch/first_run.cpp links on Switch)
+# are part of the app library too.
 add_library(main SHARED
     android/android_entry.cpp
+    android/jni_import.cpp
+    extractor/src/setup_core.cpp
+    extractor/src/iso9660.cpp
+    extractor/src/pnach.cpp
+    extractor/src/sha256.cpp
     host/main.cpp
     host/crash.cpp
     host/window.cpp
@@ -78,5 +86,5 @@ add_library(main SHARED
     host/stretch.cpp)
 set_source_files_properties(host/main.cpp PROPERTIES COMPILE_DEFINITIONS "main=ps2_host_main")
 target_compile_definitions(main PRIVATE PS2_WINDOW PS2_NO_LIVE=1)
-target_include_directories(main PRIVATE "${CMAKE_SOURCE_DIR}/host" "${CMAKE_SOURCE_DIR}/runtime/src")
+target_include_directories(main PRIVATE "${CMAKE_SOURCE_DIR}/host" "${CMAKE_SOURCE_DIR}/runtime/src" "${CMAKE_SOURCE_DIR}/extractor/src")
 target_link_libraries(main PRIVATE ${PS2_GAME_TARGET} ps2runtime ${PS2_SDL_TARGET} ${PS2_SDLMAIN_TARGET} log)

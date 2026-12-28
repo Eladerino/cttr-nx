@@ -23,6 +23,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <string>
+#include <sys/stat.h>
 #include <vector>
 
 #include <SDL.h>  // SDL_AndroidGetExternalStoragePath / SDL_AndroidGetInternalStoragePath
@@ -49,6 +50,25 @@ std::string base_dir() {
     return ".";
 }
 
+bool file_exists(const std::string &p) {
+    struct stat st;
+    return ::stat(p.c_str(), &st) == 0;
+}
+
+// The files the argument set below opens at start, mirroring the
+// installed() check in switch/first_run.cpp (the boot name is
+// kGameUs.boot_name in extractor/src/install_files.hpp, the same name
+// the synthesised argv already names). The shell's CttrActivity checks
+// the same six files and routes to the setup screen before SDL starts;
+// this gate is the backstop, so a launch that somehow reaches SDL_main
+// without the folder still stops here with the reason in the log
+// instead of synthesising arguments for a game that is not there.
+bool installed(const std::string &game) {
+    return file_exists(game + "/disc.iso") && file_exists(game + "/patched/SLUS_211.91") &&
+           file_exists(game + "/patches_run.txt") && file_exists(game + "/patches.txt") &&
+           file_exists(game + "/region.json") && file_exists(game + "/keys.ini");
+}
+
 }  // namespace
 
 extern "C" int SDL_main(int, char **) {
@@ -69,6 +89,13 @@ extern "C" int SDL_main(int, char **) {
     std::setvbuf(stderr, nullptr, _IONBF, 0);
     std::setvbuf(stdout, nullptr, _IOLBF, 0);
     std::fprintf(stderr, "[cttr-android] base %s\n", base.c_str());
+
+    if (!installed(game)) {
+        std::fprintf(stderr,
+                     "[cttr-android] %s is not set up; the setup screen runs first\n",
+                     game.c_str());
+        return 1;
+    }
 
     g_args = {base + "/cttr-nx",
               game + "/patched/SLUS_211.91",
