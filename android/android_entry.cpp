@@ -79,6 +79,16 @@ extern "C" int SDL_main(int, char **) {
     // window presents through the SDL renderer, as on the Switch menu path.
     setenv("PS2_SDL_RENDERER", "1", 1);
 
+    // The game is a landscape game, as are the sibling ports' Android
+    // builds. SDL's Android glue asks the activity for an orientation
+    // when the window is created and, the window being resizable, asks
+    // for "full user" with no hint - which a phone with rotation locked
+    // reads as portrait, squeezing the game, the menu and the touch pad
+    // into a portrait letterbox. The orientations hint is the lever the
+    // C side owns: landscape both ways, so the activity is asked for
+    // sensor landscape whatever the phone's lock says.
+    SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight");
+
     // The run's log lands in files in the app folder, where it can be pulled
     // off the phone; stdout/stderr of an Android app otherwise go nowhere
     // readable.

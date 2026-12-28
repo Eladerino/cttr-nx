@@ -2,7 +2,11 @@ package org.cttrnx.test;
 
 import android.app.Activity;
 import android.content.Intent;
+import android.content.res.ColorStateList;
 import android.database.Cursor;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.StatFs;
@@ -38,6 +42,15 @@ import java.util.concurrent.Executors;
  * Nothing here trusts the picked file: a wrong file is an error message,
  * not a crash, and native failures come back as result codes with a
  * plain detail string (see jni_import.cpp's result table).
+ *
+ * Work item 3 dresses the screen in the port's own colours, the
+ * quickmenu's palette (charcoal, amber, light text), so the Android
+ * shell reads as the same port as the game's own menu and the sibling
+ * ports' setup screens (SPM's launcher, Encore's SetupActivity: title,
+ * status, pick, progress, error, done). The flow, the wording and the
+ * checks are work item 2's, unchanged. Deliberately not adopted: SPM's
+ * launcher destinations (Play/Settings/Help pages) - CTTR's setup is a
+ * one-job screen like Encore's, and routes straight to the game.
  */
 public class SetupActivity extends Activity {
 
@@ -104,34 +117,77 @@ public class SetupActivity extends Activity {
         if (mBaseDir == null) mBaseDir = getFilesDir();
         mGameDir = new File(new File(mBaseDir, "games"), "cttr_us");
 
+        // The port's own colours (the quickmenu's palette): charcoal
+        // ground, amber for the title and the action, light text.
+        final float density = getResources().getDisplayMetrics().density;
+        final int ink = Color.rgb(24, 25, 31);
+        final int amber = Color.rgb(232, 164, 60);
+        final int paper = Color.rgb(232, 232, 238);
+        final int faint = Color.rgb(158, 160, 172);
+
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setGravity(Gravity.CENTER_HORIZONTAL);
-        int pad = (int) (24 * getResources().getDisplayMetrics().density);
-        root.setPadding(pad, pad, pad, pad);
+        root.setBackgroundColor(ink);
+        int pad = (int) (28 * density);
+        root.setPadding(pad, (int) (40 * density), pad, pad);
 
         TextView title = new TextView(this);
-        title.setText("CTTR NX setup");
-        title.setTextSize(22);
+        title.setText("Crash Tag Team Racing");
+        title.setTextSize(24);
+        title.setTypeface(Typeface.DEFAULT_BOLD);
+        title.setTextColor(amber);
         root.addView(title);
 
+        TextView sub = new TextView(this);
+        sub.setText("CTTR NX · setup");
+        sub.setTextSize(13);
+        sub.setTextColor(faint);
+        LinearLayout.LayoutParams subLp = new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        subLp.topMargin = (int) (4 * density);
+        root.addView(sub, subLp);
+
         mStatus = new TextView(this);
-        mStatus.setTextSize(16);
-        root.addView(mStatus);
+        mStatus.setTextSize(15);
+        mStatus.setTextColor(paper);
+        mStatus.setLineSpacing(0, 1.25f);
+        LinearLayout.LayoutParams statusLp = new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        statusLp.topMargin = (int) (28 * density);
+        root.addView(mStatus, statusLp);
 
         mProgress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        mProgress.setProgressTintList(ColorStateList.valueOf(amber));
+        mProgress.setIndeterminateTintList(ColorStateList.valueOf(amber));
         mProgress.setVisibility(View.GONE);
-        root.addView(mProgress);
+        LinearLayout.LayoutParams progressLp = new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        progressLp.topMargin = (int) (18 * density);
+        root.addView(mProgress, progressLp);
 
         mPickButton = new Button(this);
         mPickButton.setText("Choose disc image");
+        mPickButton.setTextColor(Color.rgb(26, 22, 14));
+        mPickButton.setTextSize(15);
+        mPickButton.setTypeface(Typeface.DEFAULT_BOLD);
+        mPickButton.setAllCaps(false);
+        GradientDrawable buttonShape = new GradientDrawable();
+        buttonShape.setColor(amber);
+        buttonShape.setCornerRadius(8 * density);
+        mPickButton.setBackground(buttonShape);
+        mPickButton.setPadding((int) (22 * density), (int) (12 * density),
+            (int) (22 * density), (int) (12 * density));
         mPickButton.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 pickIso();
             }
         });
-        root.addView(mPickButton);
+        LinearLayout.LayoutParams buttonLp = new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        buttonLp.topMargin = (int) (26 * density);
+        root.addView(mPickButton, buttonLp);
 
         setContentView(root);
 
@@ -358,6 +414,7 @@ public class SetupActivity extends Activity {
     private void setBusy(boolean busy) {
         mBusy = busy;
         mPickButton.setEnabled(!busy);
+        mPickButton.setAlpha(busy ? 0.45f : 1f);  // (the amber shape has no disabled state of its own)
         mProgress.setVisibility(busy ? View.VISIBLE : View.GONE);
         if (busy) mProgress.setIndeterminate(true);
     }
