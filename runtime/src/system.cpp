@@ -29,6 +29,9 @@
 #if defined(__linux__)
 #include <sched.h>  // sched_getcpu: the core-number stand-in for PS2_CORES below
 #endif
+#if defined(__ANDROID__)
+#include <unistd.h>  // sysconf: the core count for the fast-core set below
+#endif
 
 #ifdef __EMSCRIPTEN__
 #include <emscripten.h>
@@ -868,6 +871,66 @@ std::string tune_item(const char *name, int index) {
 }
 #endif
 
+#if defined(__ANDROID__)
+// Where the three threads run (Android). A phone's cores are not equal: the little cores run at a fraction of the
+// big ones' clocks, and a thread the scheduler settles on one runs the game at that fraction until it is moved.
+// So each of the three threads, as it starts (thread_tune below), is restricted to the fast cores — the same
+// decision SPM's Android runtime makes, written here in this port's own code. Every core's top clock is read
+// (cpuinfo_max_freq); when the slowest core is within a quarter of the fastest there is no core worth avoiding
+// and nothing is pinned; otherwise the fast set is every core faster than the slowest, used only when it holds
+// at least four cores (fewer would crowd the three threads, and everything else the phone runs, onto too
+// little room). The set is worked out once; the decision is logged once, in SPM's words: "[runtime] fast cores
+// pinned: cpus 6,7 (MHz ...)", or "... not pinned, no cores worth avoiding (MHz ...)". PS2_AFFINITY above stays
+// the Windows knob it always was; this is Android's answer to it, and there is no env override, as in SPM.
+struct FastCoreSet {
+    bool pin = false;
+    cpu_set_t set{};
+    std::string note;  // "cpus a,b,c (MHz ...)" when pinning, else the whole "not pinned, ..." sentence
+};
+
+const FastCoreSet &fast_core_set() {
+    static const FastCoreSet made = [] {
+        FastCoreSet out;
+        CPU_ZERO(&out.set);
+        const long count = sysconf(_SC_NPROCESSORS_CONF);
+        std::vector<long> top;
+        std::string clocks;
+        for (long cpu = 0; cpu < count && cpu < CPU_SETSIZE; ++cpu) {
+            long khz = 0;
+            std::ifstream in("/sys/devices/system/cpu/cpu" + std::to_string(cpu) + "/cpufreq/cpuinfo_max_freq");
+            if (!(in >> khz)) khz = 0;
+            top.push_back(khz);
+            clocks += (cpu ? "," : "") + std::to_string(khz / 1000);
+        }
+        long lowest = 0, highest = 0;
+        for (const long khz : top) {
+            if (khz > 0 && (lowest == 0 || khz < lowest)) lowest = khz;
+            highest = std::max(highest, khz);
+        }
+        if (lowest == 0 || lowest * 4 >= highest * 3) {
+            out.note = "not pinned, no cores worth avoiding (MHz " + clocks + ")";
+            return out;
+        }
+        std::string list;
+        int fast = 0;
+        for (std::size_t cpu = 0; cpu < top.size(); ++cpu) {
+            if (top[cpu] <= lowest) continue;
+            CPU_SET(cpu, &out.set);
+            list += (list.empty() ? "" : ",") + std::to_string(cpu);
+            ++fast;
+        }
+        if (fast < 4) {
+            out.note = "not pinned, too few fast cores (MHz " + clocks + ")";
+            return out;
+        }
+        out.pin = true;
+        out.note = "cpus " + list + " (MHz " + clocks + ")";
+        return out;
+    }();
+    return made;
+}
+#endif
+
 void thread_tune(Who who) {
 #ifdef _WIN32
     static const bool cores = !os::env("PS2_CORES").empty();
@@ -887,6 +950,17 @@ void thread_tune(Who who) {
     if (!mask.empty() && mask != "-") SetThreadAffinityMask(GetCurrentThread(), std::strtoull(mask.c_str(), nullptr, 16));
     const std::string prio = tune_item("PS2_PRIO", static_cast<int>(who));
     if (!prio.empty() && prio != "-") SetThreadPriority(GetCurrentThread(), std::atoi(prio.c_str()));
+#elif defined(__ANDROID__)
+    const FastCoreSet &cores = fast_core_set();
+    static std::once_flag noted;
+    if (!cores.pin) {
+        std::call_once(noted, [&] { std::fprintf(stderr, "[runtime] fast cores %s\n", cores.note.c_str()); });
+    } else if (sched_setaffinity(0, sizeof cores.set, &cores.set) == 0) {
+        std::call_once(noted, [&] { std::fprintf(stderr, "[runtime] fast cores pinned: %s\n", cores.note.c_str()); });
+    } else {
+        std::call_once(noted, [&] { std::fprintf(stderr, "[runtime] fast cores pin failed: %s\n", cores.note.c_str()); });
+    }
+    (void)who;
 #else
     (void)who;
 #endif
