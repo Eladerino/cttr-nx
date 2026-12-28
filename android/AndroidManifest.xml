@@ -1,0 +1,56 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The CTTR Android app's manifest, packaged by scripts/build-apk.sh.
+
+  The package id is PROVISIONAL: org.cttrnx.test is the placeholder the M1
+  bring-up shipped with. The real applicationId is a decision still to land;
+  when it does, this id becomes the .test twin of the real one (the suffix
+  pattern SPM uses: the test build installs beside the real app, with its
+  own files and saves), and the game activity's class moves with it.
+
+  Version code and name are not written here: build-apk.sh stamps them at
+  link time from its version argument.
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="org.cttrnx.test">
+
+    <!-- Legacy storage permissions, carried over from the M1 badging. The
+         app keeps its game folder in its own external files directory,
+         which needs no permission on modern Android; these are inert there
+         and stay only until the import flow (work item 2) settles what it
+         actually needs. -->
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" />
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" />
+
+    <application
+        android:label="CTTR NX Test"
+        android:hasCode="true"
+        android:theme="@android:style/Theme.NoTitleBar.Fullscreen">
+
+        <!-- The game. An SDLActivity subclass (android/java/.../CttrActivity)
+             so the port has a class of its own for the setup routing and
+             touch work to hang off; SDLActivity's defaults load libSDL2.so
+             then libmain.so, whose SDL_main is android/android_entry.cpp.
+             The import flow and the touch pad attach here in later work
+             items, not in this skeleton. -->
+        <activity
+            android:name="org.cttrnx.test.CttrActivity"
+            android:exported="true"
+            android:configChanges="orientation|keyboardHidden|screenSize"
+            android:screenOrientation="landscape">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <!-- PLACEHOLDER for work item 2 (in-app import): the setup activity
+             that will offer the ISO picker, run the extractor setup core
+             over JNI, and start the game activity once the game folder
+             checks out. Declared now so the skeleton is complete; it is not
+             exported, has no intent filter, and nothing starts it yet. -->
+        <activity
+            android:name="org.cttrnx.test.SetupActivity"
+            android:exported="false" />
+    </application>
+</manifest>
