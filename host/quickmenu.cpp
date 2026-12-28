@@ -839,13 +839,20 @@ constexpr bool kConsole = true;
 #else
 constexpr bool kConsole = false;
 #endif
+#if defined(__ANDROID__) || defined(QM_PREVIEW_ANDROID)  // (the second: a desktop preview of the Android pages)
+constexpr bool kAndroid = true;
+#else
+constexpr bool kAndroid = false;
+#endif
 
 struct Entry {
     Command cmd;
     const char *head;     // a section head's text, or nullptr for an entry
     const char *head_es;  // the same, in Spanish
     const char *key;      // the desktop program's key for the same thing, shown as a small keycap (not on Switch)
-    int where;            // 0 everywhere, 1 desktop only, 2 Switch only
+    int where;            // 0 everywhere, 1 not on Switch (desktop and Android), 2 Switch only, 3 Android only;
+                          // page_rows() carries the two Android exceptions (the prompts row shows there too,
+                          // and Full screen / Change keys never do)
 };
 constexpr Entry kGamePage[] = {{Command::none, "PLAY", "PARTIDA", "", 0},
                                {Command::resume, nullptr, nullptr, "F1", 0},
@@ -883,7 +890,12 @@ constexpr Entry kControllerPage[] = {{Command::none, "STICKS", "STICKS", "", 0},
                                      {Command::button_layout, nullptr, nullptr, "", 1},
                                      {Command::prompts, nullptr, nullptr, "", 2},
                                      {Command::rumble, nullptr, nullptr, "", 0},
-                                     {Command::change_keys, nullptr, nullptr, "", 1}};
+                                     {Command::change_keys, nullptr, nullptr, "", 1},
+                                     {Command::none, "TOUCH", "TÁCTIL", "", 3},
+                                     {Command::touch_on, nullptr, nullptr, "", 3},
+                                     {Command::touch_right, nullptr, nullptr, "", 3},
+                                     {Command::touch_opacity, nullptr, nullptr, "", 3},
+                                     {Command::touch_edit, nullptr, nullptr, "", 3}};
 constexpr Entry kDeveloperPage[] = {{Command::none, "RENDERER", "RENDERIZADOR", "", 0},
                                     {Command::renderer, nullptr, nullptr, "", 0},
                                     {Command::none, "DIAGNOSTICS", "DIAGNÓSTICO", "", 0},
@@ -935,7 +947,9 @@ std::vector<Entry> page_rows(int page, const Values &v) {
     for (int r = 0; r < t.count; ++r) {
         const Entry &e = t.rows[r];
         if (e.where == 1 && kConsole) continue;
-        if (e.where == 2 && !kConsole) continue;
+        if (e.where == 2 && !kConsole && !(kAndroid && e.cmd == Command::prompts)) continue;  // the prompts row is Android's too
+        if (e.where == 3 && !kAndroid) continue;
+        if (kAndroid && (e.cmd == Command::fullscreen || e.cmd == Command::change_keys)) continue;  // no window to fill, no keyboard to remap
         if (e.cmd == Command::update_check && v.update_label.empty()) continue;
         if (e.cmd == Command::update_later && (v.update_label.empty() || !v.update_later_on)) continue;
         out.push_back(e);
@@ -965,10 +979,11 @@ Kind kind_of(Command c) {
     case Command::gpu_stat: case Command::raster_skip: case Command::dec_stat: case Command::vu_interp: case Command::vu_check:
     case Command::cheat_warnings: case Command::cheat_coins_hold: case Command::cheat_movies: case Command::fps_overlay:
     case Command::rumble: case Command::prompts: case Command::audio_stretch: case Command::fullscreen:
+    case Command::touch_on:
         return Kind::toggle;
     case Command::look: case Command::scale: case Command::sharp_2d: case Command::deadzone: case Command::invert:
     case Command::button_layout: case Command::pace: case Command::renderer: case Command::gpu_clock: case Command::menu_language:
-    case Command::menu_style:
+    case Command::menu_style: case Command::touch_right: case Command::touch_opacity:
         return Kind::choice;
     case Command::session: return Kind::info;
     default: return Kind::action;
@@ -994,6 +1009,7 @@ bool toggle_on(Command c, const Values &v) {
     case Command::prompts: return v.prompts_on;
     case Command::audio_stretch: return v.audio_stretch_on;
     case Command::fullscreen: return v.fullscreen;
+    case Command::touch_on: return v.touch_on;
     default: return false;
     }
 }
@@ -1022,7 +1038,11 @@ std::string entry_label(Command c, const Values &v, bool quit_armed) {
     case Command::mipmaps: return tr("Mipmaps", "Mipmaps");
     case Command::decode: return tr("Texture decode", "Decodificar texturas");
     case Command::gpu_clock: return tr("GPU clock", "Reloj de GPU");
-    case Command::prompts: return tr("Switch button prompts", "Iconos de botones de Switch");
+    case Command::prompts: return kAndroid ? tr("Button prompts", "Iconos de botones") : tr("Switch button prompts", "Iconos de botones de Switch");
+    case Command::touch_on: return tr("Touch controls", "Controles táctiles");
+    case Command::touch_right: return tr("Right side", "Lado derecho");
+    case Command::touch_opacity: return tr("Pad opacity", "Opacidad del mando");
+    case Command::touch_edit: return tr("Edit layout", "Editar disposición");
     case Command::rumble: return tr("Vibration", "Vibración");
     case Command::gpu_stat: return tr("Draw statistics log", "Registro de estadísticas de dibujo");
     case Command::raster_skip: return tr("Raster skip", "Saltar rasterizado");
@@ -1075,6 +1095,13 @@ std::string entry_value(Command c, const Values &v) {
     case Command::gpu_clock: return v.gpu_mhz.empty() ? std::string(tr("System", "Sistema")) : v.gpu_mhz + " MHz";
     case Command::menu_language: return spanish() ? "Español" : "English";
     case Command::menu_style: return v.menu_signboard ? tr("Signboard", "Letrero") : tr("Standard", "Estándar");
+    case Command::touch_right: {
+        static const char *const kEn[] = {"Swipe", "Stick", "Off"};
+        static const char *const kEs[] = {"Deslizar", "Stick", "No"};
+        const int n = v.touch_right >= 0 && v.touch_right <= 2 ? v.touch_right : 0;
+        return spanish() ? kEs[n] : kEn[n];
+    }
+    case Command::touch_opacity: return std::to_string(v.touch_opacity) + "%";
     case Command::update_check: return v.update_text;
     case Command::session: return v.session + (v.version.empty() ? "" : std::string(tr(". Version ", ". Versión ")) + v.version);
     default: return "";
@@ -1123,6 +1150,10 @@ std::string help_text(Command c) {
     case Command::button_layout: return tr("PlayStation positions: B is Cross, A Circle, Y Square, X Triangle, where a PlayStation pad has them. Switch labels: A is Cross. The game's button prompts follow at once.", "Posiciones PlayStation: B es Cruz, A Círculo, Y Cuadrado, X Triángulo, como en un mando de PlayStation. Letras de Switch: A es Cruz. Los iconos de botones del juego cambian al momento.");
     case Command::prompts: return tr("Shows Switch buttons in the game's own menus. Off brings back the PlayStation ones.", "Muestra botones de Switch en los menús del juego. Sin esto vuelven los de PlayStation.");
     case Command::rumble: return tr("Controller vibration when the game asks for it. Applies at once.", "La vibración del mando cuando el juego la pide. Se aplica al momento.");
+    case Command::touch_on: return tr("The on-screen pad. Off hides it; its menu button stays, so this menu can always be opened. Applies at once.", "El mando en pantalla. Sin esto se oculta; su botón de menú se queda, así este menú siempre se puede abrir. Se aplica al momento.");
+    case Command::touch_right: return tr("What a finger on the screen's right side does. Swipe: a drag there works the right stick, for the camera. Stick: a right stick is drawn on the screen. Off: nothing. Applies at once.", "Qué hace un dedo en el lado derecho de la pantalla. Deslizar: arrastrar ahí mueve el stick derecho, para la cámara. Stick: se dibuja un stick derecho en la pantalla. No: nada. Se aplica al momento.");
+    case Command::touch_opacity: return tr("How solid the on-screen pad is drawn. Lower lets more of the game show through it. Applies at once.", "Cuán sólido se dibuja el mando en pantalla. Más bajo deja ver más el juego a través de él. Se aplica al momento.");
+    case Command::touch_edit: return tr("Move and size the on-screen buttons. The menu closes and the pad's own tools open over the game; Done there brings the game back.", "Mueve y ajusta los botones en pantalla. El menú se cierra y se abren las herramientas del mando sobre el juego; Hecho ahí devuelve el juego.");
     case Command::deadzone: return tr("How far a stick can drift from the middle before it counts as moved. Raise it if the car or the menu creeps on its own.", "Cuánto puede desviarse un stick antes de contar como movido. Súbelo si el coche o el menú se mueven solos.");
     case Command::change_keys: return tr("Choose the keys and buttons for each of the controller's buttons.", "Elige las teclas y botones para cada botón del mando.");
     case Command::gpu_stat: return tr("Writes a census of what the GPU draws to the log every few seconds. For testing; nothing is shown on screen.", "Escribe en el registro un recuento de lo que dibuja la GPU cada pocos segundos. Para pruebas; no se muestra nada en pantalla.");
@@ -2372,7 +2403,7 @@ void Menu::draw(int window_width, int window_height, const Values &values, Pictu
             if (focused) right -= c.button(right - 22 * u, rcy, "A") + 8 * u;
             else c.tri_right(right - 8 * u, rcy, 4 * u, kEdge), right -= 18 * u;
         }
-        if (!kConsole && e.key && *e.key) {  // the desktop key, as a small keycap
+        if (!kConsole && !kAndroid && e.key && *e.key) {  // the desktop key, as a small keycap (not on Switch, not on Android)
             const float kw = c.text_w(e.key, 11.5f, 0.5f) + 12 * u, kh = 18 * u;
             c.rrect_line(right - kw, rcy - kh * 0.5f, kw, kh, 4 * u, std::max(1.0f, u), kEdge);
             c.text(right - kw + 6 * u, rcy, e.key, 11.5f, kMuted, 0.5f);
@@ -2634,7 +2665,7 @@ void Menu::draw_signboard(int window_width, int window_height, const Values &val
         }
         pen.text(kRX + 58, y + 4, label, lit ? sb::kInk : (cmd == Command::session ? kDimCream : kCream), !lit);
         double right = kRX + kRW - 30;
-        const std::string key = kConsole || !e.key ? "" : e.key;
+        const std::string key = kConsole || kAndroid || !e.key ? "" : e.key;
         if (!key.empty()) {  // a hotkey hint (desktop only): small, at the far right
             pen.text(right - text_w(key, 2), y + 4, key, lit ? sb::kInk : kDimCream, !lit);
             right -= text_w(key, 2) + 10;

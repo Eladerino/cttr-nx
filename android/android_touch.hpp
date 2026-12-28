@@ -1,0 +1,62 @@
+#pragma once
+
+// The Android touch pad's native half (work item 3): the seam between the app's
+// Java pad (android/java/org/cttrnx/test/: PadModel, TouchPadView) and the
+// host's pad path, in the shape the sibling ports settled on (SPM's
+// android_bridge.cpp is the model): the Java side owns the fingers and the
+// drawing, this side owns the state the game reads and the settings values,
+// and the two meet through a handful of JNI calls on CttrActivity.
+//
+// The state is in the pad's own terms. Buttons are host/window.cpp's PS2
+// Button mask bits (kSelect..kSquare): the pad's glyphs ARE the PS2 buttons,
+// so the mask the Java model builds is the mask poll_port() merges, with no
+// second translation and no layout swap (the button_layout row governs the
+// physical pads and the game's prompts; a labelled on-screen button is the
+// button it labels). The sticks are -1..1, y down. The swipe channel is the
+// right-side drag's floating stick, kept apart from the drawn right stick so
+// the Right side row can choose between them (and Off) without either side
+// knowing about the other.
+//
+// JNI posts state and flags from the app's threads; everything that touches
+// the game or the menu is consumed by the window thread in window.cpp's
+// poll(), the thread that already owns both.
+
+#include <cstdint>
+
+namespace android_touch {
+
+// What the Java pad holds now.
+struct State {
+    std::uint32_t buttons = 0;   // window.cpp's Button mask (host/window.cpp)
+    float lx = 0, ly = 0;        // the left stick
+    float rx = 0, ry = 0;        // the drawn right stick (Right side: Stick)
+    float sx = 0, sy = 0;        // the swipe channel (Right side: Swipe)
+    bool swipe_held = false;     // a swipe drag is down now
+};
+
+State snapshot();
+
+// The menu flags, each consumed exactly once by the window thread.
+bool take_menu_button();             // the pad's MENU button: toggle the quick menu
+bool take_menu_back();               // the app's Back while the menu is open: one page back, else close
+bool take_menu_tap(float &fx, float &fy);  // a tap on glass while the menu is open, as fractions of the window
+
+// Whether the quick menu is open, kept by window.cpp's open_menu/close_menu
+// so the app can show the pad's menu face (and route Back) while it is up.
+void set_menu_open(bool open);
+bool menu_open();
+
+// The settings the native side owns (keys.ini, through window.cpp's g_keys).
+// window.cpp publishes them at load and whenever a touch row changes; the
+// publish bumps the revision when a value actually moved, and the app polls
+// by revision (SPM's nativeTouchSettings shape).
+void publish_settings(bool on, int right_mode, int opacity);
+unsigned settings_revision();
+
+// What the menu asks the app to do, picked up by the app's poll (SPM's
+// nativeTakeRequest shape). One at a time.
+enum Request : int { kNoRequest = 0, kEditLayout = 1 };
+void ask(int request);
+int take_request();
+
+}  // namespace android_touch

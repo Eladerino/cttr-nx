@@ -45,7 +45,13 @@ enum class Command {
     menu_language,  // PS2_MENU_LANG: English or Spanish for this menu
     menu_style,     // PS2_MENU_STYLE: this menu's look, Standard or Signboard ("cartoon" in config.txt), applies at once
     update_check,   // info page: check for, download or apply an update (the label is the updater's state text)
-    update_later    // info page: put off an update that is ready to apply (shown only while one is)
+    update_later,   // info page: put off an update that is ready to apply (shown only while one is)
+    // the controller page's touch rows (Android only, class A like deadzone: live g_keys + immediate keys.ini
+    // rewrite; android/android_touch.cpp carries the values to the app, which polls them by revision)
+    touch_on,       // the on-screen pad is shown (its menu button always is)
+    touch_right,    // what the screen's right side does: 0 swipe, 1 a right stick, 2 nothing
+    touch_opacity,  // how solid the pad is drawn, percent
+    touch_edit      // asks the app to open the pad's layout editor (the menu closes behind it)
 };
 
 // What the entries show; the window fills it in before each drawing.
@@ -60,6 +66,10 @@ struct Values {
     int deadzone = 0;        // percent
     int invert = 0;          // 0 no, 1 x, 2 y, 3 both
     int button_layout = 1;   // 1 by position (Cross = B, the default), 0 by label (Cross = A)
+    // the touch rows (Android only; filled from g_keys on Android, never shown elsewhere)
+    bool touch_on = true;    // the on-screen pad is shown
+    int touch_right = 0;     // 0 swipe, 1 a right stick, 2 nothing
+    int touch_opacity = 80;  // percent
     // the config.txt rows (class B: the value in the file, for the next start; the window reads them per drawing)
     bool reverb_on = true;        // PS2_SPU2_REVERB: the sound's reverb
     bool widescreen_on = true;    // PS2_WIDESCREEN: the entry's --widescreen flag

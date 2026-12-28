@@ -77,6 +77,9 @@ namespace ps2::kernel { void pace_setup(int every, const char *source); }
 // and mode() is unconditional in gpu.hpp/gpu.cpp (no #ifdef PS2_GPU anywhere in gpu.cpp), so it reads here
 // on every build that links gpu.cpp.
 #include "../runtime/src/gs/gpu/gpu.hpp"
+#ifdef __ANDROID__
+#include "../android/android_touch.hpp"  // the touch pad's seam: the Java pad's state and flags, merged in poll_port
+#endif
 
 namespace {
 
@@ -659,6 +662,9 @@ void load_keys() {
     g_keys.button_layout = 1;
 #endif
     ps2::texswap::set_layout(g_keys.button_layout, ps2::g_ram, ps2::kRamSize);
+#ifdef __ANDROID__
+    android_touch::publish_settings(g_keys.touch_on != 0, g_keys.touch_right, g_keys.touch_opacity);  // the app reads the pad's settings from here
+#endif
     if (!g_look_forced && config.look >= 0) g_look = config.look;
     g_keys.look = g_look;
     ps2::set_video_options(static_cast<std::uint32_t>(g_look));
@@ -993,6 +999,39 @@ void poll_port(int port) {
         stick(SDL_CONTROLLER_AXIS_LEFTX, SDL_CONTROLLER_AXIS_LEFTY, false, lx, ly);
         stick(SDL_CONTROLLER_AXIS_RIGHTX, SDL_CONTROLLER_AXIS_RIGHTY, true, rx, ry);
     }
+#ifdef __ANDROID__
+    if (port == 0 && g_keys.touch_on) {
+        // The touch pad (android/android_touch.cpp), merged into this port beside the controller, as SPM's
+        // seam merges its pad into its runtime's pad path: the game cannot tell the two apart. Its buttons
+        // are already this function's PS2 mask (the pad's glyphs are the PS2 buttons), so they join pressed
+        // directly, and its Select reaches the game at once: the holdback above exists for the physical
+        // Select + Start menu chord, and the touch pad opens the menu with its own MENU button instead.
+        // The sticks take the same dead zone and right-stick turning-round the controller's get, and a
+        // stick already pushed (keyboard, mouse, controller) is not overridden, as with the mouse below.
+        const android_touch::State t = android_touch::snapshot();
+        pressed |= static_cast<std::uint16_t>(t.buttons);
+        const auto tstick = [&](float fx, float fy, bool right, std::uint8_t &ox, std::uint8_t &oy) {
+            double x = fx, y = fy;
+            const double dz = g_keys.stick_deadzone / 100.0, len = std::sqrt(x * x + y * y);
+            if (dz > 0.0) {
+                if (len <= dz) x = y = 0.0;
+                else {
+                    const double k = std::min(1.0, (len - dz) / (1.0 - dz)) / len;
+                    x *= k;
+                    y *= k;
+                }
+            }
+            if (right && (g_keys.right_invert & 1)) x = -x;
+            if (right && (g_keys.right_invert & 2)) y = -y;
+            const auto byte = [](double v) { return static_cast<std::uint8_t>(std::clamp(static_cast<int>(std::lround(v * 127.5 + 127.5)), 0, 255)); };
+            if (ox == 0x80) ox = byte(x);
+            if (oy == 0x80) oy = byte(y);
+        };
+        tstick(t.lx, t.ly, false, lx, ly);
+        if (g_keys.touch_right == 1) tstick(t.rx, t.ry, true, rx, ry);        // a right stick on the screen
+        else if (g_keys.touch_right == 0) tstick(t.sx, t.sy, true, rx, ry);  // a drag on the right side
+    }
+#endif
     if (g_menu.is_open()) g_block_input[port] = true;
     if (g_block_input[port]) {
         if (!pressed) g_block_input[port] = false;  // all let go: from the next pass on the game gets this port again
@@ -1105,6 +1144,11 @@ void menu_paint(bool show_again = true) {
         v.deadzone = g_keys.stick_deadzone;
         v.invert = g_keys.right_invert;
         v.button_layout = g_keys.button_layout;
+#ifdef __ANDROID__
+        v.touch_on = g_keys.touch_on != 0;
+        v.touch_right = g_keys.touch_right;
+        v.touch_opacity = g_keys.touch_opacity;
+#endif
         // The config.txt rows (class B: they take effect at the next start). The values are the store's, read
         // through the config layer on Switch and the process environment elsewhere — the same reads the
         // consumers make, so the panel shows what a restart would actually apply.
@@ -1240,6 +1284,9 @@ void open_menu(const char *why) {
     g_key_note.clear();
     g_menu.open();
     g_menu.set_key_rows(keymap::kChangeableCount);
+#ifdef __ANDROID__
+    android_touch::set_menu_open(true);  // the app shows the pad's menu face and routes Back here while it is up
+#endif
     g_menu_hold.store(true, std::memory_order_release);
     g_menu_opened_ticks = SDL_GetTicks();
     SDL_SetRelativeMouseMode(SDL_FALSE);  // the pointer can click the entries
@@ -1302,6 +1349,9 @@ void menu_flip_config(const char *key, int mode) {
 void close_menu(const char *why) {
     if (!g_menu.is_open()) return;
     g_menu.close();
+#ifdef __ANDROID__
+    android_touch::set_menu_open(false);
+#endif
     menu_flush_config();  // config.txt takes the menu's changes now (§2.4: batched, on close)
     g_block_input[0] = g_block_input[1] = true;
     menu_paint();  // takes the panel away (shown at once, before the game's next picture)
@@ -1453,6 +1503,35 @@ void menu_command(quickmenu::Command c, int step) {
         g_keys.right_invert = (g_keys.right_invert + step + 4) % 4;
         rewrite_keys_file([](const std::string &t) { return keymap::with_right_invert(t, g_keys.right_invert); }, "right stick");
         break;
+#ifdef __ANDROID__
+    // The touch rows (class A, as deadzone: live g_keys + immediate keys.ini rewrite; the values are
+    // published to the seam, whose revision the app polls).
+    case Command::touch_on:
+        g_keys.touch_on = g_keys.touch_on ? 0 : 1;
+        rewrite_keys_file([](const std::string &t) { return keymap::with_touch(t, g_keys.touch_on); }, "touch controls");
+        android_touch::publish_settings(g_keys.touch_on != 0, g_keys.touch_right, g_keys.touch_opacity);
+        break;
+    case Command::touch_right:
+        g_keys.touch_right = (g_keys.touch_right + (step < 0 ? 2 : 1)) % 3;
+        rewrite_keys_file([](const std::string &t) { return keymap::with_touch_right(t, g_keys.touch_right); }, "touch right side");
+        android_touch::publish_settings(g_keys.touch_on != 0, g_keys.touch_right, g_keys.touch_opacity);
+        break;
+    case Command::touch_opacity: {
+        static const int kOpacitySteps[] = {25, 40, 60, 80, 100};
+        int at = 0;
+        for (int i = 0; i < 5; ++i)
+            if (g_keys.touch_opacity >= kOpacitySteps[i]) at = i;
+        at = (at + (step < 0 ? 4 : 1)) % 5;
+        g_keys.touch_opacity = kOpacitySteps[at];
+        rewrite_keys_file([](const std::string &t) { return keymap::with_touch_opacity(t, g_keys.touch_opacity); }, "touch pad opacity");
+        android_touch::publish_settings(g_keys.touch_on != 0, g_keys.touch_right, g_keys.touch_opacity);
+        break;
+    }
+    case Command::touch_edit:  // the app opens the pad's layout editor over the game; the menu closes behind it
+        android_touch::ask(android_touch::kEditLayout);
+        close_menu("the touch layout editor");
+        return;
+#endif
     case Command::button_layout:
         g_keys.button_layout = g_keys.button_layout == 1 ? 0 : 1;
         rewrite_keys_file([](const std::string &t) { return keymap::with_button_layout(t, g_keys.button_layout); }, "button layout");
@@ -1652,6 +1731,28 @@ void maybe_cheat_gate() {
                       "A I UNDERSTAND", "B GO BACK");
 }
 
+// The CHEATS gate's two answers, shared by the menu's events and the touch pad's menu tick: confirm
+// accepts the warning for the session; cancel (and choosing GO BACK) leaves CHEATS and re-arms the gate.
+void menu_gate_choose() {
+    switch (g_menu.modal_choose()) {
+    case quickmenu::ModalChoice::confirm:
+        cheat::set_warned(true);  // accepted for this session; the gate stays away until the next game start
+        menu_paint();
+        break;
+    case quickmenu::ModalChoice::cancel:
+        g_menu.return_to_previous_page();  // GO BACK: leave CHEATS, re-armed for the next attempt
+        menu_paint();
+        break;
+    case quickmenu::ModalChoice::none: break;
+    }
+}
+
+void menu_gate_cancel() {
+    g_menu.modal_cancel();
+    g_menu.return_to_previous_page();  // GO BACK: leave CHEATS, re-armed for the next attempt
+    menu_paint();
+}
+
 // The menu's confirm and back buttons by their Switch names: SDL on Switch reports the face buttons by position (its A is
 // the bottom button, labelled B), so A (confirm) and B (back) are swapped back here. Elsewhere SDL's A and B stay as they are.
 int menu_button(int b) {
@@ -1709,32 +1810,14 @@ bool menu_event(const SDL_Event &e) {
         // one, B goes back. Nothing else reaches the menu while it is up — the menu's own move/page_step/
         // choose/side/select_at already refuse (the focus trap's other half), and the held-repeat tick
         // early-outs too, so a held direction cannot queue a move for when the modal closes.
-        const auto gate_choose = [] {
-            switch (g_menu.modal_choose()) {
-            case quickmenu::ModalChoice::confirm:
-                cheat::set_warned(true);  // accepted for this session; the gate stays away until the next game start
-                menu_paint();
-                break;
-            case quickmenu::ModalChoice::cancel:
-                g_menu.return_to_previous_page();  // GO BACK: leave CHEATS, re-armed for the next attempt
-                menu_paint();
-                break;
-            case quickmenu::ModalChoice::none: break;
-            }
-        };
-        const auto gate_cancel = [] {
-            g_menu.modal_cancel();
-            g_menu.return_to_previous_page();  // GO BACK: leave CHEATS, re-armed for the next attempt
-            menu_paint();
-        };
         switch (e.type) {
         case SDL_KEYDOWN:
             if (e.key.repeat) return true;
             switch (e.key.keysym.scancode) {
             case SDL_SCANCODE_LEFT: case SDL_SCANCODE_A: g_menu.modal_move(-1); menu_paint(); break;
             case SDL_SCANCODE_RIGHT: case SDL_SCANCODE_D: g_menu.modal_move(1); menu_paint(); break;
-            case SDL_SCANCODE_RETURN: case SDL_SCANCODE_KP_ENTER: case SDL_SCANCODE_SPACE: gate_choose(); break;
-            case SDL_SCANCODE_ESCAPE: case SDL_SCANCODE_BACKSPACE: gate_cancel(); break;
+            case SDL_SCANCODE_RETURN: case SDL_SCANCODE_KP_ENTER: case SDL_SCANCODE_SPACE: menu_gate_choose(); break;
+            case SDL_SCANCODE_ESCAPE: case SDL_SCANCODE_BACKSPACE: menu_gate_cancel(); break;
             default: break;  // every other key is swallowed: the pad belongs to the dialog
             }
             return true;
@@ -1743,8 +1826,8 @@ bool menu_event(const SDL_Event &e) {
             switch (menu_button(e.cbutton.button)) {
             case SDL_CONTROLLER_BUTTON_DPAD_LEFT: g_menu.modal_move(-1); menu_paint(); break;
             case SDL_CONTROLLER_BUTTON_DPAD_RIGHT: g_menu.modal_move(1); menu_paint(); break;
-            case SDL_CONTROLLER_BUTTON_A: gate_choose(); break;
-            case SDL_CONTROLLER_BUTTON_B: gate_cancel(); break;
+            case SDL_CONTROLLER_BUTTON_A: menu_gate_choose(); break;
+            case SDL_CONTROLLER_BUTTON_B: menu_gate_cancel(); break;
             default: break;  // every other button is swallowed: the pad belongs to the dialog
             }
             return true;
@@ -1915,6 +1998,19 @@ void menu_repeat_tick() {
         if (!y && sy > 20000) y = 1;
         if (x || y) break;
     }
+#ifdef __ANDROID__
+    if (!x && !y) {  // the touch pad's held directions repeat too (its presses are touch_menu_tick's)
+        const android_touch::State t = android_touch::snapshot();
+        if (t.buttons & kLeft) x = -1;
+        if (t.buttons & kRight) x = 1;
+        if (t.buttons & kUp) y = -1;
+        if (t.buttons & kDown) y = 1;
+        if (!x && t.lx < -0.6f) x = -1;
+        if (!x && t.lx > 0.6f) x = 1;
+        if (!y && t.ly < -0.6f) y = -1;
+        if (!y && t.ly > 0.6f) y = 1;
+    }
+#endif
     const Uint32 now = SDL_GetTicks();
     if (x != held_x || y != held_y) {
         held_x = x;
@@ -1930,6 +2026,80 @@ void menu_repeat_tick() {
     }
     if (x) menu_command(g_menu.side(x), x);
 }
+
+#ifdef __ANDROID__
+// The touch pad's menu side, worked in poll() on the window thread (the thread that owns the menu):
+// the flags android_touch holds, nothing more. The pad's MENU button toggles the menu. While it is
+// open the pad is the menu's controller — SPM's app hides its pad under its touch-driven overlay,
+// but this menu is a pad menu, so the pad stays up and its presses do here what a controller's
+// events do in menu_event(), the gate modal included; a tap on glass (no pad control under it) is
+// given the mouse's own semantics (select_at, then choose). Held directions repeat through
+// menu_repeat_tick(), whose scan reads the touch state as well.
+void touch_menu_tick() {
+    static std::uint32_t prev = 0;  // the touch buttons at the last pass, for the edges
+    if (android_touch::take_menu_button()) {
+        if (g_menu.is_open()) close_menu("the touch pad's menu button");
+        else open_menu("the touch pad's menu button");
+    }
+    if (android_touch::take_menu_back() && g_menu.is_open()) {
+        if (g_menu.back()) menu_paint();
+        else close_menu("the app's Back button");
+    }
+    float fx = 0, fy = 0;
+    if (android_touch::take_menu_tap(fx, fy) && g_menu.is_open() && !g_menu.modal_open() && !g_menu.capturing()) {
+        int w = 0, h = 0;
+        window_pixels(w, h);
+        if (g_menu.select_at(static_cast<int>(fx * w), static_cast<int>(fy * h))) menu_command(g_menu.choose(), 1);
+    }
+    if (!g_menu.is_open()) {
+        prev = 0;
+        return;
+    }
+    const std::uint32_t held = android_touch::snapshot().buttons;
+    const std::uint32_t edges = held & ~prev;
+    prev = held;
+    if (g_menu.capturing()) return;  // the keys page is not Android's (Change keys is hidden there)
+    if (g_menu.modal_open()) {
+        if (edges & kLeft) {
+            g_menu.modal_move(-1);
+            menu_paint();
+        }
+        if (edges & kRight) {
+            g_menu.modal_move(1);
+            menu_paint();
+        }
+        if (edges & kCross) menu_gate_choose();
+        if (edges & kCircle) menu_gate_cancel();
+        return;
+    }
+    if (edges & kUp) {
+        g_menu.move(-1);
+        menu_paint();
+    }
+    if (edges & kDown) {
+        g_menu.move(1);
+        menu_paint();
+    }
+    if (edges & kLeft) menu_command(g_menu.side(-1), -1);
+    if (edges & kRight) menu_command(g_menu.side(1), 1);
+    if (edges & kCross) menu_command(g_menu.choose(), 1);
+    if (edges & kCircle) {
+        if (g_menu.back()) menu_paint();
+        else close_menu("Circle on the touch pad");
+    }
+    if (edges & kL1) {
+        g_menu.page_step(-1);
+        maybe_cheat_gate();
+        menu_paint();
+    }
+    if (edges & kR1) {
+        g_menu.page_step(1);
+        maybe_cheat_gate();
+        menu_paint();
+    }
+    if ((edges & kStart) && SDL_GetTicks() - g_menu_opened_ticks >= 400) close_menu("Start on the touch pad");
+}
+#endif
 
 void poll() {
     window_stage("window thread: starting a pass of poll()");
@@ -1991,6 +2161,9 @@ void poll() {
     poll_port(0);
     poll_port(1);
     show_notice();
+#ifdef __ANDROID__
+    touch_menu_tick();
+#endif
     menu_repeat_tick();
     if (g_menu.is_open()) {
         // motion (the opening fade, the highlight gliding, a page fading in): a new panel about every 16 ms until it settles

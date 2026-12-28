@@ -189,6 +189,23 @@ std::string with_button_layout(const std::string &file_text, int layout) {
     return with_line(file_text, "buttonlayout", std::string("button_layout = ") + button_layout_word(layout));
 }
 
+std::string with_touch(const std::string &file_text, int on) {
+    return with_line(file_text, "touch", std::string("touch = ") + (on ? "on" : "off"));
+}
+
+const char *touch_right_word(int mode) {
+    static const char *const kWords[] = {"swipe", "stick", "off"};
+    return kWords[mode >= 0 && mode <= 2 ? mode : 0];
+}
+
+std::string with_touch_right(const std::string &file_text, int mode) {
+    return with_line(file_text, "touchright", std::string("touch_right = ") + touch_right_word(mode));
+}
+
+std::string with_touch_opacity(const std::string &file_text, int percent) {
+    return with_line(file_text, "touchopacity", "touch_opacity = " + std::to_string(percent));
+}
+
 bool is_reserved(int input) {
     return input == SDL_SCANCODE_F1 || input == SDL_SCANCODE_F2 || input == SDL_SCANCODE_F5 || input == SDL_SCANCODE_F8 || input == SDL_SCANCODE_F9 || input == SDL_SCANCODE_F11;
 }
@@ -335,6 +352,29 @@ void parse(const std::string &text, Config &config, std::vector<std::string> &pr
             else bad("button_layout is labels or positions, ignored");
             continue;
         }
+        if (name == "touch") {
+            const std::string v = squash(value);
+            if (v == "on" || v == "1" || v == "yes") config.touch_on = 1;
+            else if (v == "off" || v == "0" || v == "no") config.touch_on = 0;
+            else bad("touch is on or off, ignored");
+            continue;
+        }
+        if (name == "touchright") {
+            const std::string v = squash(value);
+            int found = -1;
+            for (int i = 0; i < 3; ++i)
+                if (v == touch_right_word(i) || v == std::to_string(i)) found = i;
+            if (found < 0) bad("touch_right is swipe, stick or off, ignored");
+            else config.touch_right = found;
+            continue;
+        }
+        if (name == "touchopacity") {
+            char *tail = nullptr;
+            const long v = std::strtol(value.c_str(), &tail, 10);
+            if (value.empty() || *tail || v < 25 || v > 100) bad("touch_opacity is a number from 25 to 100 (percent), ignored");
+            else config.touch_opacity = static_cast<int>(v);
+            continue;
+        }
         if (name == "sharp2d") {
             const std::string v = squash(value);
             int found = -1;
@@ -449,7 +489,13 @@ std::string default_file_text() {
         "\n# The picture pace, for a game that runs too fast because it moves on once per picture: 30 holds it to one new picture every\n"
         "# second TV refresh, as a real PS2 shows it (20: every third). 60 or off turns it off, also for a game the program paces by\n"
         "# itself. Used when the game starts. PS2_PACE, when it is set, wins over this line.\n"
-        "# pace = 30\n";
+        "# pace = 30\n"
+        "\n# The Android touch pad (read on Android only): touch = on or off; touch_right = swipe (a drag on the screen's\n"
+        "# right side works the right stick), stick (a right stick is drawn on the screen) or off; touch_opacity = 25 to\n"
+        "# 100 (percent). The quick menu's Controller page writes these there.\n"
+        "# touch = on\n"
+        "# touch_right = swipe\n"
+        "# touch_opacity = 80\n";
     return t;
 }
 
