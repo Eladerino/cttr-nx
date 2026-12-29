@@ -41,6 +41,22 @@ inline PictureTimes &picture_times() {
     return times;
 }
 
+// The same four steps, added up over every picture since the start (the frame split's source,
+// PS2_FRAME_SPLIT in host/window.cpp): picture_times() holds only the last picture and only under
+// PS2_HITCH_LOG, so a reader that wants the swap-chain acquire wait over a span of frames needs
+// the running totals. Written by the graphics code once per picture, and only while one of the
+// timing switches is on (the present log, the hitch log or the frame split); read by the window
+// thread, which differences two snapshots. Only the WebGPU presenter fills these in; on the deko
+// presenter's own counters (PS2_DEKO_PRESENT) they stay at zero.
+struct PictureTotals {
+    double flush = 0, acquire = 0, submit = 0, present = 0;
+    std::uint64_t pictures = 0;
+};
+inline PictureTotals &picture_totals() {
+    static PictureTotals totals;
+    return totals;
+}
+
 // Where the window thread is while it hands a picture to the screen ("waiting for the next swap chain picture", "presenting") and since
 // when (steady clock, nanoseconds); a null name means it is somewhere else. Always on: two stores per step. The Linux watchdog
 // (host/window.cpp) prints it when no new frame comes, so a freeze in the driver leaves the step in the log.

@@ -9320,7 +9320,8 @@ bool has_surface() { return g_surface_presenter; }
 struct PresentLog {
     using Clock = std::chrono::steady_clock;
     bool report = std::getenv("PS2_PRESENT_LOG") != nullptr;
-    bool on = report || ps2::hitch::on();  // PS2_HITCH_LOG times the steps of every picture too
+    bool split = std::getenv("PS2_FRAME_SPLIT") != nullptr;  // the frame split (host/window.cpp) wants the steps too, for its acquire totals
+    bool on = report || split || ps2::hitch::on();  // PS2_HITCH_LOG times the steps of every picture too
     Clock::time_point since = Clock::now(), mark = since;
     double flush = 0, acquire = 0, submit = 0, present = 0;
     std::uint32_t pictures = 0;
@@ -9703,9 +9704,18 @@ bool present(const DisplaySource &src) {
         wgpuTextureRelease(st.texture);
     }
     ps2::hitch::enter_present_stage(nullptr);
-    if (ps2::hitch::on()) {  // PS2_HITCH_LOG=<ms>: a picture whose hand-over took long, with the steps of it (docs/hitches.md)
+    if (ps2::hitch::on() || log.split) {  // the steps of this picture: PS2_HITCH_LOG=<ms> prints the slow hand-overs (docs/hitches.md); PS2_FRAME_SPLIT adds them into hitch::picture_totals for the host's working/waiting split
         const double f = log.flush - flush0, a = log.acquire - acquire0, s = log.submit - submit0, p = log.present - present0;
-        ps2::hitch::picture_times() = {f, a, s, p};
+        if (log.split) {
+            ps2::hitch::PictureTotals &totals = ps2::hitch::picture_totals();
+            totals.flush += f;
+            totals.acquire += a;
+            totals.submit += s;
+            totals.present += p;
+            ++totals.pictures;
+        }
+        if (ps2::hitch::on()) ps2::hitch::picture_times() = {f, a, s, p};
+        if (ps2::hitch::on()) {
         if (f + a + s + p > ps2::hitch::threshold_ms())
             std::fprintf(stderr, "[hitch] hand-over of a picture took %.1f ms: flush %.1f, waiting for the next screen picture %.1f, submit %.1f, present %.1f\n", f + a + s + p, f, a, s, p);
         if (f + a + s + p > ps2::hitch::threshold_ms()) {
@@ -9722,6 +9732,7 @@ bool present(const DisplaySource &src) {
         g_hitch_before[1] = g_hitch_before[0];
         g_hitch_before[0] = g_hitch_now;
         g_hitch_now = HitchWork{};
+        }
     }
     log.picture();
     return true;
