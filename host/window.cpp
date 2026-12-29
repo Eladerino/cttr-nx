@@ -2201,6 +2201,13 @@ void poll() {
             ps2::halt("window closed");
             close_menu("the window was closed");  // a game that waits for the menu must go on to see the halt
         }
+        if (e.type == SDL_APP_WILLENTERBACKGROUND) {
+            // The phone is putting the game away (the event is SDL's mobile one; a desktop window never sends it).
+            // Android may kill the process while it sits in the background, with no SDL_QUIT and no clean exit to
+            // flush at, so the card is written now, while the process is certainly still alive.
+            ps2::flush_memory_card();
+            std::fprintf(stderr, "[window] the app is going to the background: the memory card is written\n");
+        }
         if (menu_event(e)) continue;
         if (e.type == SDL_KEYDOWN && e.key.keysym.scancode == SDL_SCANCODE_F11 && !e.key.repeat) toggle_fullscreen();
         // F1 the quick menu (menu_event), F5 quick save, F8 quick load, F9 "something is wrong here" (the game's own buttons: keys.ini,
