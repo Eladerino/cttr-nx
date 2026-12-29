@@ -1040,8 +1040,36 @@ void poll_port(int port) {
             if (oy == 0x80) oy = byte(y);
         };
         tstick(t.lx, t.ly, false, lx, ly);
-        if (g_keys.touch_right == 1) tstick(t.rx, t.ry, true, rx, ry);        // a right stick on the screen
-        else if (g_keys.touch_right == 0) tstick(t.sx, t.sy, true, rx, ry);  // a drag on the right side
+        if (g_keys.touch_right == 1) tstick(t.rx, t.ry, true, rx, ry);  // a right stick on the screen
+        else if (g_keys.touch_right == 0) {
+            // Swipe: the channel carries the drag finger's place, and the push is how far it moved
+            // since the last poll — a drag looks, a still finger (held mid-drag) does not keep
+            // looking, and lifting and dragging again looks again. A floating stick's held tilt
+            // turned for as long as it was held, which is a stick, not a swipe. No dead zone: a
+            // resting drag's movement is exactly zero, so there is nothing to keep out. The gain
+            // is a first value, for hands-on tuning: a drag at about half the screen's width per
+            // second pushes fully (the per-poll movement grows as frames slow, so the look's
+            // speed follows the finger's, not the frame rate's).
+            static float from_x = 0, from_y = 0;
+            static bool dragging = false;
+            if (t.swipe_held) {
+                if (dragging && (rx == 0x80 || ry == 0x80)) {
+                    constexpr double kSwipeGain = 120.0;
+                    double x = std::clamp(static_cast<double>(t.sx - from_x) * kSwipeGain, -1.0, 1.0);
+                    double y = std::clamp(static_cast<double>(t.sy - from_y) * kSwipeGain, -1.0, 1.0);
+                    if (g_keys.right_invert & 1) x = -x;
+                    if (g_keys.right_invert & 2) y = -y;
+                    const auto byte = [](double v) { return static_cast<std::uint8_t>(std::clamp(static_cast<int>(std::lround(v * 127.5 + 127.5)), 0, 255)); };
+                    if (rx == 0x80) rx = byte(x);
+                    if (ry == 0x80) ry = byte(y);
+                }
+                from_x = t.sx;
+                from_y = t.sy;
+                dragging = true;
+            } else {
+                dragging = false;
+            }
+        }
     }
 #endif
     if (g_menu.is_open()) g_block_input[port] = true;

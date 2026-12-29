@@ -141,7 +141,7 @@ final class TouchPadView extends View implements PadModel.Out {
 
     private void changed() {
         out.changed(model.buttons(), model.stickX(), model.stickY(), model.rStickX(), model.rStickY(),
-                model.swipeX(), model.swipeY(), model.swipeHeld());
+                model.swipePosX(), model.swipePosY(), model.swipeHeld());
     }
 
     // PadModel.Out

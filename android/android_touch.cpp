@@ -93,8 +93,11 @@ JNIEXPORT void JNICALL Java_org_cttrnx_test_CttrActivity_nativeSetTouchState(JNI
     g_ry.store(ry, std::memory_order_relaxed);
 }
 
-// CttrActivity.nativeSetTouchSwipe: the right-side drag's floating stick
-// (Right side: Swipe), and whether a drag is down at all.
+// CttrActivity.nativeSetTouchSwipe: the right-side drag's finger place, as
+// fractions of the window (Right side: Swipe), and whether a drag is down
+// at all. The place, not a tilt: window.cpp's poll makes the camera's push
+// from how far the place moved since the last poll, which is what makes
+// the drag a swipe rather than a floating stick.
 JNIEXPORT void JNICALL Java_org_cttrnx_test_CttrActivity_nativeSetTouchSwipe(JNIEnv *, jclass, jfloat sx, jfloat sy, jboolean held) {
     g_sx.store(sx, std::memory_order_relaxed);
     g_sy.store(sy, std::memory_order_relaxed);

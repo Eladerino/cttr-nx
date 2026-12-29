@@ -227,6 +227,12 @@ final class PadModel {
     float swipeX() { return swipe.x(); }
     float swipeY() { return swipe.y(); }
     boolean swipeHeld() { return swipe.held(); }
+    /* The swipe finger's place, as fractions of the window: the channel the native side reads.
+     * The push is made there from how far the place moved, not from the stick's tilt (see
+     * swipePos in down/move); the TouchStick above only draws the drag's circle. */
+    private float swipeFx, swipeFy;
+    float swipePosX() { return swipeFx; }
+    float swipePosY() { return swipeFy; }
     float swipeCentreX() { return swipe.centreX(); }
     float swipeCentreY() { return swipe.centreY(); }
     int dpadHeld() { return dpadBits; }
@@ -304,8 +310,13 @@ final class PadModel {
             c = ON_STICK;
         } else if (controls && rightMode == RIGHT_SWIPE && x > w / 2f && !swipe.held()) {
             // The right side's drag: a floating stick anchored where the drag starts, drawn only
-            // while it is held. Its push is the camera's stick (the native Right side row's Swipe).
+            // while it is held. What crosses to the game is the finger's place (swipeFx/swipeFy):
+            // the native side makes the camera's push from the place's movement, so the drag is a
+            // swipe — it looks while it moves and stops when it stops — and not a stick, whose
+            // held tilt would keep turning.
             swipe.down(x, y, x, y, halfW(STICK), true, w, h);
+            swipeFx = x / w;
+            swipeFy = y / h;
             c = ON_SWIPE;
         } else {
             c = GLASS;
@@ -367,6 +378,8 @@ final class PadModel {
             rStick.move(x, y);
         } else if (on[i] == ON_SWIPE) {
             swipe.move(x, y);
+            swipeFx = x / w;
+            swipeFy = y / h;
         } else if (on[i] == ON_DPAD) {
             dpadBits = dpadAt(x, y);
         } else if (on[i] == SLID || (on[i] >= 0 && slides(on[i]))) {
