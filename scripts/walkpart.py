@@ -6,9 +6,9 @@
 
 One table per log: each part's median and p90 in ms per present (the median over the log's 300-present windows of each window's
 median and p90) and its mean, with the share of the total. The first window is left out by default (--skip 1): it holds the start
-of the scene. The parts are exclusive, so their means add up to the total's mean; the script checks that (it fails only on a
-damaged log) and, when PS2_DEKO_PRESENTLOG was on too, checks the walkpart total against the [present] period median, which is
-the reconcile bar (within 5 %). The three GPU waits are summed into one line, because together they are the answer to "is the
+of the scene. The parts are exclusive, so the total's mean below is the sum of the part means by construction (the log line
+carries no separate total mean to check it against); when PS2_DEKO_PRESENTLOG was on too, the script checks the walkpart total
+median against the [present] period median, which is the reconcile bar (within 5 %). The three GPU waits are summed into one line, because together they are the answer to "is the
 walk waiting on the GPU or doing work".
 
 --aa compares boots by label: the mean [present] period of the boots labelled "on" minus those labelled "off" is the instrument's
