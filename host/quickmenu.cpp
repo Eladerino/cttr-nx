@@ -1824,7 +1824,9 @@ inline void build_static(Static &st, int s) {
     const double span = 6 * 8.0 * u + 16 - (8.0 - 5 - 1.55) * u;
     const double sx = (tx + 2 + nx_end + 16) / 2 - span / 2;
     const double cw = title(pen, sx, ty + 4, "CTTR", u, kGoldT, kGoldB);
+#ifndef __ANDROID__  // Android: CTTR plain, as in the standard look's header (the laurels and the subtitle keep their places)
     title(pen, sx + cw + 16, ty + 4, "NX", u, rgba(255, 120, 70, 255), kRed);
+#endif
     laurel(pen, nx_end + 16, ty + 30, true);
     pen.text(nx_end + 60, ty + 22, "OFFICIAL ENTRY - SETTINGS", kCream, true);
     // start lights, top right, and the flag beside them
@@ -2184,7 +2186,11 @@ void panel_body(Canvas &c, const Frame &f) {
 float header(Canvas &c, const Frame &f, const std::string &right) {
     const float u = f.u, cx = f.px + f.pad, cw = f.pw - 2 * f.pad, hy = f.py + 40 * u;
     const float w1 = c.text(cx, hy, "CTTR", 32, kTitle, 1.5f, true);
+#ifdef __ANDROID__
+    const float w2 = 0.0f;  // Android: the placement's name is CTTR, plain (NX is the Switch's codename; Brandon, Dec 28) — no second word, and the start lights move up beside the first
+#else
     const float w2 = c.text(cx + w1 + 10 * u, hy, "NX", 32, kOrange, 1.5f, true);
+#endif
     // the start lights after the title: a dark housing with three lamps (red, amber, green), each with a soft halo and a
     // small highlight, as on a starting gantry
     {
