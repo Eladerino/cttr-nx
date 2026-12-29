@@ -1387,6 +1387,14 @@ void resize_window(std::uint32_t width, std::uint32_t height) {
 #endif
 }
 
+void note_window(void *native, std::uint32_t width, std::uint32_t height) {
+#ifdef PS2_GPU
+    gpu::note_surface_window(native, width, height);
+#else
+    (void)native, (void)width, (void)height;
+#endif
+}
+
 double gpu_busy_ms() {
 #ifdef PS2_GPU
     return gpu::busy_ms();

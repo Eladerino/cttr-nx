@@ -142,6 +142,10 @@ struct WindowTarget {
 // Lets the WebGPU renderer present straight to a window or canvas instead of handing frames back.
 bool attach_window(const WindowTarget &target);
 void resize_window(std::uint32_t width, std::uint32_t height);
+// Tells the renderer the host window's current native window (Android: the ANativeWindow SDL
+// currently holds, which Android replaces under a running app on pause/resume). The surface
+// lifecycle in the renderer watches it for change; other platforms never call it.
+void note_window(void *native, std::uint32_t width, std::uint32_t height);
 bool present_frame();
 void init_graphics();
 void start_render_thread();

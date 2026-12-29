@@ -44,6 +44,7 @@ bool display(const DisplaySource &src, std::vector<std::uint32_t> &rgba, std::ui
 bool display_async(const DisplaySource &src, std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height);
 bool attach_surface(const SurfaceTarget &target);
 void resize_surface(std::uint32_t width, std::uint32_t height);
+void note_surface_window(void *native, std::uint32_t width, std::uint32_t height);
 bool has_surface();
 bool present(const DisplaySource &src);
 double busy_ms();

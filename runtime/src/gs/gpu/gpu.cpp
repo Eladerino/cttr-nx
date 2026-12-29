@@ -87,6 +87,11 @@ std::uint32_t g_surface_width = 0, g_surface_height = 0;
 WGPURenderPipeline g_blit = nullptr;
 WGPUBindGroup g_blit_group = nullptr;
 WGPUBuffer g_blit_params = nullptr;
+WGPUTextureFormat g_blit_format = WGPUTextureFormat_Undefined;  // the format g_blit (and the overlay's pipeline) was built for
+WGPUTextureFormat g_overlay_format = WGPUTextureFormat_Undefined;  // the format the overlay's pipeline was built for (make_overlay_pipeline)
+bool g_surface_presenter = false;  // a surface presenter is attached (set by a successful attach_surface, never cleared):
+                                   // has_surface()'s meaning. On Android the surface itself can die and be remade under
+                                   // the running game (the lifecycle below); the presenter — and the game's presents — go on.
 #endif  // !PS2_DEKO
 // The overlay (overlay.hpp): the quick menu's panel, drawn over the game's picture in the present pass with alpha blending. Its pixels
 // sit in a storage buffer like everything else here (no texture: the same code on every backend and in the browser build).
@@ -9071,11 +9076,13 @@ bool attach_surface(const SurfaceTarget &target) {
     return true;
 }
 void resize_surface(std::uint32_t, std::uint32_t) {}
+void note_surface_window(void *, std::uint32_t, std::uint32_t) {}  // the Android surface lifecycle is the wgpu presenter's; this backend's window is the console's own
 bool has_surface() { return dpres::g_swapchain != nullptr; }
 
 #else
 void configure_surface() {
     post::drain();  // no present of the old swap chain may be in flight
+    if (!g_surface) return;  // surfaceless (the Android lifecycle, below): the size stands recorded in g_surface_width/height, and the surface is configured when it is remade
     WGPUSurfaceConfiguration config = WGPU_SURFACE_CONFIGURATION_INIT;
     config.device = g_device;
     config.format = g_surface_format;
@@ -9105,14 +9112,35 @@ const char *present_mode_name(WGPUPresentMode mode) {
     }
 }
 
-bool attach_surface(const SurfaceTarget &target) {
-    if (g_mode != Mode::primary || !g_device) {
 #ifdef __ANDROID__
-        std::fprintf(stderr, "[gpu] attach_surface: mode is %d, device %s\n", static_cast<int>(g_mode), g_device ? "up" : "null");  // surface-probe: the attach's steps say why they stopped
+void note_surface_attached(void *native);  // the Android lifecycle's bookkeeping for a surface made here (defined with the lifecycle, below)
 #endif
-        return false;
-    }
+
+// Takes the overlay's GPU objects down whole (a surface remake whose format is not the one its
+// pipeline was built for). set_overlay remakes everything on the next panel: make_overlay_pipeline
+// for the pipeline and rect, its capacity branch for the pixels and the group.
+void drop_overlay_pipeline() {
+    if (g_overlay.group) wgpuBindGroupRelease(g_overlay.group), g_overlay.group = nullptr;
+    if (g_overlay.pipeline) wgpuRenderPipelineRelease(g_overlay.pipeline), g_overlay.pipeline = nullptr;
+    if (g_overlay.layout) wgpuBindGroupLayoutRelease(g_overlay.layout), g_overlay.layout = nullptr;
+    if (g_overlay.pixels) wgpuBufferRelease(g_overlay.pixels), g_overlay.pixels = nullptr;
+    if (g_overlay.rect) wgpuBufferRelease(g_overlay.rect), g_overlay.rect = nullptr;
+    g_overlay.capacity = 0;
+    g_overlay.on = false;
+}
+
+// Makes (or remakes) the surface on the target's window: the surface object, the format and present
+// mode the capabilities offer, the configure, and the blit pipeline that puts the painter's picture
+// into the swap chain. attach_surface calls it for the first surface; the Android lifecycle calls it
+// again when the window under the running game was replaced. Blit objects from an earlier surface go
+// first, and if the new surface's format is not the one the overlay's pipeline was built for, the
+// overlay is dropped whole (set_overlay remakes it for the next panel).
+bool build_surface(const SurfaceTarget &target) {
     post::drain();
+    if (g_surface) wgpuSurfaceRelease(g_surface), g_surface = nullptr;
+    if (g_blit_group) wgpuBindGroupRelease(g_blit_group), g_blit_group = nullptr;
+    if (g_blit) wgpuRenderPipelineRelease(g_blit), g_blit = nullptr;
+    if (g_blit_params) wgpuBufferRelease(g_blit_params), g_blit_params = nullptr;
     WGPUSurfaceDescriptor sd = WGPU_SURFACE_DESCRIPTOR_INIT;
 #ifdef __EMSCRIPTEN__
     WGPUEmscriptenSurfaceSourceCanvasHTMLSelector canvas = WGPU_EMSCRIPTEN_SURFACE_SOURCE_CANVAS_HTML_SELECTOR_INIT;
@@ -9253,20 +9281,37 @@ bool attach_surface(const SurfaceTarget &target) {
     bd.entries = be;
     g_blit_group = wgpuDeviceCreateBindGroup(g_device, &bd);
     wgpuBindGroupLayoutRelease(layout);
+    g_blit_format = g_surface_format;
+    if (g_overlay.pipeline && g_overlay_format != g_surface_format) drop_overlay_pipeline();
 #ifdef __ANDROID__
     if (!g_blit) std::fprintf(stderr, "[gpu] attach_surface: the surface blit pipeline did not build\n");  // surface-probe, as above
 #endif
     return g_blit != nullptr;
 }
 
-void resize_surface(std::uint32_t width, std::uint32_t height) {
-    if (!g_surface || (width == g_surface_width && height == g_surface_height)) return;
-    g_surface_width = width;
-    g_surface_height = height;
-    configure_surface();
+bool attach_surface(const SurfaceTarget &target) {
+    if (g_mode != Mode::primary || !g_device) {
+#ifdef __ANDROID__
+        std::fprintf(stderr, "[gpu] attach_surface: mode is %d, device %s\n", static_cast<int>(g_mode), g_device ? "up" : "null");  // surface-probe: the attach's steps say why they stopped
+#endif
+        return false;
+    }
+    if (!build_surface(target)) return false;
+    g_surface_presenter = true;
+#ifdef __ANDROID__
+    note_surface_attached(target.surface);
+#endif
+    return true;
 }
 
-bool has_surface() { return g_surface != nullptr; }
+void resize_surface(std::uint32_t width, std::uint32_t height) {
+    if (width == g_surface_width && height == g_surface_height) return;
+    g_surface_width = width;
+    g_surface_height = height;
+    if (g_surface) configure_surface();  // surfaceless (the Android lifecycle): the size stands recorded, and the remake configures with it
+}
+
+bool has_surface() { return g_surface_presenter; }
 
 // PS2_PRESENT_LOG=1: once a second, where the window thread spent its time handing pictures to the screen (milliseconds per picture).
 // "acquire" is the wait for the next picture of the swap chain: it is long when the graphics chip is still busy with the earlier ones.
@@ -9345,7 +9390,102 @@ bool note_acquire(unsigned status, double ms) {
                          success ? "" : ": this picture is dropped", reconfigure ? ", the swap chain is made again" : "");
         ++problems;
     }
+#ifdef __ANDROID__
+    if (status == WGPUSurfaceGetCurrentTextureStatus_SuccessSuboptimal) {
+        // On Android a suboptimal picture is the steady state, not a fault (the surface's rotation never
+        // matches the compositor's): it is logged, throttled like the problems, and the swap chain is
+        // never remade for it. (Above, success already keeps it from counting as a problem.)
+        static unsigned suboptimal = 0;
+        if (suboptimal < 20 || suboptimal % 100 == 0)
+            std::fprintf(stderr, "[present] getting the next screen picture: status SuccessSuboptimal after %.0f ms (suboptimal %u): the picture is shown, the swap chain is not remade\n", ms, suboptimal + 1);
+        ++suboptimal;
+    }
+#endif
     return reconfigure;
+}
+
+#ifdef __ANDROID__
+// --- the Android surface lifecycle ---
+// Android takes the native window away under a running app (pause, rotation, a surface change) and
+// hands back a different one; a wgpu surface made on the old window is dead from that moment, and no
+// in-place reconfigure revives it. The shape follows the surveyed Android ports (the SafeHouse
+// survey, Dec 28): the platform side watches the window, the presenter polls. The host reports the
+// native window SDL currently holds on every window tick (note_surface_window, through window.cpp);
+// the poll at the head of every present compares it with the window the live surface was made from.
+// A changed window (or an acquire that answers Outdated, Lost or Error) drops the surface; while
+// there is none, presents draw and submit as usual and only the screen misses the pictures — the
+// game never waits on a surface. A dead surface is remade from the host's current window, retried
+// at most every so many presents (30 after a failure, doubling to 600), counted in presents like
+// the surveyed ports count frames.
+void *g_surface_native = nullptr;        // the ANativeWindow the live surface was made from
+void *g_host_native = nullptr;           // the newest native window the host reported
+std::uint32_t g_host_width = 0, g_host_height = 0;  // and its size, for the remake's target
+std::uint64_t g_surface_generation = 0;  // bumped at every successful surface (re)creation
+bool g_surface_dead = false;             // the surface is gone (or its window was replaced)
+unsigned g_surface_retry = 0;            // presents to wait before the next remake attempt
+unsigned g_surface_backoff = 30;         // the wait after a failed remake, doubling to the cap
+constexpr unsigned kSurfaceBackoffMax = 600;
+
+void drop_surface() {
+    if (!g_surface) return;
+    post::drain();  // no present of the old swap chain may be in flight
+    wgpuSurfaceRelease(g_surface);
+    g_surface = nullptr;
+}
+
+void surface_lost(const char *why) {
+    if (!g_surface && g_surface_dead) return;  // already mourned
+    drop_surface();
+    g_surface_native = nullptr;
+    g_surface_dead = true;
+    g_surface_retry = 0;  // the first remake is tried at the next present
+    g_surface_backoff = 30;
+    std::fprintf(stderr, "[gpu] the surface is gone (%s): the game goes on without presenting until the window is back\n", why);
+}
+
+void surface_poll() {
+    if (!g_surface_presenter) return;
+    if (g_surface && g_host_native && g_host_native != g_surface_native) surface_lost("the window was replaced");
+    if (!g_surface_dead) return;
+    if (!g_host_native) return;  // no window yet: stay surfaceless
+    if (g_surface_retry) {
+        --g_surface_retry;
+        return;
+    }
+    SurfaceTarget target{};
+    target.kind = SurfaceTarget::Android;
+    target.surface = g_host_native;
+    target.width = g_host_width ? g_host_width : g_surface_width;
+    target.height = g_host_height ? g_host_height : g_surface_height;
+    if (build_surface(target)) {
+        g_surface_native = g_host_native;
+        g_surface_dead = false;
+        g_surface_backoff = 30;
+        std::fprintf(stderr, "[gpu] the surface is remade for the new window (generation %llu, %ux%u): presenting again\n",
+                     static_cast<unsigned long long>(++g_surface_generation), target.width, target.height);
+    } else {
+        g_surface_retry = g_surface_backoff;
+        std::fprintf(stderr, "[gpu] remaking the surface failed: trying again in %u presents\n", g_surface_backoff);
+        g_surface_backoff = std::min(g_surface_backoff * 2, kSurfaceBackoffMax);
+    }
+}
+
+void note_surface_attached(void *native) {
+    g_surface_native = native;
+    g_host_native = native;
+    g_surface_dead = false;
+    std::fprintf(stderr, "[gpu] surface generation %llu\n", static_cast<unsigned long long>(++g_surface_generation));
+}
+#endif  // __ANDROID__
+
+void note_surface_window(void *native, std::uint32_t width, std::uint32_t height) {
+#ifdef __ANDROID__
+    g_host_native = native;
+    g_host_width = width;
+    g_host_height = height;
+#else
+    (void)native, (void)width, (void)height;
+#endif
 }
 
 // PS2_PRESENT_FAKE=<status>:<n> (a test aid) makes every n-th picture answer with that status number (3 Timeout, 4 Outdated, 5 Lost,
@@ -9476,7 +9616,12 @@ bool present(const DisplaySource &src) {
 }
 #else
 bool present(const DisplaySource &src) {
+#ifdef __ANDROID__
+    surface_poll();
+    if (!g_surface && !g_surface_presenter) return false;  // surfaceless with a presenter (the lifecycle) goes on below: the frame is drawn and submitted, only the screen misses it
+#else
     if (!g_surface) return false;
+#endif
     static PresentLog log;
     const double flush0 = log.flush, acquire0 = log.acquire, submit0 = log.submit, present0 = log.present;
     if (log.on) log.mark = PresentLog::Clock::now();
@@ -9498,6 +9643,10 @@ bool present(const DisplaySource &src) {
     g_last_width = src.width;
     g_last_height = src.height;
     if (log.on) log.lap(log.flush);
+    if (!g_surface) {  // surfaceless (the Android lifecycle; the head above lets it through only there)
+        submit();      // the chip still gets the work; only the screen misses this picture
+        return true;
+    }
     static FakeStatus fake;
     WGPUSurfaceTexture st = WGPU_SURFACE_TEXTURE_INIT;
     const auto acquire_from = PresentLog::Clock::now();
@@ -9516,7 +9665,16 @@ bool present(const DisplaySource &src) {
     if (st.status != WGPUSurfaceGetCurrentTextureStatus_SuccessOptimal && st.status != WGPUSurfaceGetCurrentTextureStatus_SuccessSuboptimal) {
         if (st.texture) wgpuTextureRelease(st.texture);
         submit();  // the chip still gets the work; only the screen misses this picture
-        if (reconfigure) configure_surface();
+        if (reconfigure) {
+#ifdef __ANDROID__
+            if (st.status == WGPUSurfaceGetCurrentTextureStatus_Outdated || st.status == WGPUSurfaceGetCurrentTextureStatus_Lost || st.status == WGPUSurfaceGetCurrentTextureStatus_Error)
+                surface_lost(acquire_status_name(st.status));  // an in-place configure cannot revive a dead window's surface; the lifecycle remakes it from the host's current window
+            else
+                configure_surface();
+#else
+            configure_surface();
+#endif
+        }
         return true;
     }
     WGPUTextureView target = wgpuTextureCreateView(st.texture, nullptr);
@@ -9636,6 +9794,7 @@ bool make_overlay_pipeline() {
     wgpuShaderModuleRelease(module);
     wgpuPipelineLayoutRelease(pipeline_layout);
     g_overlay.rect = make_buffer(16, WGPUBufferUsage_Uniform | WGPUBufferUsage_CopyDst);
+    g_overlay_format = g_surface_format;
     if (!g_overlay.pipeline) std::fprintf(stderr, "[gpu] cannot make the overlay's pipeline: the quick menu is not shown\n");
     return g_overlay.pipeline != nullptr;
 }
@@ -9765,6 +9924,9 @@ bool present_again() {
 
 #else
 bool present_again() {
+#ifdef __ANDROID__
+    surface_poll();  // the menu can be up across a pause/resume: the surface may need remaking before the redraw
+#endif
     if (!g_surface || !g_have_previous) return false;
     post::drain();
     // the same picture as the last present (its fields are still in the scratch buffer: the game draws nothing while it waits), with the
@@ -9778,7 +9940,13 @@ bool present_again() {
     wgpuSurfaceGetCurrentTexture(g_surface, &st);
     if (st.status != WGPUSurfaceGetCurrentTextureStatus_SuccessOptimal && st.status != WGPUSurfaceGetCurrentTextureStatus_SuccessSuboptimal) {
         if (st.texture) wgpuTextureRelease(st.texture);
-        if (st.status == WGPUSurfaceGetCurrentTextureStatus_Outdated || st.status == WGPUSurfaceGetCurrentTextureStatus_Lost) configure_surface();
+        if (st.status == WGPUSurfaceGetCurrentTextureStatus_Outdated || st.status == WGPUSurfaceGetCurrentTextureStatus_Lost) {
+#ifdef __ANDROID__
+            surface_lost(acquire_status_name(st.status));  // as in present(): the lifecycle remakes it, an in-place configure cannot
+#else
+            configure_surface();
+#endif
+        }
         return false;
     }
     WGPUTextureView target = wgpuTextureCreateView(st.texture, nullptr);

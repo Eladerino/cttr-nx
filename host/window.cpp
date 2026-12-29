@@ -2169,6 +2169,22 @@ void poll() {
     }
     window_stage("reading the controllers");
     const auto after_events = ps2::hitch::on() ? ps2::hitch::Clock::now() : ps2::hitch::Clock::time_point{};
+#ifdef __ANDROID__
+    // The surface lifecycle's eyes: Android replaces the native window under a running app
+    // (pause/resume, rotation), and SDL holds the current one. Reporting it every tick is a
+    // pointer compare in the renderer; a changed pointer is what tells the presenter its
+    // surface is gone and a new one can be made. Only in surface mode: in the SDL-renderer
+    // mode there is no surface to watch.
+    if (g_gpu_present) {
+        SDL_SysWMinfo info;
+        SDL_VERSION(&info.version);
+        if (SDL_GetWindowWMInfo(g_window, &info) && info.subsystem == SDL_SYSWM_ANDROID) {
+            int w = 0, h = 0;
+            SDL_GetWindowSizeInPixels(g_window, &w, &h);
+            ps2::note_window(info.info.android.window, static_cast<std::uint32_t>(w), static_cast<std::uint32_t>(h));
+        }
+    }
+#endif
     route_pads();
     poll_port(0);
     poll_port(1);
@@ -2739,10 +2755,11 @@ bool open_window(bool fullscreen) {
     g_sharp_next = g_sharp_locked ? g_sharp_now : (g_keys.sharp_2d >= 0 ? g_keys.sharp_2d : g_sharp_now);
     Uint32 flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI | (fullscreen ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0u);
 #ifdef __ANDROID__
-    // Surface probe (PS2_ANDROID_SURFACE, forwarded by android_entry): SDL's Android driver connects the window to EGL
-    // when it is created, and Vulkan's one-consumer rule then refuses Dawn's surface on the same native window
-    // (VK_ERROR_NATIVE_WINDOW_IN_USE_KHR in Dawn's log). Asking SDL for a Vulkan window leaves the window
-    // unconnected, so Dawn can take it. Only for the probe's runs; the shipped Android window is unchanged.
+    // Surface mode (PS2_ANDROID_SURFACE, set by android_entry; the Android default): SDL's Android driver connects
+    // the window to EGL when it is created, and Vulkan's one-consumer rule then refuses Dawn's surface on the same
+    // native window (VK_ERROR_NATIVE_WINDOW_IN_USE_KHR in Dawn's log, the surface probe, Dec 28). Asking SDL for a
+    // Vulkan window leaves the window unconnected, so Dawn can take it. The flag rides with surface mode
+    // permanently: it is simply how a Vulkan window is made (the surveyed Android ports do the same).
     if (std::getenv("PS2_ANDROID_SURFACE")) flags |= SDL_WINDOW_VULKAN;
 #endif
 #ifdef __APPLE__
