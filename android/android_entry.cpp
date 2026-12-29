@@ -258,7 +258,11 @@ extern "C" int SDL_main(int, char **) {
     // docs/speed.md). Without a forward, a config line naming them silently does nothing on the
     // phone (the w8 pass's first Fifo/Mailbox runs measured the default twice before this was
     // spotted in their logs). Forward both; no line keeps the surface's own choice.
-    for (const char *name : {"PS2_PRESENT_MODE", "PS2_FRAME_LATENCY"}) {
+    // PS2_GPU_STAT rides the same loop: hwstat.cpp reads it with std::getenv, and the quick
+    // menu's GPU statistics row writes it to config.txt on Android — without a forward that row
+    // silently does nothing on the phone too (the w8 pass's first GPU-stats run logged no stats
+    // before this was spotted).
+    for (const char *name : {"PS2_PRESENT_MODE", "PS2_FRAME_LATENCY", "PS2_GPU_STAT"}) {
         if (FILE *f = std::fopen(config.c_str(), "r")) {
             char line[256];
             const std::string key = std::string(name) + "=";
