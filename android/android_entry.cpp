@@ -253,6 +253,29 @@ extern "C" int SDL_main(int, char **) {
         std::fclose(f);
     }
 
+    // The present-mode and frame-latency switches, the same way a third time: build_surface reads
+    // PS2_PRESENT_MODE and PS2_FRAME_LATENCY with os::env (the tree's present experiments,
+    // docs/speed.md). Without a forward, a config line naming them silently does nothing on the
+    // phone (the w8 pass's first Fifo/Mailbox runs measured the default twice before this was
+    // spotted in their logs). Forward both; no line keeps the surface's own choice.
+    for (const char *name : {"PS2_PRESENT_MODE", "PS2_FRAME_LATENCY"}) {
+        if (FILE *f = std::fopen(config.c_str(), "r")) {
+            char line[256];
+            const std::string key = std::string(name) + "=";
+            while (std::fgets(line, sizeof line, f)) {
+                if (std::strncmp(line, key.c_str(), key.size()) != 0) continue;
+                std::string value(line + key.size());
+                while (!value.empty() && (value.back() == '\n' || value.back() == '\r' || value.back() == ' ' || value.back() == '\t')) value.pop_back();
+                if (!value.empty()) {
+                    setenv(name, value.c_str(), 1);
+                    std::fprintf(stderr, "[cttr-android] %s=%s (from config.txt)\n", name, value.c_str());
+                }
+                break;
+            }
+            std::fclose(f);
+        }
+    }
+
     g_args = {base + "/cttr-nx",
               game + "/patched/SLUS_211.91",
               "--disc", game + "/disc.iso",
