@@ -206,6 +206,7 @@ struct Command {
     bool mip = false;  // kRaster only: the batch carries a mipmap table, so it needs the draw program built with HAS_MIP (g_raster_mip)
     bool lite = false;  // kRaster only: every setup is a PSMCT32 frame without DATE/DATM/ATE/PABE/FBA/AEM (raster_lite can draw it)
     bool tc = false;    // kRaster only: lite, and the depth buffer is one 32-bit word per pixel (or untested): raster_tc can draw it
+    bool packed = false;  // kUpload only: most of its texels are 4- or 8-bit, so it runs the program that writes those a word at a time (upload_packed in gs.wgsl)
 };
 
 // The program a draw command runs. A batch with a mipmap table runs the HAS_MIP program, and waits here, once, until it is built.
@@ -232,6 +233,7 @@ DkShader *pipeline_of(const Command &c) {
 
 #else
 WGPUComputePipeline pipeline_of(const Command &c) {
+    if (c.packed && g_upload_packed) return g_upload_packed;
     if (!c.mip || c.pipeline != kRaster) return g_pipelines[c.pipeline];
     if (!g_raster_mip_ready.load(std::memory_order_acquire)) {
         std::lock_guard<std::mutex> lock(g_raster_mip_lock);
@@ -2055,6 +2057,13 @@ void emit_pre() {
             ++j;
         }
         const std::uint32_t count = static_cast<std::uint32_t>(j - i);
+        std::uint64_t texels = 0, narrow = 0;  // the group's texels, and those of its 4- and 8-bit textures (PSMT8, PSMT4)
+        if (!clut)
+            for (std::size_t k = i; k < j; ++k) {
+                texels += g_pre[k].rec[7];
+                if (g_pre[k].rec[2] == 0x13u || g_pre[k].rec[2] == 0x14u) narrow += g_pre[k].rec[7];
+            }
+        const bool packed = g_upload_packed_on && narrow * 2 > texels;
         std::uint32_t *records = g_arena.grow(count * 12u);
         const std::uint32_t offset = static_cast<std::uint32_t>(records - g_arena.data());
         std::uint32_t total = 0;
@@ -2072,6 +2081,7 @@ void emit_pre() {
         const std::size_t before = g_commands.size();
         if (clut) g_commands.push_back({kLoadClut, (count + 15) / 16, 1, push_params({offset, count})});  // one workgroup per 16 palette loads (CLUT_CHUNK in gs.wgsl)
         else dispatch_linear(kUpload, total, push_params({offset, count, total}));
+        if (packed && g_commands.size() > before) g_commands.back().packed = true;  // pipeline_of runs this command on upload_packed instead
         if (g_bench.capturing && hw::enabled() && g_commands.size() > before) {
             Range both;
             for (std::size_t k = i; k < j; ++k) both.add(g_pre[k].range.lo, g_pre[k].range.hi);
@@ -8245,11 +8255,11 @@ bool init(Mode m) {
     const int scale = static_cast<int>(g_scale), tile = g_tile;
     const std::uint32_t sharp = g_sharp_2d;
     // `mip`: the draw program that reads mipmap levels (HAS_MIP in gs.wgsl); without it the program is the plain one
-    auto make_pipeline = [=](int entry, bool mip) {
+    auto make_pipeline = [=](const char *name, bool mip) {
         WGPUComputePipelineDescriptor cd = WGPU_COMPUTE_PIPELINE_DESCRIPTOR_INIT;
         cd.layout = g_pipeline_layout;
         cd.compute.module = module;
-        cd.compute.entryPoint = view(kEntryPoints[entry]);
+        cd.compute.entryPoint = view(name);
         // a shader loaded with PS2_GS_SHADER may lack the later constants; each is listed only when the shader declares it
         WGPUConstantEntry constants[5];
         std::size_t count = 0;
@@ -8286,7 +8296,7 @@ bool init(Mode m) {
     };
     const auto build_mip = [make_pipeline, release_module]() {
         const auto start = std::chrono::steady_clock::now();
-        g_raster_mip = make_pipeline(kRaster, true);
+        g_raster_mip = make_pipeline(kEntryPoints[kRaster], true);
         std::fprintf(stderr, "[gpu] mipmap draw program %s in %.0f ms\n", g_raster_mip ? "compiled" : "FAILED (levels are ignored)", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
         release_module();
     };
@@ -8297,9 +8307,12 @@ bool init(Mode m) {
     }
 #endif
     for (int i = 0; i < kPipelines; ++i) {
-        g_pipelines[i] = make_pipeline(i, false);
+        g_pipelines[i] = make_pipeline(kEntryPoints[i], false);
         if (!g_pipelines[i]) return false;
     }
+    // upload_packed (gs.wgsl): the upload program that writes 4- and 8-bit texels a word at a time. Built only when the
+    // shader declares it: a file loaded with PS2_GS_SHADER may predate it, and the plain program then serves every upload.
+    if (shader_text.empty() || shader_text.find("fn upload_packed(") != std::string::npos) g_upload_packed = make_pipeline("upload_packed", false);
     std::fprintf(stderr, "[gpu] %d shaders compiled in %.0f ms\n", kPipelines, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - compile_start).count());
 #ifdef __EMSCRIPTEN__
     if (has_mip) build_mip();  // the browser build has no threads

@@ -285,8 +285,12 @@ fn cache_bits_at(offset: u32, bit: u32, count: u32) -> u32 {
 }
 
 
-@compute @workgroup_size(64)
-fn upload(@builtin(global_invocation_id) gid: vec3<u32>) {
+// One upload command: records of 12 words (prm(0) where, prm(1) how many), one thread per texel in the order the texels
+// arrive. `whole_words`: rectangles of 4- and 8-bit texels that fill whole words are written a word at a time instead, one
+// thread per word. Two programs instead of a test in one: the packed code doubles the program, which costs the uploads
+// that never take it (ps22switch measured 1.2 ms of GPU time a frame for such a game on the Switch), so gpu.cpp sends a
+// command whose texels are mostly 4- or 8-bit to upload_packed and the rest to upload. Both write the same words.
+fn upload_run(gid: vec3<u32>, whole_words: bool) {
     let i = gid.x + gid.y * 64u * 1024u;
     if (i >= prm(2u)) {
         return;
@@ -305,9 +309,82 @@ fn upload(@builtin(global_invocation_id) gid: vec3<u32>) {
     let r = records + lo * 12u;
     let k = i - data[r + 11u];
     let rrw = data[r + 5u];
-    let p = data[r + 6u] + k;
+    let done = data[r + 6u];
+    let p = done + k;
     let x = (data[r + 3u] + p % rrw) & 0x7FFu;
     let y = (data[r + 4u] + p / rrw) & 0x7FFu;
+    let psm = data[r + 2u];
+    if (whole_words && SCALE == 1u) {
+        // A word of an 8-bit texture holds four texels: this one, the one four across and two rows down, and the two eight
+        // across from those (the order locate() gives the four bytes of a word; checked against the table build in gs.cpp).
+        // A word of a 4-bit texture holds eight, the same four places and their sixteen- and twenty-four-across copies.
+        // Only the thread at a word's first texel writes it, with every texel read out of the source in the word's order.
+        // The record's own numbers must promise that every word the command touches is whole: the rectangle starts on a
+        // word column and a four-row line, its width is a whole number of words, and the part of the transfer this record
+        // carries starts and ends on a four-row line, so no thread writes a word another record owns the rest of.
+        let sax = data[r + 3u];
+        let say = data[r + 4u];
+        let pixels = data[r + 7u];
+        let from_cache = (data[r + 10u] & 0x80000000u) != 0u;
+        if (psm == 0x13u && (sax & 15u) == 0u && (say & 3u) == 0u && (rrw & 15u) == 0u &&
+            (done % (4u * rrw)) == 0u && (pixels % (4u * rrw)) == 0u && sax + rrw <= 2048u && say + (done + pixels) / rrw <= 2048u) {
+            if ((x & 8u) != 0u || (y & 2u) != 0u) {
+                return;
+            }
+            let dx = x - sax;
+            let dy = y - say;
+            let a = dy * rrw + dx - done;
+            let b = (dy + 2u) * rrw + (dx ^ 4u) - done;
+            var packed = 0u;
+            if (from_cache) {
+                packed = cache_bits_at(data[r + 8u], data[r + 9u] + a * 8u, 8u) |
+                         (cache_bits_at(data[r + 8u], data[r + 9u] + b * 8u, 8u) << 8u) |
+                         (cache_bits_at(data[r + 8u], data[r + 9u] + (a + 8u) * 8u, 8u) << 16u) |
+                         (cache_bits_at(data[r + 8u], data[r + 9u] + (b + 8u) * 8u, 8u) << 24u);
+            } else {
+                packed = bits_at(data[r + 8u], data[r + 9u] + a * 8u, 8u) |
+                         (bits_at(data[r + 8u], data[r + 9u] + b * 8u, 8u) << 8u) |
+                         (bits_at(data[r + 8u], data[r + 9u] + (a + 8u) * 8u, 8u) << 16u) |
+                         (bits_at(data[r + 8u], data[r + 9u] + (b + 8u) * 8u, 8u) << 24u);
+            }
+            let l = locate(psm, data[r], data[r + 1u], x, y);
+            atomicStore(&vram[l.word], packed);
+            return;
+        }
+        if (psm == 0x14u && (sax & 31u) == 0u && (say & 3u) == 0u && (rrw & 31u) == 0u &&
+            (done % (4u * rrw)) == 0u && (pixels % (4u * rrw)) == 0u && sax + rrw <= 2048u && say + (done + pixels) / rrw <= 2048u) {
+            if ((x & 0x18u) != 0u || (y & 2u) != 0u) {
+                return;
+            }
+            let dx = x - sax;
+            let dy = y - say;
+            let a = dy * rrw + dx - done;
+            let b = (dy + 2u) * rrw + (dx ^ 4u) - done;
+            var packed = 0u;
+            if (from_cache) {
+                packed = cache_bits_at(data[r + 8u], data[r + 9u] + a * 4u, 4u) |
+                         (cache_bits_at(data[r + 8u], data[r + 9u] + b * 4u, 4u) << 4u) |
+                         (cache_bits_at(data[r + 8u], data[r + 9u] + (a + 8u) * 4u, 4u) << 8u) |
+                         (cache_bits_at(data[r + 8u], data[r + 9u] + (b + 8u) * 4u, 4u) << 12u) |
+                         (cache_bits_at(data[r + 8u], data[r + 9u] + (a + 16u) * 4u, 4u) << 16u) |
+                         (cache_bits_at(data[r + 8u], data[r + 9u] + (b + 16u) * 4u, 4u) << 20u) |
+                         (cache_bits_at(data[r + 8u], data[r + 9u] + (a + 24u) * 4u, 4u) << 24u) |
+                         (cache_bits_at(data[r + 8u], data[r + 9u] + (b + 24u) * 4u, 4u) << 28u);
+            } else {
+                packed = bits_at(data[r + 8u], data[r + 9u] + a * 4u, 4u) |
+                         (bits_at(data[r + 8u], data[r + 9u] + b * 4u, 4u) << 4u) |
+                         (bits_at(data[r + 8u], data[r + 9u] + (a + 8u) * 4u, 4u) << 8u) |
+                         (bits_at(data[r + 8u], data[r + 9u] + (b + 8u) * 4u, 4u) << 12u) |
+                         (bits_at(data[r + 8u], data[r + 9u] + (a + 16u) * 4u, 4u) << 16u) |
+                         (bits_at(data[r + 8u], data[r + 9u] + (b + 16u) * 4u, 4u) << 20u) |
+                         (bits_at(data[r + 8u], data[r + 9u] + (a + 24u) * 4u, 4u) << 24u) |
+                         (bits_at(data[r + 8u], data[r + 9u] + (b + 24u) * 4u, 4u) << 28u);
+            }
+            let l = locate(psm, data[r], data[r + 1u], x, y);
+            atomicStore(&vram[l.word], packed);
+            return;
+        }
+    }
     let bpp = data[r + 10u] & 0xFFu;
     var v = 0u;
     if ((data[r + 10u] & 0x80000000u) != 0u) {
@@ -315,7 +392,6 @@ fn upload(@builtin(global_invocation_id) gid: vec3<u32>) {
     } else {
         v = bits_at(data[r + 8u], data[r + 9u] + k * bpp, bpp);
     }
-    let psm = data[r + 2u];
     // A depth buffer that is put back as it was read (Digital Devil Saga reads its depth and writes it back in every frame)
     // keeps its finer samples: a read gives the first sample of each pixel, and a write of that same value would otherwise
     // replace the finer depth of a scaled picture with one value per pixel, and the shapes drawn against it afterwards (lights
@@ -327,6 +403,16 @@ fn upload(@builtin(global_invocation_id) gid: vec3<u32>) {
         }
     }
     write_pixel(psm, data[r], data[r + 1u], x, y, v);
+}
+
+@compute @workgroup_size(64)
+fn upload(@builtin(global_invocation_id) gid: vec3<u32>) {
+    upload_run(gid, false);
+}
+
+@compute @workgroup_size(64)
+fn upload_packed(@builtin(global_invocation_id) gid: vec3<u32>) {
+    upload_run(gid, true);
 }
 
 @compute @workgroup_size(64)
