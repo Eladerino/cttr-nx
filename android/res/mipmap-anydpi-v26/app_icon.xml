@@ -4,12 +4,12 @@
   full X brace in the crate — "E, but have an x in the box, not just the one
   line diagonally"). An original code-drawn plank crate with the port's
   yellow tyre in front at its lower-right corner, on the Signboard plank
-  background. The layers are 432x432 (xxxhdpi); the legacy ic_launcher.png
+  background. The layers are 432x432 (xxxhdpi); the legacy app_icon.png
   at each density serves launchers below API 26. build-apk.sh compiles
   android/res after SDL's own resources, so this icon replaces the SDL
   stock one the M1 package shipped.
 -->
 <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
-    <background android:drawable="@mipmap/ic_launcher_background" />
-    <foreground android:drawable="@mipmap/ic_launcher_foreground" />
+    <background android:drawable="@mipmap/app_icon_background" />
+    <foreground android:drawable="@mipmap/app_icon_foreground" />
 </adaptive-icon>
