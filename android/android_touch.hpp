@@ -50,8 +50,11 @@ bool menu_open();
 // The settings the native side owns (keys.ini, through window.cpp's g_keys).
 // window.cpp publishes them at load and whenever a touch row changes; the
 // publish bumps the revision when a value actually moved, and the app polls
-// by revision (SPM's nativeTouchSettings shape).
-void publish_settings(bool on, int right_mode, int opacity);
+// by revision (SPM's nativeTouchSettings shape). The controller flag is not
+// a setting: it is whether a real controller is on the first port right
+// now, published as it comes and goes, so the app can put the pad's
+// controls away while one is in use (its menu button stays).
+void publish_settings(bool on, int right_mode, int opacity, bool controller);
 unsigned settings_revision();
 
 // What the menu asks the app to do, picked up by the app's poll (SPM's

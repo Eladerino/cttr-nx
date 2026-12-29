@@ -47,8 +47,9 @@ public class CttrActivity extends SDLActivity implements TouchPadView.Out {
     private native void nativeMenuTouch(float fx, float fy);
     private native void nativeMenuScroll(int steps);
     private native boolean nativeMenuOpen();
-    /** {on, rightMode, opacity, revision} when the settings changed
-     *  since `revision`, else null. */
+    /** {on, rightMode, opacity, controllerInUse, revision} when the
+     *  settings changed since `revision`, else null. (An older library
+     *  sends four values, revision last and no controller flag.) */
     private native int[] nativeTouchSettings(int revision);
     /** A queued request from the native menu (1 = open the layout
      *  editor), or 0. */
@@ -60,6 +61,8 @@ public class CttrActivity extends SDLActivity implements TouchPadView.Out {
     private final Handler mUi = new Handler(Looper.getMainLooper());
     private int mSeenRevision = -1;
     private boolean mMenuOpen = false;
+    private boolean mTouchOn = true;     // the menu's own Touch controls setting
+    private boolean mController = false; // a real controller is on the first port
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -103,9 +106,15 @@ public class CttrActivity extends SDLActivity implements TouchPadView.Out {
             if (mPad != null) {
                 try {
                     int[] s = nativeTouchSettings(mSeenRevision);
-                    if (s != null && s.length == 4) {
-                        mSeenRevision = s[3];
-                        mPad.showControls(s[0] != 0);
+                    if (s != null && s.length >= 4) {
+                        mSeenRevision = s[s.length - 1];
+                        mTouchOn = s[0] != 0;
+                        if (s.length >= 5) mController = s[3] != 0;
+                        // The pad's controls stand down while a real controller is in use
+                        // (the menu button stays, so the menu is never out of reach); the
+                        // player's own Touch setting is kept apart, so unplugging the
+                        // controller brings the pad back exactly as they left it.
+                        mPad.showControls(mTouchOn && !mController);
                         mPad.setRightMode(s[1]);
                         mPad.setOpacity(s[2]);
                     }

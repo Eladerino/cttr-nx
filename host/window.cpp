@@ -675,7 +675,7 @@ void load_keys() {
 #endif
     ps2::texswap::set_layout(g_keys.button_layout, ps2::g_ram, ps2::kRamSize);
 #ifdef __ANDROID__
-    android_touch::publish_settings(g_keys.touch_on != 0, g_keys.touch_right, g_keys.touch_opacity);  // the app reads the pad's settings from here
+    android_touch::publish_settings(g_keys.touch_on != 0, g_keys.touch_right, g_keys.touch_opacity, g_pads[0] != nullptr);  // the app reads the pad's settings from here
 #endif
     if (!g_look_forced && config.look >= 0) g_look = config.look;
     g_keys.look = g_look;
@@ -1012,6 +1012,12 @@ void poll_port(int port) {
         stick(SDL_CONTROLLER_AXIS_RIGHTX, SDL_CONTROLLER_AXIS_RIGHTY, true, rx, ry);
     }
 #ifdef __ANDROID__
+    if (port == 0) {
+        // A controller coming or going is published like a setting, so the app can put the pad's
+        // controls away while one is in use (and bring them back when it goes). The publish
+        // itself notices whether anything moved, so calling it every poll costs four loads.
+        android_touch::publish_settings(g_keys.touch_on != 0, g_keys.touch_right, g_keys.touch_opacity, g_pads[0] != nullptr);
+    }
     if (port == 0 && g_keys.touch_on) {
         // The touch pad (android/android_touch.cpp), merged into this port beside the controller, as SPM's
         // seam merges its pad into its runtime's pad path: the game cannot tell the two apart. Its buttons
@@ -1559,12 +1565,12 @@ void menu_command(quickmenu::Command c, int step) {
     case Command::touch_on:
         g_keys.touch_on = g_keys.touch_on ? 0 : 1;
         rewrite_keys_file([](const std::string &t) { return keymap::with_touch(t, g_keys.touch_on); }, "touch controls");
-        android_touch::publish_settings(g_keys.touch_on != 0, g_keys.touch_right, g_keys.touch_opacity);
+        android_touch::publish_settings(g_keys.touch_on != 0, g_keys.touch_right, g_keys.touch_opacity, g_pads[0] != nullptr);
         break;
     case Command::touch_right:
         g_keys.touch_right = (g_keys.touch_right + (step < 0 ? 2 : 1)) % 3;
         rewrite_keys_file([](const std::string &t) { return keymap::with_touch_right(t, g_keys.touch_right); }, "touch right side");
-        android_touch::publish_settings(g_keys.touch_on != 0, g_keys.touch_right, g_keys.touch_opacity);
+        android_touch::publish_settings(g_keys.touch_on != 0, g_keys.touch_right, g_keys.touch_opacity, g_pads[0] != nullptr);
         break;
     case Command::touch_opacity: {
         static const int kOpacitySteps[] = {25, 40, 60, 80, 100};
@@ -1574,7 +1580,7 @@ void menu_command(quickmenu::Command c, int step) {
         at = (at + (step < 0 ? 4 : 1)) % 5;
         g_keys.touch_opacity = kOpacitySteps[at];
         rewrite_keys_file([](const std::string &t) { return keymap::with_touch_opacity(t, g_keys.touch_opacity); }, "touch pad opacity");
-        android_touch::publish_settings(g_keys.touch_on != 0, g_keys.touch_right, g_keys.touch_opacity);
+        android_touch::publish_settings(g_keys.touch_on != 0, g_keys.touch_right, g_keys.touch_opacity, g_pads[0] != nullptr);
         break;
     }
     case Command::touch_edit:  // the app opens the pad's layout editor over the game; the menu closes behind it
