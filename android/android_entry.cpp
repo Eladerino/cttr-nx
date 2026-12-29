@@ -14,11 +14,14 @@
 //   <base>/games/cttr_us/patches_run.txt       the run-time patches
 //   <base>/stderr.log, <base>/stdout.log       the run's logs
 //
-// M1 has no GPU backend (no PS2_GPU): the picture is the runtime's CPU
-// rasteriser, presented through the SDL renderer path, the same present
-// path the Switch build uses for its menu. The bridge is the same one the
-// Switch entry makes: window.cpp's attach_gpu() reads PS2_SDL_RENDERER
-// with std::getenv directly, so it is set here before the host main runs.
+// Since M2 the build carries the GPU painter (PS2_GPU against Dawn); the
+// picture still presents through the SDL renderer path by default (the
+// painter's output read back to the CPU), the same present path the Switch
+// build uses for its menu. The bridge is the same one the Switch entry
+// makes: window.cpp's attach_gpu() reads PS2_SDL_RENDERER with std::getenv
+// directly, so it is set here before the host main runs. The one exception
+// is the surface-present probe: PS2_ANDROID_SURFACE=1 in config.txt leaves
+// it unset, and attach_gpu() takes its Android case instead (see SDL_main).
 
 #include <cstdio>
 #include <cstdlib>
@@ -76,9 +79,36 @@ extern "C" int SDL_main(int, char **) {
     const std::string base = base_dir();
     const std::string game = base + "/games/cttr_us";
 
-    // The wgpu present path is not part of this build (no PS2_GPU), so the
-    // window presents through the SDL renderer, as on the Switch menu path.
-    setenv("PS2_SDL_RENDERER", "1", 1);
+    // The surface-present probe's switch, read before anything else: config.txt is the only
+    // place an Android start can be told anything (the forwards below follow the same pattern),
+    // and this one has to be known before the SDL-renderer bridge right after it. No line, or a
+    // line that does not say 1, keeps the shipped behaviour exactly: the window presents
+    // through the SDL renderer (the painter's picture read back to the CPU), as on the Switch
+    // menu path. PS2_ANDROID_SURFACE=1 leaves PS2_SDL_RENDERER unset, so window.cpp's
+    // attach_gpu() goes on to its Android case and the painter presents through a real Dawn
+    // surface on the SDL window's native window, the way the desktop build presents through
+    // its surface. The run's log (below, once the log file is open) says which present path
+    // was asked for, so a run's evidence never has to guess.
+    bool surface = false;
+    std::string surface_value;
+    if (FILE *f = std::fopen((base + "/config.txt").c_str(), "r")) {
+        char line[256];
+        while (std::fgets(line, sizeof line, f)) {
+            const char *key = "PS2_ANDROID_SURFACE=";
+            const std::size_t n = std::strlen(key);
+            if (std::strncmp(line, key, n) != 0) continue;
+            surface_value = line + n;
+            while (!surface_value.empty() && (surface_value.back() == '\n' || surface_value.back() == '\r' || surface_value.back() == ' ' || surface_value.back() == '\t')) surface_value.pop_back();
+            surface = surface_value == "1";
+            break;
+        }
+        std::fclose(f);
+    }
+    if (surface) {
+        setenv("PS2_ANDROID_SURFACE", "1", 1);
+    } else {
+        setenv("PS2_SDL_RENDERER", "1", 1);
+    }
 
     // The game is a landscape game, as are the sibling ports' Android
     // builds. SDL's Android glue asks the activity for an orientation
@@ -100,6 +130,9 @@ extern "C" int SDL_main(int, char **) {
     std::setvbuf(stderr, nullptr, _IONBF, 0);
     std::setvbuf(stdout, nullptr, _IOLBF, 0);
     std::fprintf(stderr, "[cttr-android] base %s\n", base.c_str());
+    if (!surface_value.empty())
+        std::fprintf(stderr, "[cttr-android] PS2_ANDROID_SURFACE=%s (from config.txt): %s\n", surface_value.c_str(),
+                     surface ? "presenting through a Dawn surface" : "presenting through SDL");
 
     if (!installed(game)) {
         std::fprintf(stderr,
