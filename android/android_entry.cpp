@@ -154,6 +154,26 @@ extern "C" int SDL_main(int, char **) {
         std::fclose(f);
     }
 
+    // The one-thread switch, the same way again: host/window.cpp reads PS2_ONE_THREAD with getenv
+    // (the runtime's supported single-thread mode: emulation and window on one thread). Forwarding
+    // it lets a diagnosis run serialise the GPU work on one thread; no line keeps the threaded run.
+    if (FILE *f = std::fopen(config.c_str(), "r")) {
+        char line[256];
+        while (std::fgets(line, sizeof line, f)) {
+            const char *key = "PS2_ONE_THREAD=";
+            const std::size_t n = std::strlen(key);
+            if (std::strncmp(line, key, n) != 0) continue;
+            std::string value(line + n);
+            while (!value.empty() && (value.back() == '\n' || value.back() == '\r' || value.back() == ' ' || value.back() == '\t')) value.pop_back();
+            if (!value.empty()) {
+                setenv("PS2_ONE_THREAD", value.c_str(), 1);
+                std::fprintf(stderr, "[cttr-android] PS2_ONE_THREAD=%s (from config.txt)\n", value.c_str());
+            }
+            break;
+        }
+        std::fclose(f);
+    }
+
     // The Renderer row's setting, the same way: the menu writes PS2_GS to the config file (window.cpp),
     // and the GS reads it with getenv when it starts (gs.cpp), which no Android start would otherwise
     // see. A line naming it is put in the environment here so the row means what it says on Android
