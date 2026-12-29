@@ -19,8 +19,12 @@
          the player's disc image through the system document picker, which
          grants access to the picked file only. -->
 
+    <!-- The launcher label is "CTTR", plain: NX is the Switch's codename, and
+         this placement is Android's (Brandon, Dec 28: "cttr nx makes no sense
+         as a name losing its solely android placement"). The Switch side
+         keeps its own naming; only the Android label is set here. -->
     <application
-        android:label="CTTR NX Test"
+        android:label="CTTR"
         android:hasCode="true"
         android:theme="@android:style/Theme.NoTitleBar.Fullscreen">
 
