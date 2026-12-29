@@ -2524,6 +2524,69 @@ struct WaitLog {
 };
 WaitLog g_waits;
 
+// PS2_FRAME_SPLIT=1: every 60 frames, one line splitting the frame's time into WORKING and WAITING, the question the
+// overclock test left open (a big overclock of CPU, GPU and memory together showed no clear gain, which says the time
+// is not all work). Working is the emulation thread's frame body plus the window thread's drawing, less the swap-chain
+// acquire inside that drawing (an acquire is a wait for the screen, however busy the thread looks while it blocks).
+// Waiting is the hand-over to the window thread (post_present), the pace (the clock's wait, the sound's steering and
+// blocking, and the menu hold, which all live in pace()/hold_for_menu()), the window thread's idle wait for work, and
+// the acquire. What the split cannot do is look INSIDE the emulation body: a wait for the VU thread or for room in the
+// drawing queue in the middle of a frame counts as emulation working time here, because the thread is inside the frame
+// while it waits. The window thread's own remainder (event polling, the loop itself) is printed as unaccounted so the
+// two threads' accounts can be checked against the wall clock. Off unless set; "0" counts as off. On Android the
+// variable is forwarded from config.txt by android/android_entry.cpp, like PS2_PRESENT_LOG.
+struct FrameSplit {
+    using Clock = std::chrono::steady_clock;
+    bool on = [] {
+        const char *value = std::getenv("PS2_FRAME_SPLIT");
+        return value && *value && std::string(value) != "0";
+    }();
+    // The emulation thread's account, written and read on that thread alone.
+    Clock::time_point since = Clock::now(), last_end{};
+    bool have_last = false;
+    double body = 0, post = 0, pace = 0;
+    std::uint32_t frames = 0;
+    // The window thread's spans, written there and read here at the summary (the WaitLog pattern).
+    std::atomic<double> win_working{0}, win_idle{0};
+    double seen_working = 0, seen_idle = 0;
+    ps2::hitch::PictureTotals seen_totals{};
+    static double ms(Clock::time_point from, Clock::time_point to) { return std::chrono::duration<double, std::milli>(to - from).count(); }
+    // One vblank of the emulation thread: `entered` is when this vblank began, post_ms the post_present inside it,
+    // pace_ms the pace and menu hold after it. The body of the frame is what passed between the last vblank's end
+    // and this one's start.
+    void emulation_frame(double post_ms, double pace_ms, Clock::time_point entered) {
+        const auto done = Clock::now();
+        if (have_last) {
+            body += ms(last_end, entered);
+            post += post_ms;
+            pace += pace_ms;
+            ++frames;
+        }
+        last_end = done;
+        have_last = true;
+        if (frames < 60) return;
+        const double seconds = std::chrono::duration<double>(done - since).count();
+        const double f = frames;
+        const ps2::hitch::PictureTotals totals = ps2::hitch::picture_totals();
+        const double acquire = (totals.acquire - seen_totals.acquire) / f;
+        const std::uint64_t pictures = totals.pictures - seen_totals.pictures;
+        const double drawing = (win_working.load() - seen_working) / f, idle = (win_idle.load() - seen_idle) / f;
+        const double working = body / f + drawing - acquire, waiting = post / f + pace / f + idle + acquire;
+        const double unaccounted = seconds * 1000.0 / f - drawing - idle;
+        std::fprintf(stderr,
+                     "[split] %.1f frames/s; per frame: working %.2f ms (emulation %.2f, window drawing %.2f), waiting %.2f ms (hand-over %.2f, pace/sound/menu %.2f, window idle %.2f, screen picture %.2f over %llu pictures); window unaccounted %.2f ms\n",
+                     f / seconds, working, body / f, drawing, waiting, post / f, pace / f, idle, pictures ? (totals.acquire - seen_totals.acquire) / static_cast<double>(pictures) : 0.0,
+                     static_cast<unsigned long long>(pictures), unaccounted);
+        since = done;
+        body = post = pace = 0;
+        seen_working = win_working.load();
+        seen_idle = win_idle.load();
+        seen_totals = totals;
+        frames = 0;
+    }
+};
+FrameSplit g_split;
+
 // PS2_FRAME_LOG=<file>: one line per emulated frame, to find what happens when a scene suddenly gets slow (docs/speed.md, the arena).
 // Columns: frame number, milliseconds since the previous frame, CPU milliseconds all the threads used meanwhile, milliseconds the emulation
 // thread waited for the window thread and for the sound, shapes drawn, vector programs run by the slow interpreter, sound queued (ms).
@@ -3068,6 +3131,7 @@ int run_window(const std::function<int()> &emulate) {
             g_waits.sound += WaitLog::ms(t1);
             g_waits.emulation_frame();
         }
+        if (g_split.on) g_split.emulation_frame(std::chrono::duration<double, std::milli>(t1 - t0).count(), WaitLog::ms(t1), t0);
     };
     ps2::start_render_thread();
     if (!std::getenv("PS2_NO_VU_THREAD")) {
@@ -3103,7 +3167,7 @@ int run_window(const std::function<int()> &emulate) {
             poll();
         }
         window_stage("drawing the pictures of the emulation (render_pending)");
-        if (!g_waits.on) {
+        if (!g_waits.on && !g_split.on) {
             if (ps2::render_pending(g_gpu_present, g_gpu_present ? none : copy, show_speed, 8.0) == ps2::Rendered::idle) {
                 window_stage("waiting for the emulation to post work (wait_render_work)");
                 ps2::wait_render_work(4);
@@ -3119,6 +3183,10 @@ int run_window(const std::function<int()> &emulate) {
         }
         g_waits.working.store(g_waits.working.load() + std::chrono::duration<double, std::milli>(t1 - t0).count());
         if (idle) g_waits.idle.store(g_waits.idle.load() + WaitLog::ms(t1));
+        if (g_split.on) {
+            g_split.win_working.store(g_split.win_working.load() + std::chrono::duration<double, std::milli>(t1 - t0).count());
+            if (idle) g_split.win_idle.store(g_split.win_idle.load() + WaitLog::ms(t1));
+        }
     }
     emulation.join();
     ps2::flush_memory_card();

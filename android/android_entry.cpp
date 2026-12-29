@@ -262,7 +262,9 @@ extern "C" int SDL_main(int, char **) {
     // menu's GPU statistics row writes it to config.txt on Android — without a forward that row
     // silently does nothing on the phone too (the w8 pass's first GPU-stats run logged no stats
     // before this was spotted).
-    for (const char *name : {"PS2_PRESENT_MODE", "PS2_FRAME_LATENCY", "PS2_GPU_STAT"}) {
+    // PS2_FRAME_SPLIT rides it too: window.cpp's working/waiting split reads it with std::getenv,
+    // and gpu.cpp's PresentLog times the present steps while it is set.
+    for (const char *name : {"PS2_PRESENT_MODE", "PS2_FRAME_LATENCY", "PS2_GPU_STAT", "PS2_FRAME_SPLIT"}) {
         if (FILE *f = std::fopen(config.c_str(), "r")) {
             char line[256];
             const std::string key = std::string(name) + "=";
