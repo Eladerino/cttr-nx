@@ -20,11 +20,13 @@ std::atomic<bool> g_swipe_held{false};
 std::atomic<bool> g_menu_button{false}, g_menu_back{false};
 std::atomic<bool> g_tap{false};
 std::atomic<float> g_tap_x{0}, g_tap_y{0};
+std::atomic<int> g_scroll{0};  // drag steps posted by the pad, taken by the window thread
 std::atomic<bool> g_menu_open{false};
 
 // The published settings and their revision (see the header).
 std::atomic<bool> g_set_on{true};
 std::atomic<int> g_set_right{0}, g_set_opacity{80};
+std::atomic<bool> g_set_controller{false};
 std::atomic<unsigned> g_revision{0};
 
 std::atomic<int> g_request{android_touch::kNoRequest};
@@ -56,16 +58,19 @@ bool take_menu_tap(float &fx, float &fy) {
     return true;
 }
 
+int take_menu_scroll() { return g_scroll.exchange(0, std::memory_order_acq_rel); }
+
 void set_menu_open(bool open) { g_menu_open.store(open, std::memory_order_release); }
 bool menu_open() { return g_menu_open.load(std::memory_order_acquire); }
 
-void publish_settings(bool on, int right_mode, int opacity) {
+void publish_settings(bool on, int right_mode, int opacity, bool controller) {
     if (g_set_on.load(std::memory_order_relaxed) == on && g_set_right.load(std::memory_order_relaxed) == right_mode &&
-        g_set_opacity.load(std::memory_order_relaxed) == opacity)
+        g_set_opacity.load(std::memory_order_relaxed) == opacity && g_set_controller.load(std::memory_order_relaxed) == controller)
         return;  // nothing moved: the app's next poll has nothing to do
     g_set_on.store(on, std::memory_order_relaxed);
     g_set_right.store(right_mode, std::memory_order_relaxed);
     g_set_opacity.store(opacity, std::memory_order_relaxed);
+    g_set_controller.store(controller, std::memory_order_relaxed);
     g_revision.fetch_add(1, std::memory_order_release);
 }
 
@@ -90,8 +95,11 @@ JNIEXPORT void JNICALL Java_org_cttrnx_test_CttrActivity_nativeSetTouchState(JNI
     g_ry.store(ry, std::memory_order_relaxed);
 }
 
-// CttrActivity.nativeSetTouchSwipe: the right-side drag's floating stick
-// (Right side: Swipe), and whether a drag is down at all.
+// CttrActivity.nativeSetTouchSwipe: the right-side drag's finger place, as
+// fractions of the window (Right side: Swipe), and whether a drag is down
+// at all. The place, not a tilt: window.cpp's poll makes the camera's push
+// from how far the place moved since the last poll, which is what makes
+// the drag a swipe rather than a floating stick.
 JNIEXPORT void JNICALL Java_org_cttrnx_test_CttrActivity_nativeSetTouchSwipe(JNIEnv *, jclass, jfloat sx, jfloat sy, jboolean held) {
     g_sx.store(sx, std::memory_order_relaxed);
     g_sy.store(sy, std::memory_order_relaxed);
@@ -118,21 +126,30 @@ JNIEXPORT void JNICALL Java_org_cttrnx_test_CttrActivity_nativeMenuTouch(JNIEnv 
     g_tap.store(true, std::memory_order_release);
 }
 
+// CttrActivity.nativeMenuScroll: a drag on the menu's glass, in row steps
+// (the pad meters a drag out a step at a time as it travels). The steps add
+// up here until the window thread takes them.
+JNIEXPORT void JNICALL Java_org_cttrnx_test_CttrActivity_nativeMenuScroll(JNIEnv *, jclass, jint steps) {
+    g_scroll.fetch_add(steps, std::memory_order_acq_rel);
+}
+
 // CttrActivity.nativeMenuOpen: whether the quick menu is up.
 JNIEXPORT jint JNICALL Java_org_cttrnx_test_CttrActivity_nativeMenuOpen(JNIEnv *, jclass) {
     return android_touch::menu_open() ? 1 : 0;
 }
 
 // CttrActivity.nativeTouchSettings: the touch settings in order (controls
-// on, right side, opacity percent) with the new revision last, when they
-// changed since `revision`; else null (SPM's nativeTouchSettings shape).
+// on, right side, opacity percent, a controller is in use) with the new
+// revision last, when they changed since `revision`; else null (SPM's
+// nativeTouchSettings shape).
 JNIEXPORT jintArray JNICALL Java_org_cttrnx_test_CttrActivity_nativeTouchSettings(JNIEnv *env, jclass, jint revision) {
     const unsigned now = android_touch::settings_revision();
     if (static_cast<unsigned>(revision) == now) return nullptr;
-    const jint values[4] = {g_set_on.load(std::memory_order_relaxed) ? 1 : 0, g_set_right.load(std::memory_order_relaxed),
-                            g_set_opacity.load(std::memory_order_relaxed), static_cast<jint>(now)};
-    jintArray out = env->NewIntArray(4);
-    if (out) env->SetIntArrayRegion(out, 0, 4, values);
+    const jint values[5] = {g_set_on.load(std::memory_order_relaxed) ? 1 : 0, g_set_right.load(std::memory_order_relaxed),
+                            g_set_opacity.load(std::memory_order_relaxed), g_set_controller.load(std::memory_order_relaxed) ? 1 : 0,
+                            static_cast<jint>(now)};
+    jintArray out = env->NewIntArray(5);
+    if (out) env->SetIntArrayRegion(out, 0, 5, values);
     return out;
 }
 

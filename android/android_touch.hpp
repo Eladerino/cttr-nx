@@ -12,10 +12,10 @@
 // so the mask the Java model builds is the mask poll_port() merges, with no
 // second translation and no layout swap (the button_layout row governs the
 // physical pads and the game's prompts; a labelled on-screen button is the
-// button it labels). The sticks are -1..1, y down. The swipe channel is the
-// right-side drag's floating stick, kept apart from the drawn right stick so
-// the Right side row can choose between them (and Off) without either side
-// knowing about the other.
+// button it labels). The sticks are -1..1, y down. The swipe channel is the right-side drag
+// finger's place, kept apart from the drawn right stick so the Right side row can choose between
+// them (and Off) without either side knowing about the other; the push is made from the place's
+// movement in window.cpp's poll, not from a tilt.
 //
 // JNI posts state and flags from the app's threads; everything that touches
 // the game or the menu is consumed by the window thread in window.cpp's
@@ -30,7 +30,7 @@ struct State {
     std::uint32_t buttons = 0;   // window.cpp's Button mask (host/window.cpp)
     float lx = 0, ly = 0;        // the left stick
     float rx = 0, ry = 0;        // the drawn right stick (Right side: Stick)
-    float sx = 0, sy = 0;        // the swipe channel (Right side: Swipe)
+    float sx = 0, sy = 0;        // the swipe finger's place, as fractions of the window (Right side: Swipe)
     bool swipe_held = false;     // a swipe drag is down now
 };
 
@@ -40,6 +40,7 @@ State snapshot();
 bool take_menu_button();             // the pad's MENU button: toggle the quick menu
 bool take_menu_back();               // the app's Back while the menu is open: one page back, else close
 bool take_menu_tap(float &fx, float &fy);  // a tap on glass while the menu is open, as fractions of the window
+int take_menu_scroll();                    // drag steps accumulated since the last take (the menu's scroll)
 
 // Whether the quick menu is open, kept by window.cpp's open_menu/close_menu
 // so the app can show the pad's menu face (and route Back) while it is up.
@@ -49,8 +50,11 @@ bool menu_open();
 // The settings the native side owns (keys.ini, through window.cpp's g_keys).
 // window.cpp publishes them at load and whenever a touch row changes; the
 // publish bumps the revision when a value actually moved, and the app polls
-// by revision (SPM's nativeTouchSettings shape).
-void publish_settings(bool on, int right_mode, int opacity);
+// by revision (SPM's nativeTouchSettings shape). The controller flag is not
+// a setting: it is whether a real controller is on the first port right
+// now, published as it comes and goes, so the app can put the pad's
+// controls away while one is in use (its menu button stays).
+void publish_settings(bool on, int right_mode, int opacity, bool controller);
 unsigned settings_revision();
 
 // What the menu asks the app to do, picked up by the app's poll (SPM's

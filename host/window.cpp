@@ -675,7 +675,7 @@ void load_keys() {
 #endif
     ps2::texswap::set_layout(g_keys.button_layout, ps2::g_ram, ps2::kRamSize);
 #ifdef __ANDROID__
-    android_touch::publish_settings(g_keys.touch_on != 0, g_keys.touch_right, g_keys.touch_opacity);  // the app reads the pad's settings from here
+    android_touch::publish_settings(g_keys.touch_on != 0, g_keys.touch_right, g_keys.touch_opacity, g_pads[0] != nullptr);  // the app reads the pad's settings from here
 #endif
     if (!g_look_forced && config.look >= 0) g_look = config.look;
     g_keys.look = g_look;
@@ -1012,6 +1012,12 @@ void poll_port(int port) {
         stick(SDL_CONTROLLER_AXIS_RIGHTX, SDL_CONTROLLER_AXIS_RIGHTY, true, rx, ry);
     }
 #ifdef __ANDROID__
+    if (port == 0) {
+        // A controller coming or going is published like a setting, so the app can put the pad's
+        // controls away while one is in use (and bring them back when it goes). The publish
+        // itself notices whether anything moved, so calling it every poll costs four loads.
+        android_touch::publish_settings(g_keys.touch_on != 0, g_keys.touch_right, g_keys.touch_opacity, g_pads[0] != nullptr);
+    }
     if (port == 0 && g_keys.touch_on) {
         // The touch pad (android/android_touch.cpp), merged into this port beside the controller, as SPM's
         // seam merges its pad into its runtime's pad path: the game cannot tell the two apart. Its buttons
@@ -1040,8 +1046,36 @@ void poll_port(int port) {
             if (oy == 0x80) oy = byte(y);
         };
         tstick(t.lx, t.ly, false, lx, ly);
-        if (g_keys.touch_right == 1) tstick(t.rx, t.ry, true, rx, ry);        // a right stick on the screen
-        else if (g_keys.touch_right == 0) tstick(t.sx, t.sy, true, rx, ry);  // a drag on the right side
+        if (g_keys.touch_right == 1) tstick(t.rx, t.ry, true, rx, ry);  // a right stick on the screen
+        else if (g_keys.touch_right == 0) {
+            // Swipe: the channel carries the drag finger's place, and the push is how far it moved
+            // since the last poll — a drag looks, a still finger (held mid-drag) does not keep
+            // looking, and lifting and dragging again looks again. A floating stick's held tilt
+            // turned for as long as it was held, which is a stick, not a swipe. No dead zone: a
+            // resting drag's movement is exactly zero, so there is nothing to keep out. The gain
+            // is a first value, for hands-on tuning: a drag at about half the screen's width per
+            // second pushes fully (the per-poll movement grows as frames slow, so the look's
+            // speed follows the finger's, not the frame rate's).
+            static float from_x = 0, from_y = 0;
+            static bool dragging = false;
+            if (t.swipe_held) {
+                if (dragging && (rx == 0x80 || ry == 0x80)) {
+                    constexpr double kSwipeGain = 120.0;
+                    double x = std::clamp(static_cast<double>(t.sx - from_x) * kSwipeGain, -1.0, 1.0);
+                    double y = std::clamp(static_cast<double>(t.sy - from_y) * kSwipeGain, -1.0, 1.0);
+                    if (g_keys.right_invert & 1) x = -x;
+                    if (g_keys.right_invert & 2) y = -y;
+                    const auto byte = [](double v) { return static_cast<std::uint8_t>(std::clamp(static_cast<int>(std::lround(v * 127.5 + 127.5)), 0, 255)); };
+                    if (rx == 0x80) rx = byte(x);
+                    if (ry == 0x80) ry = byte(y);
+                }
+                from_x = t.sx;
+                from_y = t.sy;
+                dragging = true;
+            } else {
+                dragging = false;
+            }
+        }
     }
 #endif
     if (g_menu.is_open()) g_block_input[port] = true;
@@ -1531,12 +1565,12 @@ void menu_command(quickmenu::Command c, int step) {
     case Command::touch_on:
         g_keys.touch_on = g_keys.touch_on ? 0 : 1;
         rewrite_keys_file([](const std::string &t) { return keymap::with_touch(t, g_keys.touch_on); }, "touch controls");
-        android_touch::publish_settings(g_keys.touch_on != 0, g_keys.touch_right, g_keys.touch_opacity);
+        android_touch::publish_settings(g_keys.touch_on != 0, g_keys.touch_right, g_keys.touch_opacity, g_pads[0] != nullptr);
         break;
     case Command::touch_right:
         g_keys.touch_right = (g_keys.touch_right + (step < 0 ? 2 : 1)) % 3;
         rewrite_keys_file([](const std::string &t) { return keymap::with_touch_right(t, g_keys.touch_right); }, "touch right side");
-        android_touch::publish_settings(g_keys.touch_on != 0, g_keys.touch_right, g_keys.touch_opacity);
+        android_touch::publish_settings(g_keys.touch_on != 0, g_keys.touch_right, g_keys.touch_opacity, g_pads[0] != nullptr);
         break;
     case Command::touch_opacity: {
         static const int kOpacitySteps[] = {25, 40, 60, 80, 100};
@@ -1546,7 +1580,7 @@ void menu_command(quickmenu::Command c, int step) {
         at = (at + (step < 0 ? 4 : 1)) % 5;
         g_keys.touch_opacity = kOpacitySteps[at];
         rewrite_keys_file([](const std::string &t) { return keymap::with_touch_opacity(t, g_keys.touch_opacity); }, "touch pad opacity");
-        android_touch::publish_settings(g_keys.touch_on != 0, g_keys.touch_right, g_keys.touch_opacity);
+        android_touch::publish_settings(g_keys.touch_on != 0, g_keys.touch_right, g_keys.touch_opacity, g_pads[0] != nullptr);
         break;
     }
     case Command::touch_edit:  // the app opens the pad's layout editor over the game; the menu closes behind it
@@ -2111,7 +2145,21 @@ void touch_menu_tick() {
         } else if (g_menu.select_at(tx, ty)) {
             if (g_menu.dropdown_begin()) menu_paint();  // a list row opens its picker instead of cycling
             else menu_command(g_menu.choose(), 1);
+        } else if (tx < g_menu_picture.x || tx >= g_menu_picture.x + g_menu_picture.width || ty < g_menu_picture.y ||
+                   ty >= g_menu_picture.y + g_menu_picture.height) {
+            close_menu("a tap outside the menu");  // a miss inside the board's own frame is nothing; a tap on the game beside it puts the menu away
         }
+    }
+    if (const int steps = android_touch::take_menu_scroll(); steps && g_menu.is_open() && !g_menu.modal_open() && !g_menu.capturing()) {
+        // A drag on the menu's glass, in row steps from the pad: the highlight walks (and the rows pane
+        // scrolls with it, as a held direction would), or the picker's highlight while it is open. A wild
+        // fling is cut to eight steps a tick; the pad meters the rest out as the drag continues.
+        const int dir = steps > 0 ? 1 : -1, count = std::min(std::abs(steps), 8);
+        for (int n = 0; n < count; ++n) {
+            if (g_menu.dropdown_open()) g_menu.dropdown_move(dir);
+            else g_menu.move(dir);
+        }
+        menu_paint();
     }
     if (!g_menu.is_open()) {
         prev = 0;
@@ -2200,6 +2248,13 @@ void poll() {
             ps2::flush_memory_card();  // right away: a save made a moment ago must not wait for the emulation to wind down
             ps2::halt("window closed");
             close_menu("the window was closed");  // a game that waits for the menu must go on to see the halt
+        }
+        if (e.type == SDL_APP_WILLENTERBACKGROUND) {
+            // The phone is putting the game away (the event is SDL's mobile one; a desktop window never sends it).
+            // Android may kill the process while it sits in the background, with no SDL_QUIT and no clean exit to
+            // flush at, so the card is written now, while the process is certainly still alive.
+            ps2::flush_memory_card();
+            std::fprintf(stderr, "[window] the app is going to the background: the memory card is written\n");
         }
         if (menu_event(e)) continue;
         if (e.type == SDL_KEYDOWN && e.key.keysym.scancode == SDL_SCANCODE_F11 && !e.key.repeat) toggle_fullscreen();

@@ -29,6 +29,8 @@ final class TouchPadView extends View implements PadModel.Out {
         void menu();
         /** A tap on glass while the game's menu is up, as fractions of the screen. */
         void tap(float x, float y);
+        /** A drag on the menu's glass, in row steps. */
+        void scroll(int steps);
         /** An editor's Done. */
         void editorClosed();
     }
@@ -139,7 +141,7 @@ final class TouchPadView extends View implements PadModel.Out {
 
     private void changed() {
         out.changed(model.buttons(), model.stickX(), model.stickY(), model.rStickX(), model.rStickY(),
-                model.swipeX(), model.swipeY(), model.swipeHeld());
+                model.swipePosX(), model.swipePosY(), model.swipeHeld());
     }
 
     // PadModel.Out
@@ -159,6 +161,9 @@ final class TouchPadView extends View implements PadModel.Out {
 
     @Override
     public void tap(float x, float y) { out.tap(x, y); }
+
+    @Override
+    public void scroll(int steps) { out.scroll(steps); }
 
     @Override
     public void editorClosed() { out.editorClosed(); }

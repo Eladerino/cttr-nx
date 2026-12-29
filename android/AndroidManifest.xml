@@ -19,6 +19,12 @@
          the player's disc image through the system document picker, which
          grants access to the picked file only. -->
 
+    <!-- The touch pad's buzz is the one permission: TouchPadView asks the
+         vibrator for a few milliseconds on a button press, and without
+         this line the system refuses the call and the pad's catch swallows
+         the refusal, so the buzz silently never happened. -->
+    <uses-permission android:name="android.permission.VIBRATE" />
+
     <!-- The launcher label is "CTTR", plain: NX is the Switch's codename, and
          this placement is Android's (Brandon, Dec 28: "cttr nx makes no sense
          as a name losing its solely android placement"). The Switch side
@@ -34,11 +40,17 @@
              touch work to hang off; its onCreate is the installed() gate
              that routes to the setup activity when the game folder is not
              set up yet. SDLActivity's defaults load libSDL2.so then
-             libmain.so, whose SDL_main is android/android_entry.cpp. -->
+             libmain.so, whose SDL_main is android/android_entry.cpp.
+             configChanges carries SDL's full recommended set, not the
+             smallest one that boots: a controller connecting mid-game
+             changes the keyboard and navigation state, and any change the
+             activity has not declared here makes Android destroy and
+             recreate it, which ends the game on the spot. Declaring the
+             change means the activity (and the game) simply carries on. -->
         <activity
             android:name="org.cttrnx.test.CttrActivity"
             android:exported="true"
-            android:configChanges="orientation|keyboardHidden|screenSize"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode|density|fontScale|layoutDirection"
             android:screenOrientation="landscape">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
