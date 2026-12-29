@@ -1243,6 +1243,9 @@ void menu_paint(bool show_again = true) {
                 v.key_rows.push_back({quickmenu::spanish() ? kLabelsEs[a] : keymap::action_label(a), keymap::keys_text(g_keys, a)});
             v.key_note = g_key_note;
         }
+#ifdef __ANDROID__
+        g_menu.set_touch_ui(true);  // the Android touch shape: docked Signboard + dropdown pickers
+#endif
         g_menu.draw(w, h, v, g_menu_picture);
     } else if (!g_note_text.empty()) {
         quickmenu::Menu::draw_note(w, h, g_note_text, g_menu_picture);
@@ -2053,6 +2056,26 @@ void menu_repeat_tick() {
 }
 
 #ifdef __ANDROID__
+// Applying a dropdown pick: cycle the row's own command (the same path Left/Right take) from its
+// current option to the picked one, so the row's behaviour and persistence are exactly its own.
+// The current indexes are the window's own state, in options_of's order (host/quickmenu.cpp).
+void menu_dropdown_apply(quickmenu::Command c, int target) {
+    using quickmenu::Command;
+    int cur = -1, count = 0;
+    switch (c) {
+    case Command::look: cur = g_look; count = keymap::kLookCount; break;
+    case Command::scale: cur = g_scale_next - 1; count = 4; break;
+    case Command::sharp_2d: cur = g_sharp_next; count = 3; break;
+    case Command::invert: cur = g_keys.right_invert; count = 4; break;
+    case Command::touch_right: cur = g_keys.touch_right; count = 3; break;
+    default: return;
+    }
+    if (cur < 0 || target < 0 || target >= count) return;
+    const int steps = (target - cur + count) % count;
+    for (int i = 0; i < steps; ++i) menu_command(c, 1);
+    menu_paint();
+}
+
 // The touch pad's menu side, worked in poll() on the window thread (the thread that owns the menu):
 // the flags android_touch holds, nothing more. The pad's MENU button toggles the menu. While it is
 // open the pad is the menu's controller — SPM's app hides its pad under its touch-driven overlay,
@@ -2067,14 +2090,28 @@ void touch_menu_tick() {
         else open_menu("the touch pad's menu button");
     }
     if (android_touch::take_menu_back() && g_menu.is_open()) {
-        if (g_menu.back()) menu_paint();
+        if (g_menu.dropdown_open()) {  // Back closes the picker first, like Circle does
+            g_menu.dropdown_cancel();
+            menu_paint();
+        } else if (g_menu.back()) menu_paint();
         else close_menu("the app's Back button");
     }
     float fx = 0, fy = 0;
     if (android_touch::take_menu_tap(fx, fy) && g_menu.is_open() && !g_menu.modal_open() && !g_menu.capturing()) {
         int w = 0, h = 0;
         window_pixels(w, h);
-        if (g_menu.select_at(static_cast<int>(fx * w), static_cast<int>(fy * h))) menu_command(g_menu.choose(), 1);
+        const int tx = static_cast<int>(fx * w), ty = static_cast<int>(fy * h);
+        if (g_menu.dropdown_open()) {
+            const int picked = g_menu.dropdown_tap(tx, ty);
+            if (picked >= 0) menu_dropdown_apply(g_menu.dropdown_command(), picked);
+            else if (picked == -2) {  // a tap outside the picker closes it, nothing chosen
+                g_menu.dropdown_cancel();
+                menu_paint();
+            }
+        } else if (g_menu.select_at(tx, ty)) {
+            if (g_menu.dropdown_begin()) menu_paint();  // a list row opens its picker instead of cycling
+            else menu_command(g_menu.choose(), 1);
+        }
     }
     if (!g_menu.is_open()) {
         prev = 0;
@@ -2097,6 +2134,27 @@ void touch_menu_tick() {
         if (edges & kCircle) menu_gate_cancel();
         return;
     }
+    if (g_menu.dropdown_open()) {  // the picker owns the pad while it is open
+        if (edges & kUp) {
+            g_menu.dropdown_move(-1);
+            menu_paint();
+        }
+        if (edges & kDown) {
+            g_menu.dropdown_move(1);
+            menu_paint();
+        }
+        if (edges & kCross) {
+            const quickmenu::Command c = g_menu.dropdown_command();
+            const int picked = g_menu.dropdown_pick();
+            if (picked >= 0) menu_dropdown_apply(c, picked);
+            else menu_paint();
+        }
+        if (edges & kCircle) {
+            g_menu.dropdown_cancel();
+            menu_paint();
+        }
+        return;
+    }
     if (edges & kUp) {
         g_menu.move(-1);
         menu_paint();
@@ -2107,7 +2165,10 @@ void touch_menu_tick() {
     }
     if (edges & kLeft) menu_command(g_menu.side(-1), -1);
     if (edges & kRight) menu_command(g_menu.side(1), 1);
-    if (edges & kCross) menu_command(g_menu.choose(), 1);
+    if (edges & kCross) {
+        if (g_menu.dropdown_begin()) menu_paint();  // a list row opens its picker instead of cycling
+        else menu_command(g_menu.choose(), 1);
+    }
     if (edges & kCircle) {
         if (g_menu.back()) menu_paint();
         else close_menu("Circle on the touch pad");

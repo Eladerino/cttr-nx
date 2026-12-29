@@ -158,6 +158,17 @@ public:
     Command cheat_armed_cmd() const { return cheat_armed_; }  // the progress row armed for its second press, or none
     void return_to_previous_page();  // GO BACK from the gate modal: back to the page stepped from
     void draw(int window_width, int window_height, const Values &values, Picture &out);
+    // --- the Android touch shape (set by the window on Android only): the Signboard docks to the
+    // left of the screen instead of taking it over, and choice rows with a real list of values open
+    // a dropdown picker instead of cycling. Never set on Switch or desktop, where nothing changes.
+    void set_touch_ui(bool on) { touch_ui_ = on; }
+    bool dropdown_open() const { return dropdown_.open; }
+    Command dropdown_command() const { return dropdown_.cmd; }
+    bool dropdown_begin();          // open the picker for the highlighted row; false when the row has none
+    void dropdown_move(int delta);  // Up/Down inside the picker
+    int dropdown_pick();            // choose the highlighted option: closes, returns its index (-1 when closed)
+    void dropdown_cancel();         // close without choosing
+    int dropdown_tap(int x, int y); // a tap while the picker is open (window px): the picked index, -1 for a miss inside, -2 for a tap outside (cancel), -3 when closed
     // True while a motion (the opening fade, the highlight gliding to a new row, a page change) has not settled: the window
     // draws the panel again on its next pass until it has.
     bool animating() const;
@@ -205,6 +216,16 @@ private:
     double opened_at_ = 0.0, page_at_ = 0.0, drawn_at_ = 0.0;
     int band_page_ = -1;
     int scroll_ = 0;  // rows pane: the first content pixel shown, when a page is taller than its pane
+    bool touch_ui_ = false;  // the Android touch shape (dock + dropdown); see set_touch_ui
+    struct Dropdown {
+        bool open = false;
+        Command cmd = Command::none;
+        std::vector<std::string> options;
+        int index = 0;                    // the highlighted option
+        int x = 0, y = 0, w = 0, h = 0;   // where the last drawing put the picker, window px
+        int row_h = 1;                    // one option's height in that drawing, window px
+    };
+    Dropdown dropdown_;
 };
 
 }  // namespace quickmenu

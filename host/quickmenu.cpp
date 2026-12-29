@@ -1108,6 +1108,58 @@ std::string entry_value(Command c, const Values &v) {
     }
 }
 
+// The dropdown picker's lists (the Android touch shape): the rows whose value is one of a real
+// list of named options, with the option strings entry_value shows, in cycle order. Rows whose
+// value is a number (dead zone, pad opacity) are not lists and get none; two-option rows keep
+// their tap-to-flip. The look names mirror keymap::look_name (the window fills Values::look from
+// it); if those names ever change there, this table must change with them.
+std::vector<std::string> options_of(Command c, const Values &v) {
+    switch (c) {
+    case Command::look:
+        return {"Crisp", "Crisp + smooth edges", "Soft", "Soft + smooth edges", "Sharp", "Sharp + smooth edges"};
+    case Command::scale:
+        if (v.scale_locked) return {};
+        return {"1x", "2x", "3x", "4x"};
+    case Command::sharp_2d: {
+        if (v.sharp_locked) return {};
+        static const char *const kNames[] = {"Soft", "Sharp", "Sharpest"};
+        static const char *const kNamesEs[] = {"Suave", "Nítido", "Muy nítido"};
+        const char *const *t = spanish() ? kNamesEs : kNames;
+        return {t[0], t[1], t[2]};
+    }
+    case Command::invert: {
+        static const char *const kEn[] = {"Off", "Left-right", "Up-down", "Both"};
+        static const char *const kEs[] = {"No", "Horizontal", "Vertical", "Ambos"};
+        const char *const *t = spanish() ? kEs : kEn;
+        return {t[0], t[1], t[2], t[3]};
+    }
+    case Command::touch_right: {
+        static const char *const kEn[] = {"Swipe", "Stick", "Off"};
+        static const char *const kEs[] = {"Deslizar", "Stick", "No"};
+        const char *const *t = spanish() ? kEs : kEn;
+        return {t[0], t[1], t[2]};
+    }
+    default: return {};
+    }
+}
+
+// Where the row's current value sits in options_of (the picker's starting highlight), or -1.
+int option_index(Command c, const Values &v) {
+    switch (c) {
+    case Command::look: {
+        const std::vector<std::string> all = options_of(c, v);
+        for (int i = 0; i < static_cast<int>(all.size()); ++i)
+            if (all[static_cast<std::size_t>(i)] == v.look) return i;
+        return -1;
+    }
+    case Command::scale: return v.scale_locked ? -1 : std::clamp(v.scale_next - 1, 0, 3);
+    case Command::sharp_2d: return v.sharp_locked ? -1 : std::clamp(v.sharp_next, 0, 2);
+    case Command::invert: return std::clamp(v.invert, 0, 3);
+    case Command::touch_right: return std::clamp(v.touch_right, 0, 2);
+    default: return -1;
+    }
+}
+
 // True for the rows that take effect at the next start (and for scale / sharp_2d only while next differs from now).
 // gpu_clock is kept for the next start but applies at once, so it has no tag. No cheat row has one.
 bool has_restart_badge(Command c, const Values &v) {
@@ -1983,6 +2035,7 @@ void Menu::open() {
     cheat_armed_ = Command::none;  // no progress row stays armed across a fresh open
     prev_page_ = Page::game;
     modal_.open = false;  // a fresh open has no modal up
+    dropdown_.open = false;  // nor a dropdown picker
     page_ = Page::game;
     capturing_ = false;
     defaults_armed_ = false;
@@ -1996,6 +2049,7 @@ void Menu::open() {
 
 void Menu::move(int delta, bool repeat) {
     if (modal_.open) return;  // focus trap: the modal owns the pad while it is open
+    if (dropdown_.open) return;  // and the dropdown picker owns it while it is open
     const int n = count();
     if (n <= 0) return;
     // a held direction stops at the ends; only a fresh press goes round
@@ -2010,6 +2064,7 @@ void Menu::move(int delta, bool repeat) {
 void Menu::page_step(int delta) {
     if (page_ == Page::keys) return;
     if (modal_.open) return;  // focus trap: the modal owns the pad while it is open
+    if (dropdown_.open) return;  // and the dropdown picker owns it while it is open
     quit_armed_ = false;
     cheat_armed_ = Command::none;
     defaults_armed_ = false;
@@ -2038,6 +2093,7 @@ void Menu::return_to_previous_page() {
 
 Command Menu::choose() {
     if (modal_.open) return Command::none;  // focus trap: the modal owns the pad while it is open
+    if (dropdown_.open) return Command::none;  // and the dropdown picker owns it while it is open
     if (page_ == Page::keys) {
         if (selected_ < key_rows_) {
             capturing_ = true;
@@ -2125,6 +2181,7 @@ bool Menu::modal_rect(int &x, int &y, int &w, int &h) const {
 
 Command Menu::side(int step) const {
     if (modal_.open) return Command::none;
+    if (dropdown_.open) return Command::none;  // the dropdown picker owns the pad while it is open
     if (page_ == Page::keys) return Command::none;
     const std::vector<Entry> rows = page_rows(page_index(), last_values_);
     const std::vector<int> sel = selectable_rows(rows);
@@ -2141,8 +2198,55 @@ Command Menu::side(int step) const {
     }
 }
 
+// --- the dropdown picker (the Android touch shape): a list panel over the board for the rows in
+// options_of. The menu only tracks it; the window applies a pick by cycling the row's own command
+// to the chosen option, so every row keeps its existing behaviour and persistence.
+bool Menu::dropdown_begin() {
+    if (!touch_ui_ || modal_.open || dropdown_.open) return false;
+    if (!last_values_.menu_signboard) return false;  // the picker is drawn by the Signboard painter
+    if (page_ == Page::keys) return false;
+    const std::vector<Entry> rows = page_rows(page_index(), last_values_);
+    const std::vector<int> sel = selectable_rows(rows);
+    if (sel.empty()) return false;
+    const Command c = rows[static_cast<std::size_t>(sel[std::clamp(selected_, 0, static_cast<int>(sel.size()) - 1)])].cmd;
+    if (kind_of(c) != Kind::choice) return false;
+    std::vector<std::string> options = options_of(c, last_values_);
+    const int index = option_index(c, last_values_);
+    if (options.size() < 2 || index < 0) return false;
+    dropdown_.cmd = c;
+    dropdown_.options = std::move(options);
+    dropdown_.index = index;
+    dropdown_.open = true;
+    return true;
+}
+
+void Menu::dropdown_move(int delta) {
+    if (!dropdown_.open || dropdown_.options.empty()) return;
+    const int n = static_cast<int>(dropdown_.options.size());
+    dropdown_.index = (dropdown_.index + delta % n + n) % n;
+}
+
+int Menu::dropdown_pick() {
+    if (!dropdown_.open) return -1;
+    const int picked = dropdown_.index;
+    dropdown_.open = false;
+    return picked;
+}
+
+void Menu::dropdown_cancel() { dropdown_.open = false; }
+
+int Menu::dropdown_tap(int x, int y) {
+    if (!dropdown_.open) return -3;
+    if (x < dropdown_.x || y < dropdown_.y || x >= dropdown_.x + dropdown_.w || y >= dropdown_.y + dropdown_.h) return -2;
+    const int row = (y - dropdown_.y) / std::max(1, dropdown_.row_h);
+    if (row < 0 || row >= static_cast<int>(dropdown_.options.size())) return -1;
+    dropdown_.index = row;
+    return dropdown_pick();
+}
+
 bool Menu::select_at(int x, int y) {
     if (modal_.open) return false;
+    if (dropdown_.open) return false;  // taps go to the picker while it is open (dropdown_tap)
     if (page_ == Page::keys && capturing_) return false;
     for (const Hit &h : hits_) {
         if (x < h.x || y < h.y || x >= h.x + h.w || y >= h.y + h.h) continue;
@@ -2569,12 +2673,14 @@ void Menu::draw_signboard(int window_width, int window_height, const Values &val
     const std::vector<int> sel = selectable_rows(rows);
     if (!sel.empty()) selected_ = std::clamp(selected_, 0, static_cast<int>(sel.size()) - 1);
     const int sel_row = sel.empty() ? -1 : sel[selected_];
-    const int s = std::clamp(std::min(window_height * 17 / 20 / 305, window_width * 23 / 25 / 568), 1, 6);
+    int s = std::clamp(std::min(window_height * 17 / 20 / 305, window_width * 23 / 25 / 568), 1, 6);
+    if (touch_ui_)  // Android: the dock's scale — the widest board that still leaves the game beside it (about a third of the screen); the tail of this function enlarges the picture back up for finger-sized rows
+        while (s > 1 && kUnitsW * s > window_width * 13 / 20) --s;
     static Static st;
     if (st.s != s) build_static(st, s);
     out.width = st.w;
     out.height = st.h;
-    out.x = std::max(0, (window_width - out.width) / 2);
+    out.x = touch_ui_ ? 0 : std::max(0, (window_width - out.width) / 2);
     out.y = std::max(0, (window_height - out.height) / 2);
     out.rgba = st.board;
     Pen pen{{out.rgba.data(), out.width, out.height}, s / 2.0, (kMargin - kBX0) * s / 2.0, (kMargin - kBY0) * s / 2.0};
@@ -2782,7 +2888,65 @@ void Menu::draw_signboard(int window_width, int window_height, const Values &val
     } else if (!values.status.empty()) {  // the answer to the last change ("Coins set to 9,999,999"), where the confirm token goes
         pen.text(fx, fy + 7, values.status, kGoldT, true);
     }
+    if (dropdown_.open && sel_row >= 0) {  // the dropdown picker, over the board beside its row
+        const int n = static_cast<int>(dropdown_.options.size());
+        const double row_h = 36, pad = 10;
+        const double pw = kRW - 120, ph = n * row_h + pad * 2;
+        const double px = kRX + 60;
+        double py = row_y(sel_row) + 34;  // under the row it belongs to, or above it when the board runs out
+        if (py + ph > kBY1 - 46) py = row_y(sel_row) - ph - 38;
+        py = std::clamp(py, kBY + 2, std::max(kBY + 2, kBY1 - 46 - ph));
+        pen.rrect(px - 3, py - 3, px + pw + 3, py + ph + 3, 10, sb::kInk);
+        pen.rrect(px, py, px + pw, py + ph, 8, rgba(43, 20, 12, 255));
+        const std::string current = entry_value(dropdown_.cmd, values);
+        for (int i = 0; i < n; ++i) {
+            const double oy = py + pad + i * row_h;
+            if (i == dropdown_.index) pen.rrect(px + 6, oy, px + pw - 6, oy + row_h - 4, 6, kGoldB);
+            pen.text(px + 22, oy + 8, dropdown_.options[static_cast<std::size_t>(i)], i == dropdown_.index ? sb::kInk : kCream, i != dropdown_.index);
+            if (dropdown_.options[static_cast<std::size_t>(i)] == current)  // the value in force gets the dot
+                pen.ellipse(px + pw - 30, oy + (row_h - 4) / 2 - 6, px + pw - 18, oy + (row_h - 4) / 2 + 6, i == dropdown_.index ? sb::kInk : kGoldB);
+        }
+        dropdown_.x = out.x + static_cast<int>(std::lround(pen.X(px)));
+        dropdown_.y = out.y + static_cast<int>(std::lround(pen.Y(py + pad)));
+        dropdown_.w = static_cast<int>(std::lround(pen.L(pw)));
+        dropdown_.h = static_cast<int>(std::lround(pen.L(n * row_h)));
+        dropdown_.row_h = std::max(1, static_cast<int>(std::lround(pen.L(row_h))));
+    }
     if (modal_.open) draw_modal(out, static_cast<float>(s) / 2.0f, 0.0f, 0.0f, static_cast<float>(out.width), static_cast<float>(out.height));
+    if (touch_ui_) {
+        // The dock was painted at the smaller scale so the game keeps the rest of the screen;
+        // enlarge the finished picture (nearest neighbour: the board's pixel art and font stay
+        // crisp) until the rows are finger-sized again, capped so the dock keeps its share.
+        const double f = std::min(window_width * 0.70 / out.width, window_height * 0.94 / out.height);
+        if (f > 1.05 && out.width > 0 && out.height > 0) {
+            const int ow = out.width, oh = out.height, old_y = out.y;
+            const int nw = static_cast<int>(std::lround(ow * f)), nh = static_cast<int>(std::lround(oh * f));
+            std::vector<std::uint32_t> big(static_cast<std::size_t>(nw) * static_cast<std::size_t>(nh));
+            for (int y = 0; y < nh; ++y) {
+                const int sy = std::min(oh - 1, static_cast<int>(y / f));
+                const std::uint32_t *src = &out.rgba[static_cast<std::size_t>(sy) * static_cast<std::size_t>(ow)];
+                std::uint32_t *dst = &big[static_cast<std::size_t>(y) * static_cast<std::size_t>(nw)];
+                for (int x = 0; x < nw; ++x) dst[x] = src[std::min(ow - 1, static_cast<int>(x / f))];
+            }
+            out.rgba = std::move(big);
+            out.width = nw;
+            out.height = nh;
+            out.y = std::max(0, (window_height - out.height) / 2);
+            for (Hit &h : hits_) {
+                h.x = out.x + static_cast<int>(std::lround((h.x - out.x) * f));
+                h.y = out.y + static_cast<int>(std::lround((h.y - old_y) * f));
+                h.w = static_cast<int>(std::lround(h.w * f));
+                h.h = static_cast<int>(std::lround(h.h * f));
+            }
+            if (dropdown_.open) {
+                dropdown_.x = out.x + static_cast<int>(std::lround((dropdown_.x - out.x) * f));
+                dropdown_.y = out.y + static_cast<int>(std::lround((dropdown_.y - old_y) * f));
+                dropdown_.w = static_cast<int>(std::lround(dropdown_.w * f));
+                dropdown_.h = static_cast<int>(std::lround(dropdown_.h * f));
+                dropdown_.row_h = std::max(1, static_cast<int>(std::lround(dropdown_.row_h * f)));
+            }
+        }
+    }
 }
 
 void Menu::draw_keys(int window_width, int window_height, const Values &values, Picture &out) {
