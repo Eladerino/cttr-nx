@@ -19,6 +19,12 @@
          the player's disc image through the system document picker, which
          grants access to the picked file only. -->
 
+    <!-- The touch pad's buzz is the one permission: TouchPadView asks the
+         vibrator for a few milliseconds on a button press, and without
+         this line the system refuses the call and the pad's catch swallows
+         the refusal, so the buzz silently never happened. -->
+    <uses-permission android:name="android.permission.VIBRATE" />
+
     <!-- The launcher label is "CTTR", plain: NX is the Switch's codename, and
          this placement is Android's (Brandon, Dec 28: "cttr nx makes no sense
          as a name losing its solely android placement"). The Switch side
