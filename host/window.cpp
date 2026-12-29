@@ -2235,6 +2235,8 @@ void touch_menu_tick() {
 }
 #endif
 
+void reopen_audio_device();  // defined with the rest of the sound device's life, below
+
 void poll() {
     window_stage("window thread: starting a pass of poll()");
     if (!g_script.empty()) play_pad_script();
@@ -2255,6 +2257,16 @@ void poll() {
             // flush at, so the card is written now, while the process is certainly still alive.
             ps2::flush_memory_card();
             std::fprintf(stderr, "[window] the app is going to the background: the memory card is written\n");
+        }
+        if (e.type == SDL_APP_DIDENTERBACKGROUND) {
+            std::fprintf(stderr, "[window] the app is in the background\n");
+        }
+        if (e.type == SDL_APP_WILLENTERFOREGROUND) {
+            std::fprintf(stderr, "[window] the app is coming back to the foreground\n");
+        }
+        if (e.type == SDL_APP_DIDENTERFOREGROUND) {
+            std::fprintf(stderr, "[window] the app is back in the foreground\n");
+            reopen_audio_device();  // SDL's own resume of the sound device has no recovery when it fails; see reopen_audio_device below
         }
         if (menu_event(e)) continue;
         if (e.type == SDL_KEYDOWN && e.key.keysym.scancode == SDL_SCANCODE_F11 && !e.key.repeat) toggle_fullscreen();
@@ -2883,6 +2895,38 @@ void finish_audio() {
         g_dump.close();
         g_heard.close();
     }
+}
+
+// The return to the foreground: the sound device is closed and opened again. SDL pauses the sound
+// device while the app is in the background and resumes it on the way back, but the resume is the
+// audio driver's own and nothing behind it recovers a stream that does not come back: the OpenSL ES
+// driver's resume only asks the stream to play again and logs a failure, the AAudio driver's resume
+// only logs one, and this host never reopened the device either, so a failed resume was silence for
+// the rest of the run (the dead-stream shape the SPM lane found on Dec 29, and Brandon's report the
+// same day: back from a switch-out, no sound, and it never returns). A device that did come back
+// loses a fraction of a second of sound to the reopen; one that did not is replaced by a fresh
+// device. The pipe is flushed so sound queued before the backgrounding is not played late.
+void reopen_audio_device() {
+    if (!g_pipe) return;
+    if (g_audio) {
+        SDL_CloseAudioDevice(g_audio);
+        g_audio = 0;
+    }
+    SDL_AudioSpec want{}, have{};
+    want.freq = 48000;
+    want.format = AUDIO_S16SYS;
+    want.channels = 2;
+    want.samples = 1024;
+    want.callback = audio_callback;
+    g_audio = SDL_OpenAudioDevice(nullptr, 0, &want, &have, 0);
+    if (!g_audio) {
+        std::fprintf(stderr, "[audio] reopening the sound device on the return to the foreground failed: %s\n", SDL_GetError());
+        return;
+    }
+    g_pipe->flush();
+    SDL_PauseAudioDevice(g_audio, 0);
+    ps2::set_audio_sink(queue_audio);
+    std::fprintf(stderr, "[audio] the sound device was reopened on the return to the foreground (%s)\n", SDL_GetCurrentAudioDriver());
 }
 
 }
