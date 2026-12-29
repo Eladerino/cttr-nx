@@ -9159,10 +9159,14 @@ bool attach_surface(const SurfaceTarget &target) {
 #endif
         return false;
     }
-    WGPUSurfaceCapabilities caps = WGPU_SURFACE_CAPABILITIES_INIT;
-    if (wgpuSurfaceGetCapabilities(g_surface, g_adapter, &caps) != WGPUStatus_Success || !caps.formatCount) {
 #ifdef __ANDROID__
-        std::fprintf(stderr, "[gpu] attach_surface: surface capabilities failed or offered no formats\n");  // surface-probe, as above
+    std::fprintf(stderr, "[gpu] attach_surface: surface created, target %ux%u\n", target.width, target.height);  // surface-probe, as above
+#endif
+    WGPUSurfaceCapabilities caps = WGPU_SURFACE_CAPABILITIES_INIT;
+    const WGPUStatus caps_status = wgpuSurfaceGetCapabilities(g_surface, g_adapter, &caps);
+    if (caps_status != WGPUStatus_Success || !caps.formatCount) {
+#ifdef __ANDROID__
+        std::fprintf(stderr, "[gpu] attach_surface: surface capabilities status %d, %zu formats offered\n", static_cast<int>(caps_status), caps.formatCount);  // surface-probe, as above
 #endif
         wgpuSurfaceRelease(g_surface);
         g_surface = nullptr;
