@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The port's own launcher icon (Brandon's pick, Dec 28: candidate E with a
+  full X brace in the crate — "E, but have an x in the box, not just the one
+  line diagonally"). An original code-drawn plank crate with the port's
+  yellow tyre in front at its lower-right corner, on the Signboard plank
+  background. The layers are 432x432 (xxxhdpi); the legacy ic_launcher.png
+  at each density serves launchers below API 26. build-apk.sh compiles
+  android/res after SDL's own resources, so this icon replaces the SDL
+  stock one the M1 package shipped.
+-->
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@mipmap/ic_launcher_background" />
+    <foreground android:drawable="@mipmap/ic_launcher_foreground" />
+</adaptive-icon>

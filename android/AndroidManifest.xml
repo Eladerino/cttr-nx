@@ -25,6 +25,7 @@
          keeps its own naming; only the Android label is set here. -->
     <application
         android:label="CTTR"
+        android:icon="@mipmap/ic_launcher"
         android:hasCode="true"
         android:theme="@android:style/Theme.NoTitleBar.Fullscreen">
 
