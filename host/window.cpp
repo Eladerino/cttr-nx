@@ -1209,7 +1209,14 @@ void menu_paint(bool show_again = true) {
         v.session = std::string(quickmenu::tr("Renderer in force: ", "Renderizador: ")) + renderer_name + quickmenu::tr(", scale ", ", escala ") + std::to_string(g_scale_now) + "x";
         v.version = "0.1.0";
         v.fps_on = g_fps_overlay;
+#ifdef __ANDROID__
+        // Android's menu wears the Signboard look unless the player has chosen classic (Brandon,
+        // Dec 29: "it needs to be the signboard one not this ancient thing"). An unset style means
+        // Signboard here, first run and config reset included; the Switch keeps its own default.
+        v.menu_signboard = ps2::os::env("PS2_MENU_STYLE") != "classic";
+#else
         v.menu_signboard = ps2::os::env("PS2_MENU_STYLE") == "cartoon";  // "cartoon" names the Signboard look (kept for old config.txt files)
+#endif
         v.rumble_on = g_rumble_on;
         v.prompts_on = ps2::os::env("PS2_TEXSWAP") != "0";
         v.audio_stretch_on = ps2::os::env("PS2_AUDIO_STRETCH") != "0";
@@ -1669,7 +1676,13 @@ void menu_command(quickmenu::Command c, int step) {
         if (g_pipe) g_pipe->set_stretch(ps2::os::env("PS2_AUDIO_STRETCH") != "0");
         break;
     case Command::menu_style:  // the menu's own look: the next panel is drawn from the store, so it changes at once
+#ifdef __ANDROID__
+        // Flip from the effective look (above), so the first toggle on a fresh Android install,
+        // where the style is unset and the look is already Signboard, lands on classic.
+        menu_set_config("PS2_MENU_STYLE", ps2::os::env("PS2_MENU_STYLE") != "classic" ? "classic" : "cartoon");
+#else
         menu_set_config("PS2_MENU_STYLE", ps2::os::env("PS2_MENU_STYLE") == "cartoon" ? "classic" : "cartoon");
+#endif
         break;
     case Command::menu_language:
         quickmenu::set_language(quickmenu::spanish() ? "en" : "es");
