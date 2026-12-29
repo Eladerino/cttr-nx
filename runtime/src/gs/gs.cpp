@@ -1365,7 +1365,12 @@ Mode g_current_mode = Mode::off;
 
 bool attach_window(int kind, void *display, std::uint64_t window, void *surface, const char *selector, std::uint32_t width, std::uint32_t height) {
 #ifdef PS2_GPU
-    if (gpu::mode() != gpu::Mode::primary) return false;
+    if (gpu::mode() != gpu::Mode::primary) {
+#ifdef __ANDROID__
+        std::fprintf(stderr, "[gs] attach_window: gpu mode is %d, not primary\n", static_cast<int>(gpu::mode()));  // surface-probe: the attach's steps say why they stopped
+#endif
+        return false;
+    }
     const gpu::SurfaceTarget target{static_cast<gpu::SurfaceTarget::Kind>(kind), display, window, surface, selector, width, height};
     return gpu::attach_surface(target);
 #else

@@ -9106,7 +9106,12 @@ const char *present_mode_name(WGPUPresentMode mode) {
 }
 
 bool attach_surface(const SurfaceTarget &target) {
-    if (g_mode != Mode::primary || !g_device) return false;
+    if (g_mode != Mode::primary || !g_device) {
+#ifdef __ANDROID__
+        std::fprintf(stderr, "[gpu] attach_surface: mode is %d, device %s\n", static_cast<int>(g_mode), g_device ? "up" : "null");  // surface-probe: the attach's steps say why they stopped
+#endif
+        return false;
+    }
     post::drain();
     WGPUSurfaceDescriptor sd = WGPU_SURFACE_DESCRIPTOR_INIT;
 #ifdef __EMSCRIPTEN__
@@ -9125,7 +9130,10 @@ bool attach_surface(const SurfaceTarget &target) {
     metal.layer = target.surface;
     sd.nextInChain = &metal.chain;
 #elif defined(__ANDROID__)
-    if (target.kind != SurfaceTarget::Android || !target.surface) return false;
+    if (target.kind != SurfaceTarget::Android || !target.surface) {
+        std::fprintf(stderr, "[gpu] attach_surface: target kind is %d, native window %s\n", static_cast<int>(target.kind), target.surface ? "given" : "null");  // surface-probe, as above
+        return false;
+    }
     WGPUSurfaceSourceAndroidNativeWindow android = WGPU_SURFACE_SOURCE_ANDROID_NATIVE_WINDOW_INIT;
     android.window = target.surface;
     sd.nextInChain = &android.chain;
@@ -9145,9 +9153,17 @@ bool attach_surface(const SurfaceTarget &target) {
     }
 #endif
     g_surface = wgpuInstanceCreateSurface(g_instance, &sd);
-    if (!g_surface) return false;
+    if (!g_surface) {
+#ifdef __ANDROID__
+        std::fprintf(stderr, "[gpu] attach_surface: wgpuInstanceCreateSurface returned null\n");  // surface-probe, as above
+#endif
+        return false;
+    }
     WGPUSurfaceCapabilities caps = WGPU_SURFACE_CAPABILITIES_INIT;
     if (wgpuSurfaceGetCapabilities(g_surface, g_adapter, &caps) != WGPUStatus_Success || !caps.formatCount) {
+#ifdef __ANDROID__
+        std::fprintf(stderr, "[gpu] attach_surface: surface capabilities failed or offered no formats\n");  // surface-probe, as above
+#endif
         wgpuSurfaceRelease(g_surface);
         g_surface = nullptr;
         return false;
@@ -9233,6 +9249,9 @@ bool attach_surface(const SurfaceTarget &target) {
     bd.entries = be;
     g_blit_group = wgpuDeviceCreateBindGroup(g_device, &bd);
     wgpuBindGroupLayoutRelease(layout);
+#ifdef __ANDROID__
+    if (!g_blit) std::fprintf(stderr, "[gpu] attach_surface: the surface blit pipeline did not build\n");  // surface-probe, as above
+#endif
     return g_blit != nullptr;
 }
 

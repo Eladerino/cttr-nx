@@ -281,7 +281,12 @@ bool attach_gpu() {
     if (std::getenv("PS2_SDL_RENDERER")) return false;
     SDL_SysWMinfo info;
     SDL_VERSION(&info.version);
-    if (!SDL_GetWindowWMInfo(g_window, &info)) return false;
+    if (!SDL_GetWindowWMInfo(g_window, &info)) {
+#ifdef __ANDROID__
+        std::fprintf(stderr, "[window] attach_gpu: SDL_GetWindowWMInfo failed: %s\n", SDL_GetError());  // probe: the surface attach's steps say why they stopped
+#endif
+        return false;
+    }
     ps2::WindowTarget target;
     int w = 0, h = 0;
     SDL_GetWindowSizeInPixels(g_window, &w, &h);
@@ -323,9 +328,16 @@ bool attach_gpu() {
         target.surface = info.info.android.window;  // the ANativeWindow; gpu.cpp's wgpu surface source takes it as-is
         break;
 #endif
-    default: return false;
+    default:
+#ifdef __ANDROID__
+        std::fprintf(stderr, "[window] attach_gpu: no surface target for SDL subsystem %d\n", static_cast<int>(info.subsystem));  // probe, as above
+#endif
+        return false;
     }
     const bool attached = ps2::attach_window(target);
+#ifdef __ANDROID__
+    if (!attached) std::fprintf(stderr, "[window] attach_gpu: ps2::attach_window failed (subsystem %d)\n", static_cast<int>(info.subsystem));  // probe, as above
+#endif
 #ifdef __APPLE__
     if (!attached) destroy_metal_view();
 #endif
