@@ -1134,6 +1134,23 @@ bool rendered(const Range &r) {
 constexpr std::uint32_t kCachedOrder = 23;  // 8 Mi words (32 MB), handed out in powers of two (a decoded texture is 2^(tw + th) words)
 constexpr std::uint32_t kCachedWords = 1u << kCachedOrder;
 bool g_dec_on = true, g_dec_small = true, g_dec_stat = false;
+std::uint64_t g_hw_dec_keep = 4;  // PS2_HW_DECODE_KEEP: with the hardware path on, a texture of at most this many texels per pixel its shapes cover is decoded into the kept cache and found there by content on later submits, instead of being decoded again in every submit (plan_decodes). 0: per-submit decodes only, as the hardware path always did. Read where the other decode switches are (the wgpu and deko starts).
+
+// Read through os::env, so the config file names the switch too (the menu's file on Switch, the
+// app's config.txt on Android), not only the process environment.
+void read_hw_decode_keep() {
+    const std::string v = os::env("PS2_HW_DECODE_KEEP");
+    if (!v.empty()) g_hw_dec_keep = std::strtoull(v.c_str(), nullptr, 10);
+}
+
+// PS2_GPU_UPLOAD_PACKED=0: upload commands never run the packed program (upload_packed in gs.wgsl); the plain upload
+// program serves all of them, as before the split. On by default: the split exists so that uploads which never take the
+// packed path do not pay for its code in the one program they share (see gs.wgsl).
+bool g_upload_packed_on = true;
+void read_upload_packed() {
+    const std::string v = os::env("PS2_GPU_UPLOAD_PACKED");
+    if (!v.empty()) g_upload_packed_on = v != "0";
+}
 
 void fmt_words(std::uint32_t psm, std::uint32_t bp, std::uint32_t bw, std::uint32_t *out);
 
@@ -1551,6 +1568,65 @@ void plan_decodes(std::uint32_t prims) {
         if (!g_forcedec_enabled && !worth()) {
             ++g_dec_count.in_place;
             continue;
+        }
+        // PS2_HW_DECODE_KEEP: with the hardware path on, the kept cache above is shut (cache is
+        // false then), so a texture the game sends again next frame is decoded again in every
+        // frame. A texture whose blocks and palette have known numbers (texture_id, palette_id)
+        // and whose texels are at most g_hw_dec_keep times the pixels its shapes cover goes into
+        // the kept cache instead, and is found there by content on the later submits; the decode
+        // is paid once. (The rule and the default of 4 are ps22switch's, measured there on the
+        // Switch at up to +8 fps in one game; this is this port's own writing of it.)
+        if (!cache && g_dec_on && g_hw_dec_keep && hw::enabled() && !g_plan_card && tw <= 10 && th <= 10 &&
+            !(g_scale > 1 && rendered(pages(w[12], w[13], w[14], 0, 0, (1 << tw) - 1, (1 << th) - 1)))) {
+            std::uint64_t ident;
+            if (texture_id(w, ident)) {
+                ++g_dec_count.asked;
+                // worth() above filled the batch's box pixels per setup; the keep's coverage rule
+                // reads them as they stand (the filter's four taps are worth()'s concern, not the
+                // keep's). With forced decodes worth() never ran and the taps are empty: no keep.
+                const double covered = g_setup_taps.empty() ? 0.0 : g_setup_taps[i];
+                if (static_cast<double>(words) <= covered * static_cast<double>(g_hw_dec_keep)) {
+                    std::uint32_t key[8];
+                    key_of(w, key);
+                    const std::uint64_t pal = palette_id(w);
+                    const auto [first, last] = g_kept_index.equal_range(kept_hash(key, pal, ident));
+                    Kept *found = nullptr;
+                    for (auto it = first; it != last && !found; ++it) {
+                        Kept &e = g_kept[it->second];
+                        if (e.pal == pal && e.ident == ident && std::equal(key, key + 8, e.key)) found = &e;
+                    }
+                    if (found) {
+                        ++g_dec_count.found;
+                        found->used = g_serial;
+                        found->batch = g_dec_batch;
+                        w[24] = found->offset;
+                        g_assigned.push_back({i, found->offset, words});
+                        continue;
+                    }
+                    std::uint32_t offset;
+                    if (kept_room(tw + th, offset)) {
+                        std::uint32_t at;
+                        if (!g_kept_free.empty()) {
+                            at = g_kept_free.back();
+                            g_kept_free.pop_back();
+                        } else {
+                            at = static_cast<std::uint32_t>(g_kept.size());
+                            g_kept.emplace_back();
+                        }
+                        Kept &e = g_kept[at];
+                        std::copy(key, key + 8, e.key);
+                        e.pal = pal, e.ident = ident, e.used = g_serial, e.batch = g_dec_batch, e.offset = offset, e.order = tw + th, e.live = true;
+                        g_kept_index.emplace(kept_hash(key, pal, ident), at);
+                        ++g_dec_count.decoded;
+                        g_dec_count.decoded_words += words;
+                        w[24] = offset;
+                        g_decodes.push_back({i, offset, words});
+                        g_assigned.push_back({i, offset, words});
+                        continue;
+                    }
+                    ++g_dec_count.refused;
+                }
+            }
         }
         if (g_decoded_used + words > kDecodedWords) continue;
         if (g_scale > 1 && rendered(pages(w[12], w[13], w[14], 0, 0, (1 << tw) - 1, (1 << th) - 1))) continue;
@@ -3234,6 +3310,8 @@ bool deko_load_shaders() {
     // their defaults, exactly as before.
     if (const char *decode = std::getenv("PS2_DECODE")) g_decode = std::atoi(decode) != 0;
     g_dec_stat = !os::env("PS2_DECODE_CACHE_STAT").empty();
+    read_hw_decode_keep();
+    read_upload_packed();
     deko::g_code_mem = deko::make_mem(deko::kCodeBytes, DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached | DkMemBlockFlags_Code);
     if (!deko::g_code_mem) {
         std::fprintf(stderr, "[gpu-deko] shader code memory allocation failed; using the software renderer\n");
@@ -8069,6 +8147,8 @@ bool init(Mode m) {
     if (const char *decode = std::getenv("PS2_DECODE")) g_decode = std::atoi(decode) != 0;
     if (const char *cache = std::getenv("PS2_DECODE_CACHE")) g_dec_on = std::atoi(cache) != 0, g_dec_small = std::atoi(cache) != 2;  // 0 off, 2 not for small batches
     g_dec_stat = !os::env("PS2_DECODE_CACHE_STAT").empty();
+    read_hw_decode_keep();
+    read_upload_packed();
     dec_reset();
     g_cache_copy.assign(kCacheWords, 0);
     g_readback = make_buffer(static_cast<std::uint64_t>(g_copy_words) * 4, WGPUBufferUsage_MapRead | WGPUBufferUsage_CopyDst);
