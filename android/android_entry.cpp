@@ -14,14 +14,17 @@
 //   <base>/games/cttr_us/patches_run.txt       the run-time patches
 //   <base>/stderr.log, <base>/stdout.log       the run's logs
 //
-// Since M2 the build carries the GPU painter (PS2_GPU against Dawn); the
-// picture still presents through the SDL renderer path by default (the
-// painter's output read back to the CPU), the same present path the Switch
-// build uses for its menu. The bridge is the same one the Switch entry
-// makes: window.cpp's attach_gpu() reads PS2_SDL_RENDERER with std::getenv
-// directly, so it is set here before the host main runs. The one exception
-// is the surface-present probe: PS2_ANDROID_SURFACE=1 in config.txt leaves
-// it unset, and attach_gpu() takes its Android case instead (see SDL_main).
+// Since M2 the build carries the GPU painter (PS2_GPU against Dawn), and
+// the picture presents through a real Dawn surface on the SDL window's
+// native window: the surface-present probe (Dec 28) proved the painter's
+// output was always good and the GPU -> CPU readback -> SDL texture
+// presenter was the defect (and no surveyed shipping port presents that
+// way), so the surface is the production default. The bridge is the same
+// one the Switch entry makes: window.cpp's attach_gpu() reads
+// PS2_SDL_RENDERER with std::getenv directly, so it is set here before
+// the host main runs. PS2_ANDROID_SURFACE=0 in config.txt is the one way
+// back to the readback presenter, kept for A/B and diagnosis (see
+// SDL_main).
 
 #include <cstdio>
 #include <cstdlib>
@@ -79,17 +82,19 @@ extern "C" int SDL_main(int, char **) {
     const std::string base = base_dir();
     const std::string game = base + "/games/cttr_us";
 
-    // The surface-present probe's switch, read before anything else: config.txt is the only
+    // The present path's switch, read before anything else: config.txt is the only
     // place an Android start can be told anything (the forwards below follow the same pattern),
-    // and this one has to be known before the SDL-renderer bridge right after it. No line, or a
-    // line that does not say 1, keeps the shipped behaviour exactly: the window presents
-    // through the SDL renderer (the painter's picture read back to the CPU), as on the Switch
-    // menu path. PS2_ANDROID_SURFACE=1 leaves PS2_SDL_RENDERER unset, so window.cpp's
-    // attach_gpu() goes on to its Android case and the painter presents through a real Dawn
-    // surface on the SDL window's native window, the way the desktop build presents through
-    // its surface. The run's log (below, once the log file is open) says which present path
-    // was asked for, so a run's evidence never has to guess.
-    bool surface = false;
+    // and this one has to be known before the SDL-renderer bridge right after it. The surface
+    // present is the default: no file, no line, or any value but 0 leaves PS2_SDL_RENDERER
+    // unset, so window.cpp's attach_gpu() goes on to its Android case and the painter presents
+    // through a real Dawn surface on the SDL window's native window, the way the desktop build
+    // presents through its surface (and window.cpp makes a Vulkan window for it, keyed off the
+    // PS2_ANDROID_SURFACE environment variable set here). PS2_ANDROID_SURFACE=0 is the one way
+    // back: it sets PS2_SDL_RENDERER, and the window presents through the SDL renderer (the
+    // painter's picture read back to the CPU), kept reachable for A/B and diagnosis. The run's
+    // log (below, once the log file is open) says which present path was asked for, so a run's
+    // evidence never has to guess.
+    bool surface = true;
     std::string surface_value;
     if (FILE *f = std::fopen((base + "/config.txt").c_str(), "r")) {
         char line[256];
@@ -99,7 +104,7 @@ extern "C" int SDL_main(int, char **) {
             if (std::strncmp(line, key, n) != 0) continue;
             surface_value = line + n;
             while (!surface_value.empty() && (surface_value.back() == '\n' || surface_value.back() == '\r' || surface_value.back() == ' ' || surface_value.back() == '\t')) surface_value.pop_back();
-            surface = surface_value == "1";
+            surface = surface_value != "0";
             break;
         }
         std::fclose(f);
@@ -130,9 +135,9 @@ extern "C" int SDL_main(int, char **) {
     std::setvbuf(stderr, nullptr, _IONBF, 0);
     std::setvbuf(stdout, nullptr, _IOLBF, 0);
     std::fprintf(stderr, "[cttr-android] base %s\n", base.c_str());
-    if (!surface_value.empty())
-        std::fprintf(stderr, "[cttr-android] PS2_ANDROID_SURFACE=%s (from config.txt): %s\n", surface_value.c_str(),
-                     surface ? "presenting through a Dawn surface" : "presenting through SDL");
+    std::fprintf(stderr, "[cttr-android] PS2_ANDROID_SURFACE=%s (%s): %s\n", surface ? "1" : "0",
+                 surface_value.empty() ? "the default" : "from config.txt",
+                 surface ? "presenting through a Dawn surface" : "presenting through SDL (the readback presenter)");
 
     if (!installed(game)) {
         std::fprintf(stderr,
@@ -222,6 +227,26 @@ extern "C" int SDL_main(int, char **) {
             if (!value.empty()) {
                 setenv("PS2_GS", value.c_str(), 1);
                 std::fprintf(stderr, "[cttr-android] PS2_GS=%s (from config.txt)\n", value.c_str());
+            }
+            break;
+        }
+        std::fclose(f);
+    }
+
+    // The present log's switch, the same way again: gpu.cpp's PresentLog reads PS2_PRESENT_LOG with
+    // std::getenv (a per-second count of presented pictures, the runtime's own counter). Forwarding
+    // it lets a diagnosis or A/B run count pictures on the phone; no line keeps it off.
+    if (FILE *f = std::fopen(config.c_str(), "r")) {
+        char line[256];
+        while (std::fgets(line, sizeof line, f)) {
+            const char *key = "PS2_PRESENT_LOG=";
+            const std::size_t n = std::strlen(key);
+            if (std::strncmp(line, key, n) != 0) continue;
+            std::string value(line + n);
+            while (!value.empty() && (value.back() == '\n' || value.back() == '\r' || value.back() == ' ' || value.back() == '\t')) value.pop_back();
+            if (!value.empty()) {
+                setenv("PS2_PRESENT_LOG", value.c_str(), 1);
+                std::fprintf(stderr, "[cttr-android] PS2_PRESENT_LOG=%s (from config.txt)\n", value.c_str());
             }
             break;
         }
