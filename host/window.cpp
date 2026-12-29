@@ -2752,7 +2752,16 @@ bool open_window(bool fullscreen) {
     g_rumble_on = ps2::os::env("PS2_RUMBLE") != "0";
     apply_frame_rate();
     // vertical sync: PS2_PRESENT_MODE wins; else the 'vsync' line of keys.ini (on: the picture waits for the screen's refresh, fifo)
-    if (ps2::os::env("PS2_PRESENT_MODE").empty() && g_keys.vsync == 1) ps2::os::set_env("PS2_PRESENT_MODE", "fifo");
+    // Android: the vsync-on fill names Mailbox instead. Measured on the S25 (Dec 28, matched windows,
+    // the runtime's own counters): Mailbox 1384 pictures against Fifo's 1312 and a lower present wait
+    // in every sampled bucket. build_surface still falls back to its own pick on a surface that does
+    // not offer Mailbox, and an explicit PS2_PRESENT_MODE from the player still wins over the fill.
+    if (ps2::os::env("PS2_PRESENT_MODE").empty() && g_keys.vsync == 1)
+#ifdef __ANDROID__
+        ps2::os::set_env("PS2_PRESENT_MODE", "mailbox");
+#else
+        ps2::os::set_env("PS2_PRESENT_MODE", "fifo");
+#endif
     {
         std::string mode = ps2::os::env("PS2_PRESENT_MODE");
         for (char &ch : mode) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));

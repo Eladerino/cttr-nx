@@ -9220,19 +9220,6 @@ bool build_surface(const SurfaceTarget &target) {
         if (offered) g_present_mode = asked;
         else std::fprintf(stderr, "[gpu] PS2_PRESENT_MODE=%s is not fifo, relaxed, mailbox or immediate, or this surface does not offer it: ignored\n", want.c_str());
     }
-#ifdef __ANDROID__
-    // Android's default present mode is Mailbox when the surface offers it. Measured on the S25
-    // (Dec 28, matched 100-second windows of the boot/card flow, the runtime's own counters):
-    // Mailbox 1384 pictures against Fifo's 1312, and a lower present wait in every sampled bucket
-    // (about 73-75 ms against 76-78). The preference loop above already intends Mailbox over Fifo,
-    // but on the phone the loop's pick did not survive to the log (every no-ask attach printed
-    // Fifo while the env ask, using this same comparison, took Mailbox at once), so the Android
-    // default is taken explicitly here, in the form that is proven to work. An explicit
-    // PS2_PRESENT_MODE ask still wins; other platforms keep the loop's pick untouched.
-    if (os::env("PS2_PRESENT_MODE").empty())
-        for (std::size_t i = 0; i < caps.presentModeCount; ++i)
-            if (caps.presentModes[i] == WGPUPresentMode_Mailbox) g_present_mode = WGPUPresentMode_Mailbox;
-#endif
     if (const int latency = std::atoi(os::env("PS2_FRAME_LATENCY").c_str()); latency >= 1 && latency <= 8) g_frame_latency = static_cast<std::uint32_t>(latency);
     {
         std::string offers;
