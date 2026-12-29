@@ -2738,6 +2738,13 @@ bool open_window(bool fullscreen) {
     g_sharp_now = ps2::os::env("PS2_SHARP_2D").empty() ? 1 : std::clamp(std::atoi(ps2::os::env("PS2_SHARP_2D").c_str()), 0, 2);
     g_sharp_next = g_sharp_locked ? g_sharp_now : (g_keys.sharp_2d >= 0 ? g_keys.sharp_2d : g_sharp_now);
     Uint32 flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI | (fullscreen ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0u);
+#ifdef __ANDROID__
+    // Surface probe (PS2_ANDROID_SURFACE, forwarded by android_entry): SDL's Android driver connects the window to EGL
+    // when it is created, and Vulkan's one-consumer rule then refuses Dawn's surface on the same native window
+    // (VK_ERROR_NATIVE_WINDOW_IN_USE_KHR in Dawn's log). Asking SDL for a Vulkan window leaves the window
+    // unconnected, so Dawn can take it. Only for the probe's runs; the shipped Android window is unchanged.
+    if (std::getenv("PS2_ANDROID_SURFACE")) flags |= SDL_WINDOW_VULKAN;
+#endif
 #ifdef __APPLE__
     if (!std::getenv("PS2_SDL_RENDERER")) flags |= SDL_WINDOW_METAL;
 #endif
