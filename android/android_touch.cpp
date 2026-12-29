@@ -20,6 +20,7 @@ std::atomic<bool> g_swipe_held{false};
 std::atomic<bool> g_menu_button{false}, g_menu_back{false};
 std::atomic<bool> g_tap{false};
 std::atomic<float> g_tap_x{0}, g_tap_y{0};
+std::atomic<int> g_scroll{0};  // drag steps posted by the pad, taken by the window thread
 std::atomic<bool> g_menu_open{false};
 
 // The published settings and their revision (see the header).
@@ -55,6 +56,8 @@ bool take_menu_tap(float &fx, float &fy) {
     fy = g_tap_y.load(std::memory_order_relaxed);
     return true;
 }
+
+int take_menu_scroll() { return g_scroll.exchange(0, std::memory_order_acq_rel); }
 
 void set_menu_open(bool open) { g_menu_open.store(open, std::memory_order_release); }
 bool menu_open() { return g_menu_open.load(std::memory_order_acquire); }
@@ -116,6 +119,13 @@ JNIEXPORT void JNICALL Java_org_cttrnx_test_CttrActivity_nativeMenuTouch(JNIEnv 
     g_tap_x.store(fx, std::memory_order_relaxed);
     g_tap_y.store(fy, std::memory_order_relaxed);
     g_tap.store(true, std::memory_order_release);
+}
+
+// CttrActivity.nativeMenuScroll: a drag on the menu's glass, in row steps
+// (the pad meters a drag out a step at a time as it travels). The steps add
+// up here until the window thread takes them.
+JNIEXPORT void JNICALL Java_org_cttrnx_test_CttrActivity_nativeMenuScroll(JNIEnv *, jclass, jint steps) {
+    g_scroll.fetch_add(steps, std::memory_order_acq_rel);
 }
 
 // CttrActivity.nativeMenuOpen: whether the quick menu is up.

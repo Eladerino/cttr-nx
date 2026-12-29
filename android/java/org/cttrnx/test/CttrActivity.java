@@ -45,6 +45,7 @@ public class CttrActivity extends SDLActivity implements TouchPadView.Out {
     private native void nativeMenuButton();
     private native void nativeMenuBack();
     private native void nativeMenuTouch(float fx, float fy);
+    private native void nativeMenuScroll(int steps);
     private native boolean nativeMenuOpen();
     /** {on, rightMode, opacity, revision} when the settings changed
      *  since `revision`, else null. */
@@ -197,6 +198,13 @@ public class CttrActivity extends SDLActivity implements TouchPadView.Out {
     public void tap(float x, float y) {
         try {
             nativeMenuTouch(x, y);
+        } catch (Throwable ignored) {}
+    }
+
+    @Override
+    public void scroll(int steps) {
+        try {
+            nativeMenuScroll(steps);
         } catch (Throwable ignored) {}
     }
 

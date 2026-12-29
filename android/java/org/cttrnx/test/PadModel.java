@@ -32,6 +32,8 @@ final class PadModel {
         void menu();
         /** A tap on glass while the game's menu is up, as fractions of the screen. */
         void tap(float x, float y);
+        /** A drag on the menu's glass, in row steps (+ walks down the menu, − up). */
+        void scroll(int steps);
         /** An editor's Done. */
         void editorClosed();
     }
@@ -108,6 +110,10 @@ final class PadModel {
 
     private final int[] finger = new int[MAX_FINGERS], on = new int[MAX_FINGERS];
     private final float[] lastX = new float[MAX_FINGERS], lastY = new float[MAX_FINGERS];
+    /* A glass finger while the menu is up: still a tap until it drags (then it scrolls, a step
+     * of travel at a time, and the tap is spent). dragLeft is the travel not yet stepped out. */
+    private final boolean[] glassTap = new boolean[MAX_FINGERS];
+    private final float[] dragLeft = new float[MAX_FINGERS];
     private final TouchStick stick = new TouchStick(), rStick = new TouchStick(), swipe = new TouchStick();
     private int dpadBits;
     private final StickArea area = new StickArea();
@@ -228,6 +234,8 @@ final class PadModel {
     /** Lets go of everything (the app lost the screen, a menu state changed). */
     void release() {
         java.util.Arrays.fill(finger, FREE);
+        java.util.Arrays.fill(glassTap, false);
+        java.util.Arrays.fill(dragLeft, 0f);
         stick.up();
         rStick.up();
         swipe.up();
@@ -283,6 +291,14 @@ final class PadModel {
             c = ON_RSTICK;
         } else if (c >= 0) {
             out.buzz();
+        } else if (menuUp) {
+            // The menu is up and the game is held: the stick's area and the swipe's glass are
+            // not controls here, they are the menu's own surface. A finger there is the menu's —
+            // a tap if it lifts where it landed, a scroll if it drags. Before this, the stick's
+            // area claimed most of the docked board's surface (its left 42% under the board's
+            // own left-hand rows) and the tap never existed; the pad's real controls above still
+            // claim their fingers first, because the pad is also the menu's controller.
+            c = GLASS;
         } else if (controls && !hidden[STICK] && !stick.held() && inArea(x, y)) {
             stick.down(cx[STICK], cy[STICK], x, y, halfW(STICK), true, w, h);
             c = ON_STICK;
@@ -293,12 +309,15 @@ final class PadModel {
             c = ON_SWIPE;
         } else {
             c = GLASS;
-            if (menuUp) out.tap(x / w, y / h);
         }
         finger[slot] = id;
         on[slot] = c;
         lastX[slot] = x;
         lastY[slot] = y;
+        if (c == GLASS && menuUp) {
+            glassTap[slot] = true;  // the tap is posted at the lift, if the finger never drags
+            dragLeft[slot] = 0f;
+        }
         if (c == ON_DPAD) dpadBits = dpadAt(x, y);
     }
 
@@ -323,9 +342,26 @@ final class PadModel {
         if (mode == EDIT_AREA) { areaMove(id, x); return; }
         final int i = slotOf(id);
         if (i < 0) return;
+        final float dy = y - lastY[i];
         lastX[i] = x;
         lastY[i] = y;
-        if (on[i] == ON_STICK) {
+        if (on[i] == GLASS && glassTap[i]) {
+            // A drag on the menu's glass scrolls it: a step of travel at a time, the finger's
+            // way (drag up walks the highlight down the rows, as the content follows the finger).
+            // The first step spends the tap: a drag never also chooses what it started on.
+            final float step = 40f * dp;
+            dragLeft[i] += dy;
+            while (dragLeft[i] <= -step) {
+                out.scroll(1);
+                dragLeft[i] += step;
+                glassTap[i] = false;
+            }
+            while (dragLeft[i] >= step) {
+                out.scroll(-1);
+                dragLeft[i] -= step;
+                glassTap[i] = false;
+            }
+        } else if (on[i] == ON_STICK) {
             stick.move(x, y);
         } else if (on[i] == ON_RSTICK) {
             rStick.move(x, y);
@@ -351,6 +387,10 @@ final class PadModel {
         if (i < 0) return;
         final int was = on[i];
         finger[i] = FREE;
+        if (was == GLASS && glassTap[i]) {
+            glassTap[i] = false;
+            if (!cancelled) out.tap(x / w, y / h);  // it never dragged: the tap, at the lift's place
+        }
         if (was == ON_STICK) {
             stick.up();
         } else if (was == ON_RSTICK) {

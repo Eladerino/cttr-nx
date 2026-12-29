@@ -40,6 +40,7 @@ State snapshot();
 bool take_menu_button();             // the pad's MENU button: toggle the quick menu
 bool take_menu_back();               // the app's Back while the menu is open: one page back, else close
 bool take_menu_tap(float &fx, float &fy);  // a tap on glass while the menu is open, as fractions of the window
+int take_menu_scroll();                    // drag steps accumulated since the last take (the menu's scroll)
 
 // Whether the quick menu is open, kept by window.cpp's open_menu/close_menu
 // so the app can show the pad's menu face (and route Back) while it is up.

@@ -2111,7 +2111,21 @@ void touch_menu_tick() {
         } else if (g_menu.select_at(tx, ty)) {
             if (g_menu.dropdown_begin()) menu_paint();  // a list row opens its picker instead of cycling
             else menu_command(g_menu.choose(), 1);
+        } else if (tx < g_menu_picture.x || tx >= g_menu_picture.x + g_menu_picture.width || ty < g_menu_picture.y ||
+                   ty >= g_menu_picture.y + g_menu_picture.height) {
+            close_menu("a tap outside the menu");  // a miss inside the board's own frame is nothing; a tap on the game beside it puts the menu away
         }
+    }
+    if (const int steps = android_touch::take_menu_scroll(); steps && g_menu.is_open() && !g_menu.modal_open() && !g_menu.capturing()) {
+        // A drag on the menu's glass, in row steps from the pad: the highlight walks (and the rows pane
+        // scrolls with it, as a held direction would), or the picker's highlight while it is open. A wild
+        // fling is cut to eight steps a tick; the pad meters the rest out as the drag continues.
+        const int dir = steps > 0 ? 1 : -1, count = std::min(std::abs(steps), 8);
+        for (int n = 0; n < count; ++n) {
+            if (g_menu.dropdown_open()) g_menu.dropdown_move(dir);
+            else g_menu.move(dir);
+        }
+        menu_paint();
     }
     if (!g_menu.is_open()) {
         prev = 0;
