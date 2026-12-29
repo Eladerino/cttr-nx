@@ -36,6 +36,17 @@ It also links the release deko3d library from `scripts/build-deko3d.sh` (`build-
 `release/config.txt` is the shipping set: `PS2_SCALE=1`, `PS2_NO_LOG_COPY=1`, `PS2_DEKO_PRESENT=1` (present through deko3d's
 swapchain), `PS2_GPU_HW=1` (the card path), `PS2_GPU_HW_SWITCH_MIN=0`, `PS2_GPU_HW_Z32=1`, `PS2_GPU_HW_DEC=0`.
 
+## Timing the render thread
+
+`PS2_DEKO_WALKPART=1` in `config.txt` splits the window thread's time between two presents into exclusive parts and logs a
+`[walkpart]` line every 300 presents: the median, p90 and mean of each part in ms, and of their total. The parts are the waits on
+the GPU (`slot_wait`, `inflight`, `frame_wait`), the render work (`draw`, `image`, `emit_pre`, `flush_batch`, `submit_prep`,
+`upload`, `card`, `encode`, `present`), the thread waiting for work (`idle`) and everything else (`other`). The means add up to the
+total's mean, so a run can check that nothing went missing. It is off by default and costs a clock read at each part boundary when
+on, so compare it against a boot without it before trusting parts that small. `python3 scripts/walkpart.py <logs>` turns the lines into a
+table per boot and checks the total against the `[present]` period (`PS2_DEKO_PRESENTLOG=1`); `--aa` measures the overhead from
+boots labelled `:on` and `:off`.
+
 ## Shaders
 
 `runtime/src/gs/gpu/card_shaders/` holds the sources (`card/` the hardware-draw pipeline, `na/`, `lite/`, `tc/` the raster
