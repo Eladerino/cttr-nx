@@ -5,6 +5,7 @@ import android.content.SharedPreferences;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.view.KeyEvent;
 import android.view.ViewGroup;
 
 import org.libsdl.app.SDLActivity;
@@ -132,11 +133,39 @@ public class CttrActivity extends SDLActivity implements TouchPadView.Out {
         super.onPause();
     }
 
+    /**
+     * Back is taken here, before the key can reach the SDL surface. The
+     * surface view holds the input focus, and SDL turns a Back it sees
+     * into a key event of its own, so the activity's onBackPressed below
+     * was not reliably reached and Back never got to the menu at all.
+     * Intercepted at dispatch, both halves of the press are the app's:
+     * with the menu up, Back is the menu's back; with it down, Back
+     * opens the menu (the pad's MENU button, by the other road). The
+     * native flags are consumed once by the window thread, which owns
+     * the menu; mMenuOpen is the poll's view of it, at most a tenth of
+     * a second stale.
+     */
+    @Override
+    public boolean dispatchKeyEvent(KeyEvent e) {
+        if (e.getKeyCode() == KeyEvent.KEYCODE_BACK) {
+            if (e.getAction() == KeyEvent.ACTION_DOWN && e.getRepeatCount() == 0) {
+                try {
+                    if (mMenuOpen) nativeMenuBack();
+                    else nativeMenuButton();
+                } catch (Throwable ignored) {}
+            }
+            return true;
+        }
+        return super.dispatchKeyEvent(e);
+    }
+
     @Override
     public void onBackPressed() {
-        // With the menu up, Back is the menu's back (SPM's shape); the
-        // native side closes the menu at its top level. Otherwise the
-        // system's own behaviour stands.
+        // A fallback for any road that still delivers Back here (the
+        // dispatch above takes the key first in the normal run of
+        // things): with the menu up, Back is the menu's back (SPM's
+        // shape); the native side closes the menu at its top level.
+        // Otherwise the system's own behaviour stands.
         if (mMenuOpen) {
             try {
                 nativeMenuBack();
