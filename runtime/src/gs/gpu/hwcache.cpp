@@ -791,7 +791,7 @@ void report() {
 
 #ifndef __EMSCRIPTEN__
 }  // namespace ps2::gs::gpu::hwcache
-#include <webgpu/wgpu.h>
+#include "wgpu_compat.hpp"
 extern const char kCacheShader[];
 namespace ps2::gs::gpu::hwcache {
 

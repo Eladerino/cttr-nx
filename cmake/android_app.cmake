@@ -2,10 +2,11 @@
 # scripts/build-android.sh). Produces libmain.so: the shared library SDL2's Android
 # port loads under SDLActivity, holding the runtime, the game library (when
 # PS2_GENERATED names one) and the shared SDL2 front end, entered through
-# android/android_entry.cpp's SDL_main. M1 shape, per the Dec 27 route audit:
-# PS2_NO_LIVE=1 (the pre-generated game library route, as on Switch), no PS2_GPU
-# and no PS2_DEKO, so the picture is the CPU rasteriser presented through the
-# SDL renderer path. Nothing here runs unless PS2_ANDROID is on: the desktop and
+# android/android_entry.cpp's SDL_main. PS2_NO_LIVE=1 (the pre-generated game
+# library route, as on Switch) and no PS2_DEKO. M1 (Dec 27) drew with the CPU
+# rasteriser; M2 (Dec 28) compiles PS2_GPU as well: the WGSL painter runs on
+# Dawn (the block below), the rasteriser stays as the fallback the painter's own
+# switches select. Nothing here runs unless PS2_ANDROID is on: the desktop and
 # Switch configures are untouched.
 
 if(NOT CMAKE_SYSTEM_NAME STREQUAL "Android")
@@ -25,6 +26,67 @@ target_compile_definitions(ps2runtime PUBLIC PS2_NO_LIVE=1)
 # folder belongs to the package and is only known then); the build-time value here is the fallback no
 # Android run should reach.
 target_compile_definitions(ps2runtime PUBLIC PS2_CONFIG_FILE=1 PS2_CONFIG_PATH="config.txt")
+
+# The GPU painter on Dawn (M2). The painter's sources speak the standard webgpu.h
+# surface; Dawn is the wgpu implementation for Android here (the pinned package
+# scripts/fetch_dawn.sh fetches, the same one the other ports' Android builds
+# use). wgpu_compat.hpp fences the few wgpu-native-only calls Dawn's package
+# lacks (PS2_WGPU_DAWN). The package's DawnConfig names the NDK's liblog by the
+# path on the machine that built it, which does not exist here, so that one link
+# item is rebound to the NDK's plain `log`.
+option(PS2_ANDROID_GPU "Build the WGSL GPU painter (PS2_GPU) on Dawn for Android" ON)
+if(PS2_ANDROID_GPU)
+    set(PS2_DAWN_DIR "${CMAKE_SOURCE_DIR}/third_party/dawn-android" CACHE PATH "Dawn Android package folder (scripts/fetch_dawn.sh)")
+    if(NOT EXISTS "${PS2_DAWN_DIR}/lib/cmake/Dawn/DawnConfig.cmake")
+        message(FATAL_ERROR "PS2_ANDROID_GPU is on but no Dawn package is at ${PS2_DAWN_DIR}: run scripts/fetch_dawn.sh first")
+    endif()
+    find_package(Threads REQUIRED)  # Dawn's link interface names Threads::Threads
+    find_package(Dawn CONFIG PATHS "${PS2_DAWN_DIR}" NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH REQUIRED)
+    get_target_property(_dawn_links dawn::webgpu_dawn INTERFACE_LINK_LIBRARIES)
+    set(_dawn_links_fixed "")
+    foreach(_item IN LISTS _dawn_links)
+        if(_item MATCHES "liblog\\.so$")
+            set(_item "log")
+        endif()
+        list(APPEND _dawn_links_fixed "${_item}")
+    endforeach()
+    set_target_properties(dawn::webgpu_dawn PROPERTIES INTERFACE_LINK_LIBRARIES "${_dawn_links_fixed}")
+    get_target_property(_dawn_check dawn::webgpu_dawn INTERFACE_LINK_LIBRARIES)
+    if(_dawn_check MATCHES "/usr/local/lib/android")
+        message(FATAL_ERROR "Dawn's link line still names a build-machine path after the liblog rebind: ${_dawn_check}")
+    endif()
+    # The painter's shaders, embedded exactly as the main CMakeLists embeds them
+    # for the wgpu-native builds (same names, same embed tool).
+    set(PS2_GS_WGSL "${CMAKE_BINARY_DIR}/gs_wgsl.cpp")
+    add_custom_command(OUTPUT "${PS2_GS_WGSL}"
+        COMMAND ${CMAKE_COMMAND} -DSRC=${CMAKE_SOURCE_DIR}/runtime/src/gs/gpu/gs.wgsl -DOUT=${PS2_GS_WGSL} -DNAME=kGsShader -P ${CMAKE_SOURCE_DIR}/cmake/embed.cmake
+        DEPENDS runtime/src/gs/gpu/gs.wgsl cmake/embed.cmake)
+    set(PS2_BLIT_WGSL "${CMAKE_BINARY_DIR}/blit_wgsl.cpp")
+    add_custom_command(OUTPUT "${PS2_BLIT_WGSL}"
+        COMMAND ${CMAKE_COMMAND} -DSRC=${CMAKE_SOURCE_DIR}/runtime/src/gs/gpu/blit.wgsl -DOUT=${PS2_BLIT_WGSL} -DNAME=kBlitShader -P ${CMAKE_SOURCE_DIR}/cmake/embed.cmake
+        DEPENDS runtime/src/gs/gpu/blit.wgsl cmake/embed.cmake)
+    set(PS2_HW_WGSL "${CMAKE_BINARY_DIR}/hw_wgsl.cpp")
+    add_custom_command(OUTPUT "${PS2_HW_WGSL}"
+        COMMAND ${CMAKE_COMMAND} -DSRC=${CMAKE_SOURCE_DIR}/runtime/src/gs/gpu/hwdraw.wgsl -DOUT=${PS2_HW_WGSL} -DNAME=kHwShader -P ${CMAKE_SOURCE_DIR}/cmake/embed.cmake
+        DEPENDS runtime/src/gs/gpu/hwdraw.wgsl cmake/embed.cmake)
+    set(PS2_CACHE_WGSL "${CMAKE_BINARY_DIR}/cache_wgsl.cpp")
+    add_custom_command(OUTPUT "${PS2_CACHE_WGSL}"
+        COMMAND ${CMAKE_COMMAND} -DSRC=${CMAKE_SOURCE_DIR}/runtime/src/gs/gpu/hwcache.wgsl -DOUT=${PS2_CACHE_WGSL} -DNAME=kCacheShader -P ${CMAKE_SOURCE_DIR}/cmake/embed.cmake
+        DEPENDS runtime/src/gs/gpu/hwcache.wgsl cmake/embed.cmake)
+    set(PS2_HW_SYNC_WGSL "${CMAKE_BINARY_DIR}/hw_sync_wgsl.cpp")
+    add_custom_command(OUTPUT "${PS2_HW_SYNC_WGSL}"
+        COMMAND ${CMAKE_COMMAND} -DSRC=${CMAKE_SOURCE_DIR}/runtime/src/gs/gpu/hwdraw_sync.wgsl -DOUT=${PS2_HW_SYNC_WGSL} -DNAME=kHwSyncShader -P ${CMAKE_SOURCE_DIR}/cmake/embed.cmake
+        DEPENDS runtime/src/gs/gpu/hwdraw_sync.wgsl cmake/embed.cmake)
+    target_sources(ps2runtime PRIVATE
+        runtime/src/gs/gpu/gpu.cpp
+        runtime/src/gs/gpu/tiles.cpp
+        runtime/src/gs/gpu/hwdraw.cpp
+        runtime/src/gs/gpu/hwstat.cpp
+        runtime/src/gs/gpu/hwcache.cpp
+        "${PS2_GS_WGSL}" "${PS2_BLIT_WGSL}" "${PS2_HW_WGSL}" "${PS2_CACHE_WGSL}" "${PS2_HW_SYNC_WGSL}")
+    target_compile_definitions(ps2runtime PUBLIC PS2_GPU PRIVATE PS2_WGPU_DAWN)
+    target_link_libraries(ps2runtime PUBLIC dawn::webgpu_dawn)
+endif()
 
 # SDL2, the front end's framework on every target, built from the pinned source
 # release (the same 2.32.10 scripts/fetch_sdl2.sh pins for the Windows package;

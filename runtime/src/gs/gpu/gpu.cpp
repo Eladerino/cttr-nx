@@ -8,10 +8,7 @@
 #include "ps2/system.hpp"
 #include "ps2/video.hpp"
 
-#include <webgpu/webgpu.h>
-#ifndef __EMSCRIPTEN__
-#include <webgpu/wgpu.h>
-#endif
+#include "wgpu_compat.hpp"
 #ifdef PS2_DEKO
 #include <deko3d.h>
 #include "hwdraw_deko.hpp"
@@ -555,8 +552,8 @@ bool g_blit_pending = false;
 // thread, lost 1.5 % with it on (the God of War fights, held by the chip, gained 0.5 to 1 %). On by default on Linux (measured on a 16-thread
 // desktop in a window, limit off: God of War ship +14 %, film +7 %, Silent Hill 2 a tie); PS2_GPU_SUBMIT_THREAD=0 turns it off there.
 int mode() {
-#if defined(__EMSCRIPTEN__) || defined(PS2_DEKO)
-    return 0;
+#if defined(__EMSCRIPTEN__) || defined(PS2_DEKO) || defined(PS2_WGPU_DAWN)
+    return 0;  // Dawn: its Tick is itself a submission point (pump calls it), so a second thread submitting races it ("Concurrent buffer operations are not allowed" at Queue.Submit, then a driver crash on the S25's Adreno, frame 3 of the first w5 run); submits stay on the drawing thread, as in the browser build
 #else
     static const int m = [] {
         const char *v = std::getenv("PS2_GPU_SUBMIT_THREAD");
@@ -7837,8 +7834,8 @@ static const char *g_dx12_compiler = nullptr;  // "DXC" or "FXC" once Direct3D 1
 // another API is better.
 #ifndef PS2_DEKO
 static bool open_backend([[maybe_unused]] std::uint32_t backends, const char *name, bool software_ok, [[maybe_unused]] const std::string &dxc_dll) {
-#ifdef __EMSCRIPTEN__
-    g_instance = wgpuCreateInstance(nullptr);
+#if defined(__EMSCRIPTEN__) || defined(PS2_WGPU_DAWN)
+    g_instance = wgpuCreateInstance(nullptr);  // Dawn has no instance extras chain: it opens its one backend (Vulkan on Android)
 #else
     WGPUInstanceExtras extras = {};
     extras.chain.sType = static_cast<WGPUSType>(WGPUSType_InstanceExtras);
@@ -7960,6 +7957,8 @@ bool init(Mode m) {
     bool forced = false;
 #ifdef __EMSCRIPTEN__
     order.push_back({0, "WebGPU"});
+#elif defined(PS2_WGPU_DAWN)
+    order.push_back({0, "the best API"});  // Dawn opens its one backend; PS2_GPU_BACKEND names wgpu-native backends and does not apply
 #else
     // PS2_GPU_BACKEND=vulkan, dx12 or d3d12 (any letter case) picks the graphics API and nothing else is tried. Another value is said so
     // and ignored. Unset: Windows tries Direct3D 12 first and Vulkan if that cannot start (docs/speed.md: on the Intel laptop Direct3D 12
@@ -7990,8 +7989,8 @@ bool init(Mode m) {
     const std::string dxc = find_dxc();
     for (int round = 0; round < 2 && !chosen; ++round) {
         for (const Try &t : order) {
-#ifdef __EMSCRIPTEN__
-            const bool dx12 = false;  // the browser picks the graphics API; the web build has no WGPUInstanceBackend flags
+#if defined(__EMSCRIPTEN__) || defined(PS2_WGPU_DAWN)
+            const bool dx12 = false;  // the browser picks the graphics API; Dawn has the one backend; neither has WGPUInstanceBackend flags in play
 #else
             const bool dx12 = (t.backends & WGPUInstanceBackend_DX12) != 0;
 #endif
@@ -8150,7 +8149,12 @@ bool init(Mode m) {
     const bool trusted = (shader_text.empty() || os::env("PS2_GS_SHADER_TRUSTED") == "1") &&
                          trusted_shader(g_vendor_id, is_windows, os::env("PS2_GPU_TRUSTED"), &trusted_why);
     if (trusted) std::fprintf(stderr, "[gpu] draw program without wgpu's run-time checks (%s)\n", trusted_why);
+#ifdef PS2_WGPU_DAWN
+    // Dawn has no trusted shader call (it is a wgpu.h extra): the standard call, run-time checks and all.
+    WGPUShaderModule module = wgpuDeviceCreateShaderModule(g_device, &md);
+#else
     WGPUShaderModule module = trusted ? wgpuDeviceCreateShaderModuleTrusted(g_device, &md, WGPUShaderRuntimeChecks_None) : wgpuDeviceCreateShaderModule(g_device, &md);
+#endif
 #endif
     // a shader loaded with PS2_GS_SHADER may lack the later constants; TILE, EXPLICIT_FMA, SHARP and HAS_MIP are listed only when it declares them
     const bool has_tile = shader_text.empty() || shader_text.find("override TILE") != std::string::npos;
@@ -8986,8 +8990,8 @@ void configure_surface() {
     config.height = std::max(g_surface_height, 1u);
     config.presentMode = g_present_mode;
     config.alphaMode = WGPUCompositeAlphaMode_Auto;
-#ifndef __EMSCRIPTEN__
-    WGPUSurfaceConfigurationExtras extras = {};
+#if !defined(__EMSCRIPTEN__) && !defined(PS2_WGPU_DAWN)
+    WGPUSurfaceConfigurationExtras extras = {};  // a wgpu-native chain: the frame-latency wish; Dawn's surface configuration has no such chain
     if (g_frame_latency) {
         extras.chain.sType = static_cast<WGPUSType>(WGPUSType_SurfaceConfigurationExtras);
         extras.desiredMaximumFrameLatency = g_frame_latency;
@@ -9194,8 +9198,8 @@ const char *acquire_status_name(unsigned status) {
     case WGPUSurfaceGetCurrentTextureStatus_Outdated: return "Outdated";
     case WGPUSurfaceGetCurrentTextureStatus_Lost: return "Lost";
     case WGPUSurfaceGetCurrentTextureStatus_Error: return "Error";
-#ifndef __EMSCRIPTEN__
-    case WGPUSurfaceGetCurrentTextureStatus_Occluded: return "Occluded";
+#if !defined(__EMSCRIPTEN__) && !defined(PS2_WGPU_DAWN)
+    case WGPUSurfaceGetCurrentTextureStatus_Occluded: return "Occluded";  // a wgpu-native status; Dawn's enum has no Occluded
 #endif
     default: return "unknown";
     }
@@ -9209,7 +9213,7 @@ bool note_acquire(unsigned status, double ms) {
     bool reconfigure = false;
     if (!success) {
         reconfigure = status != WGPUSurfaceGetCurrentTextureStatus_Timeout
-#ifndef __EMSCRIPTEN__
+#if !defined(__EMSCRIPTEN__) && !defined(PS2_WGPU_DAWN)
                       && status != WGPUSurfaceGetCurrentTextureStatus_Occluded
 #endif
                       ;

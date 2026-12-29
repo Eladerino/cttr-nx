@@ -51,7 +51,7 @@
 #include "../gs.hpp"
 #include "hwcache.hpp"
 
-#include <webgpu/wgpu.h>
+#include "wgpu_compat.hpp"
 
 #include <atomic>
 #include <chrono>
@@ -4649,7 +4649,12 @@ void memlog_report(void *instance, void *queue, std::uint64_t frame) {
     tex_live = tex.made_bytes - tex.freed_bytes, buf_live = buf.made_bytes - buf.freed_bytes;
     const memlog::Split sp = memlog::split_mb();
     WGPUGlobalReport r{};
+#ifndef PS2_WGPU_DAWN
+    // wgpuGenerateReport is a wgpu.h extra (wgpu-native's own counting of what it holds); Dawn has
+    // no such call, so on Dawn the report stays zeroed and the line below prints the port's own
+    // tallies with zeros for wgpu's.
     if (instance) wgpuGenerateReport(static_cast<WGPUInstance>(instance), &r);
+#endif
     const WGPUHubReport &h = r.hub;
     std::fprintf(stderr,
                  "[memlog] frame=%llu t=%.1f rss=%.1f card_tex=%llu card_tex_mb=%.1f card_buf=%llu card_buf_mb=%.1f card_bg=%llu card_rpipe=%llu"

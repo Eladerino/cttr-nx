@@ -1,6 +1,8 @@
 #!/bin/bash
-# Android build (M1 bring-up): libmain.so for SDL2's Android port, CPU rasteriser,
-# no GPU backend. Counterpart of deko-build.sh for the phone target.
+# Android build: libmain.so for SDL2's Android port. M1 (Dec 27) was the CPU
+# rasteriser alone; M2 (Dec 28) adds the WGSL GPU painter on Dawn
+# (cmake/android_app.cmake), the rasteriser staying as its fallback.
+# Counterpart of deko-build.sh for the phone target.
 #
 #   scripts/build-android.sh [generated-folder]
 #
@@ -15,9 +17,14 @@
 # PS2_WGPU_DIR is pointed at an empty folder on purpose: the main CMakeLists
 # turns PS2_GPU on whenever a wgpu-native sits in third_party/, and a desktop
 # wgpu staged there for the native runner must not leak into the Android
-# build (M1 has no GPU backend; the wgpu-for-Android source is an M2 call).
+# build. Dawn is the wgpu-for-Android source instead (scripts/fetch_dawn.sh,
+# run below when the package is absent).
 set -e
 cd "$(dirname "$0")/.."
+
+if [ ! -f third_party/dawn-android/lib/cmake/Dawn/DawnConfig.cmake ]; then
+    sh scripts/fetch_dawn.sh
+fi
 
 SDK="${ANDROID_SDK_ROOT:-$HOME/Android/Sdk}"
 NDK="${ANDROID_NDK_HOME:-}"
