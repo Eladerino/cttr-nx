@@ -1623,10 +1623,10 @@ void menu_command(quickmenu::Command c, int step) {
         const bool on = cheat::warnings_on();  // the displayed value (cached getter)
         menu_set_config("PS2_CHEAT_WARNINGS", on ? "0" : "1");
         cheat::invalidate_warnings();  // the cache drops, so the next draw reads the new value
-        if (on) {  // just turned off: the JSRF second warning, verbatim sentences (menu.c:796-798), as
-                   // a title notice (single line: the window title takes no line break) + a log line.
-            set_notice(std::string("The cheat warning will not be shown again. The confirmations on map jumps remain. ") +
-                       "You are on your own with progress-affecting cheats.");
+        if (on) {  // just turned off: a short second warning, kept short so it fits the menu's footer (Standard) and page
+                   // note (Signboard), where Switch shows it, as well as the window title
+            set_notice(quickmenu::tr("Cheat warning off. Progress cheats still ask twice.",
+                                     "Aviso de trucos apagado. Los trucos de progreso piden confirmar."));
             std::fprintf(stderr, "[menu] cheat warnings off: the warning stays away; the confirmations on progress cheats remain\n");
         }
         break;

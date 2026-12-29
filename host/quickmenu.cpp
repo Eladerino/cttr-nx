@@ -2842,7 +2842,10 @@ void Menu::draw_signboard(int window_width, int window_height, const Values &val
             raster::over_rotated(pen.S, word.px, word.w, word.h, ox, oy, -1.0, st.parch_cx, st.parch_cy);
         }
         y += 40;
-        const std::vector<std::string> intro = wrap(page_intro(page), chars);
+        // The answer to the last change ("Coins set to 9,999,999") takes the page intro's place under the page name for its few
+        // seconds: the footer has room for about 20 letters after its buttons, and Switch has no window title to carry it.
+        const bool note = !values.status.empty();
+        const std::vector<std::string> intro = wrap(note ? values.status : std::string(page_intro(page)), chars);
         const double divider = kBY + kBH - 22 - (42 + 22 * static_cast<double>(intro.size()));
         for (const std::string &line : wrap(body, chars)) {
             if (y + 16 > divider - 8) break;  // never write over the page note
@@ -2869,7 +2872,7 @@ void Menu::draw_signboard(int window_width, int window_height, const Values &val
         hp.text(tx, y, page_tab(page), rgba(176, 64, 22, 255));
         y += 24;
         for (const std::string &line : intro) {
-            hp.text(tx, y, line, rgba(130, 90, 50, 255));
+            hp.text(tx, y, line, note ? rgba(196, 70, 20, 255) : rgba(130, 90, 50, 255));  // an answer in the warn line's red
             y += 22;
         }
     }
@@ -2885,9 +2888,7 @@ void Menu::draw_signboard(int window_width, int window_height, const Values &val
         pen.rrect(fx + 3, fy + 3, fx + bw - 3, fy + 25, 11, sb::kRed);
         pen.text(fx + 9, fy + 7, "A", kCream);
         pen.text(fx + bw + 8, fy + 7, "CONFIRM", kCream, true);
-    } else if (!values.status.empty()) {  // the answer to the last change ("Coins set to 9,999,999"), where the confirm token goes
-        pen.text(fx, fy + 7, values.status, kGoldT, true);
-    }
+    }  // the answer to the last change shows in the parchment's page note (above), where it has room
     if (dropdown_.open && sel_row >= 0) {  // the dropdown picker, over the board beside its row
         const int n = static_cast<int>(dropdown_.options.size());
         const double row_h = 36, pad = 10;
