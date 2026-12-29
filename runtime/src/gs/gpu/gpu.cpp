@@ -1159,6 +1159,23 @@ void read_upload_packed() {
     if (!v.empty()) g_upload_packed_on = v != "0";
 }
 
+// PS2_GPU_MIRROR_SKIP=0: host uploads always run the upload program into the graphics-memory mirror, as
+// before. On by default: an upload whose every block is a whole block and whose identity (id_upload) equals
+// the number each block already has cannot change the mirror, so queue_upload drops its PreOp and only the
+// identity stamp runs, giving the numbers the blocks already have. The skip is taken only while the two
+// consumers that observe uploads are off (the card path's live routing, g_live, and the hardware texture
+// cache, hwcache::g_on); with either on, uploads are queued and notified exactly as before.
+// PS2_MIRROR_SKIP_STAT=1 prints what was skipped every 300 frames, beside the decode cache's line.
+bool g_mirror_skip_on = true, g_mirror_skip_stat = false;
+struct MirrorSkipStat {
+    std::uint64_t uploads = 0, bytes = 0;
+} g_mirror_skip_count;
+void read_mirror_skip() {
+    const std::string v = os::env("PS2_GPU_MIRROR_SKIP");
+    if (!v.empty()) g_mirror_skip_on = v != "0";
+    g_mirror_skip_stat = !os::env("PS2_MIRROR_SKIP_STAT").empty();
+}
+
 void fmt_words(std::uint32_t psm, std::uint32_t bp, std::uint32_t bw, std::uint32_t *out);
 
 std::uint64_t mix64(std::uint64_t a, std::uint64_t b) {
@@ -1244,6 +1261,37 @@ void id_upload(const std::uint32_t *rec, std::uint64_t content) {
         g_id.block_seq[b] = ++g_id.seq;
         g_id.touched[b >> 5] = g_id.block_write[b >> 5] = g_id.seq;
     });
+}
+
+// The same walk as id_upload, asking instead what it would give: true only when the upload writes every
+// block whole and the number it would give each block is the number that block already has, so the bytes
+// are in the mirror already and the upload program would write them again unchanged (the mirror skip in
+// queue_upload). A block written in part mixes its old number in, so its number can never match; the
+// formats that keep bits of the word write every block in part, so their uploads never match either.
+bool upload_redundant(const std::uint32_t *rec, std::uint64_t content) {
+    const std::uint32_t rrw = rec[5], done = rec[6], pixels = rec[7], psm = rec[2];
+    if (!rrw || !pixels) return false;
+    const std::uint32_t x0 = rec[3], x1 = rec[3] + rrw - 1, y0 = rec[4] + done / rrw, y1 = rec[4] + (done + pixels - 1) / rrw;
+    if (x1 > 2047 || y1 > 2047) return false;  // id_upload stamps everything fresh there: nothing is unchanged
+    if (psm == 0x01 || psm == 0x31 || psm == 0x1B || psm == 0x24 || psm == 0x2C) return false;
+    const std::uint32_t full0 = rec[4] + (done + rrw - 1) / rrw, full_end = rec[4] + (done + pixels) / rrw;
+    std::uint64_t chunk = mix64(content, 0x0B10Cull);
+    for (int k : {0, 1, 2, 3, 4, 5, 6, 7, 9}) chunk = mix64(chunk, rec[k]);
+    chunk = mix64(chunk, rec[10] & 0x7FFFFFFFu);
+    std::uint32_t f[5];
+    fmt_words(psm, rec[0], rec[1], f);
+    bool same = true;
+    for_cells(f, x0, y0, x1, y1, [&](std::uint32_t b, std::uint32_t cx0, std::uint32_t cy0, std::uint32_t cx1, std::uint32_t cy1) {
+        if (!same) return;
+        if (cx0 < x0 || cx1 > x1 || cy0 < full0 || cy1 >= full_end) {  // a block this upload writes in part
+            same = false;
+            return;
+        }
+        bool drawn = false;
+        const std::uint64_t cur = block_id(b, drawn);
+        if (drawn || cur != (mix64(chunk, b) | 1)) same = false;
+    });
+    return same;
 }
 
 std::uint64_t bytes_id(const std::uint8_t *p, std::size_t n) {
@@ -1451,6 +1499,15 @@ void dec_stat_frame() {
                  static_cast<double>(words) * 4 / 1e6, static_cast<unsigned long long>(c.walks), static_cast<unsigned long long>(c.picture_walks),
                  static_cast<unsigned long long>(c.cells));
     g_dec_count = DecStat{};
+}
+
+void mirror_skip_stat_frame() {
+    if (!g_mirror_skip_stat || frame_count() % 300 != 0) return;
+    const MirrorSkipStat &c = g_mirror_skip_count;
+    std::fprintf(stderr, "[mirror-skip] frame %llu, last 300 frames: %llu uploads skipped (%.1f MB)\n",
+                 static_cast<unsigned long long>(frame_count()), static_cast<unsigned long long>(c.uploads),
+                 static_cast<double>(c.bytes) / 1e6);
+    g_mirror_skip_count = MirrorSkipStat{};
 }
 
 struct Decode {
@@ -2152,8 +2209,26 @@ std::uint64_t queue_upload(const std::uint8_t *bytes, std::size_t size, std::uin
     op.y1 = im.dsay + last;
     op.image = im.id;
     const Range pal_range_of_upload = op.range;
-    queue_pre(op);
-    if (g_dec_on) id_upload(op.rec, source ? mix64(g_cache_uid, 0xCAC4Eull) : n < kCacheMinBytes ? bytes_id(bytes, n) : fresh_id());  // after queue_pre, as hwcache below
+    std::uint64_t content = 0;
+    bool have_content = false, skip = false;
+    if (g_dec_on && g_mirror_skip_on && !g_live && !hwcache::g_on) {  // the skip's gate: no live routing and no hardware texture cache observing this upload
+        content = source ? mix64(g_cache_uid, 0xCAC4Eull) : n < kCacheMinBytes ? bytes_id(bytes, n) : fresh_id();  // the number id_upload gives below, taken once, here
+        have_content = true;
+        // queue_pre would flush a batch this upload touches before queueing it; keep that flush (the batch's
+        // writes are stamped by it), then judge the upload against the numbers as they stand after it.
+        if (batch_conflict(op.range, op.clut)) {
+            g_why = op.clut ? kWhyClut : kWhyUpload;
+            emit_all();
+            g_why = kWhyFlush;
+        }
+        skip = upload_redundant(op.rec, content);
+        if (skip) {
+            g_mirror_skip_count.uploads += 1;
+            g_mirror_skip_count.bytes += n;
+        }
+    }
+    if (!skip) queue_pre(op);
+    if (g_dec_on) id_upload(op.rec, have_content ? content : source ? mix64(g_cache_uid, 0xCAC4Eull) : n < kCacheMinBytes ? bytes_id(bytes, n) : fresh_id());  // after queue_pre, as hwcache below; a skipped upload's stamp gives the numbers its blocks already have
     if (g_live) hw::pal_upload(im.dbp, im.dbw, im.dpsm, im.dsax, im.dsay, im.rrw, im.done, pixels, static_cast<std::uint32_t>(lead_bits), im.bpp, bytes, size, pal_range_of_upload.lo, pal_range_of_upload.hi);
     if (hwcache::g_on)  // after queue_pre: a batch that reads this memory was flushed by it and saw the old numbers
         hwcache::write_upload(im.dbp, im.dbw, im.dpsm, static_cast<int>(im.dsax), static_cast<int>(im.dsay + first), static_cast<int>(im.dsax + im.rrw - 1), static_cast<int>(im.dsay + last),
@@ -3327,6 +3402,7 @@ bool deko_load_shaders() {
     g_dec_stat = !os::env("PS2_DECODE_CACHE_STAT").empty();
     read_hw_decode_keep();
     read_upload_packed();
+    read_mirror_skip();
     deko::g_code_mem = deko::make_mem(deko::kCodeBytes, DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached | DkMemBlockFlags_Code);
     if (!deko::g_code_mem) {
         std::fprintf(stderr, "[gpu-deko] shader code memory allocation failed; using the software renderer\n");
@@ -8164,6 +8240,7 @@ bool init(Mode m) {
     g_dec_stat = !os::env("PS2_DECODE_CACHE_STAT").empty();
     read_hw_decode_keep();
     read_upload_packed();
+    read_mirror_skip();
     dec_reset();
     g_cache_copy.assign(kCacheWords, 0);
     g_readback = make_buffer(static_cast<std::uint64_t>(g_copy_words) * 4, WGPUBufferUsage_MapRead | WGPUBufferUsage_CopyDst);
@@ -8738,6 +8815,7 @@ void flush() {
     wt::frame();
     if (stat::g_on) stat::frame_end();
     dec_stat_frame();
+    mirror_skip_stat_frame();
     if (hwcache::g_on && hwcache::counting()) {
         if (hwcache::verify_on()) {
             static std::vector<std::uint8_t> memory(kMemorySize);
