@@ -171,7 +171,6 @@ bool g_ts_enabled = false;  // PS2_DEKO_TIMESTAMPS, read once in deko_load_shade
 bool g_enclog_enabled = false;  // PS2_DEKO_ENCLOG, read once in deko_load_shaders (round 32 instrument, D2-ROUND31-DESK.md section 5)
 bool g_flushlog_enabled = false;  // PS2_DEKO_FLUSHLOG, read once in deko_load_shaders (round 40 instrument, D2-ROUND39-DESK.md section 5)
 bool g_presentlog_enabled = false;  // PS2_DEKO_PRESENTLOG, read once in deko_load_shaders (D4 present-path instrument, D4-PRESENT-BUILD.md)
-bool g_forcedec_enabled = false;  // PS2_DEKO_FORCEDEC, read once in deko_load_shaders (D4 T-B probe)
 void ensure_capacity();  // defined with the capacity section below; deko_submit_commands re-runs it after pushing split records
 DkBuf *deko_new_buffer(std::uint64_t size);  // defined with the deko section below
 #else
@@ -182,12 +181,14 @@ WGPUBuffer g_vram = nullptr, g_tables = nullptr, g_params = nullptr, g_data = nu
 std::uint32_t g_decoded_used = 0;
 bool g_rendered[512] = {};
 bool g_decode = true;
+bool g_forcedec_enabled = false;  // PS2_DEKO_FORCEDEC, read once in deko_load_shaders (D4 T-B probe); plan_decodes reads it on every backend, so it is declared with the shared decode state (it stood in the deko section, which left the wgpu builds without it)
 std::uint64_t g_params_size = 0, g_data_size = 0;
 #ifndef PS2_DEKO
 WGPUBindGroupLayout g_layout = nullptr;
 WGPUPipelineLayout g_pipeline_layout = nullptr;
 WGPUBindGroup g_group = nullptr;
 WGPUComputePipeline g_pipelines[kPipelines] = {};
+WGPUComputePipeline g_upload_packed = nullptr;  // upload_packed in gs.wgsl; null when a shader file loaded with PS2_GS_SHADER has no such program, and the plain upload program then serves every command
 #endif
 // The draw program with mipmap levels (HAS_MIP = true in gs.wgsl) takes as long to translate as all the others together on FXC, so it is built
 // in the background after the plain programs; a batch that needs it waits for it (pipeline_of), every other batch never does.
