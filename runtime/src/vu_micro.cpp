@@ -5,6 +5,7 @@
 #include "vif.hpp"
 #include "vu_jit_web.hpp"
 #include "hw.hpp"
+#include "ps2/frame_timer.hpp"
 #include "ps2/fpu.hpp"
 #include "ps2/os.hpp"
 #include "ps2/system.hpp"
@@ -1369,6 +1370,7 @@ void run_entry(int unit, std::uint32_t pc) {
         }
     }
     if (unit == 1) g_interpreted_calls.fetch_add(1, std::memory_order_relaxed);
+    else frame_timer::count(frame_timer::kSmallSlow);
     if (unit == 1 && !interpret_only && live::active()) live::note_call(g_entries[(pc & 16383u) >> 3].key);
     if (count && unit == 1) {
         ++misses[pc];
@@ -1649,6 +1651,7 @@ void run_unprofiled(int n, std::uint32_t address) {
 // from vu1_instruction_total() (r102 hoist — real, advances on every
 // interpreted step whether or not PS2_VU_COUNT is set).
 void run(int n, std::uint32_t address) {
+    if (n == 1) frame_timer::count(frame_timer::kVectorRuns);
     if (n != 1 || !vuprof::on()) { run_unprofiled(n, address); return; }
     const std::uint64_t i0 = g_interpreted_calls.load(std::memory_order_relaxed);
     const std::uint64_t k0 = vu1_instruction_total();  // the counter behind "[vu1] N calls, M instructions"

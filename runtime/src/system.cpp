@@ -16,6 +16,7 @@
 #include "ps2/crash.hpp"
 #include "ps2/disc.hpp"
 #include "ps2/ee_live.hpp"
+#include "ps2/frame_timer.hpp"
 #include "kernel.hpp"
 #include "load_stats.hpp"
 #include "ps2/generated.hpp"
@@ -428,6 +429,7 @@ void vblank() {
         }
     }
     report_load();
+    frame_timer::refresh();
     time_frames();
     apply_presses();
     latch_pads();
@@ -456,6 +458,7 @@ void idle(Cpu &c) {
         return;
     }
     next = std::min(next, now() + kEeClock / 2000);
+    if (frame_timer::g_on && next > now()) frame_timer::note_idle_cycles(next - now());
     g_base = std::max(now(), next);
     g_given = 0;
     c.budget = 0;
@@ -563,7 +566,10 @@ void sync_vu_thread() {
     gs::queue::vu().post(gs::queue::kVuFence, 0, 0, nullptr, 0);
     static const bool timed = std::getenv("PS2_DEKO_PRESENTLOG") != nullptr;
     const auto t0 = timed ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
-    while (g_vu_fence.load() == seen) gs::queue::wait(g_vu_fence, seen);
+    {
+        const frame_timer::Span span(frame_timer::kWaitVector);
+        while (g_vu_fence.load() == seen) gs::queue::wait(g_vu_fence, seen);
+    }
     if (timed) gs::note_vu_wait(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count());
 }
 
@@ -744,6 +750,7 @@ bool load_elf(std::span<const std::uint8_t> data, std::uint32_t &entry) {
 
 void sync_iop() {
     const cost::Timer whole(cost::kSync);
+    const frame_timer::Span span(frame_timer::kSoundSide);
     const std::uint64_t t = now();
     if (t > g_iop_synced) {
         iop::run(t - g_iop_synced);

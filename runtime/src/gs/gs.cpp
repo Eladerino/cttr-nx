@@ -8,6 +8,7 @@
 #include "gpu/gpu.hpp"  // included on every build: the no-GPU stub below names its Mode, and the header itself is backend-free
 #include "../texswap.hpp"  // used on every build (feed_image, the texture swap replay), not only with PS2_GPU
 
+#include "ps2/frame_timer.hpp"
 #include "ps2/hitch.hpp"
 #include "ps2/os.hpp"
 #include "ps2/state.hpp"
@@ -1210,7 +1211,11 @@ void read_image(std::uint8_t *data, std::uint32_t qwords) {
     const std::uint32_t seen = g_downloads.load();
     const std::uintptr_t target = reinterpret_cast<std::uintptr_t>(data);
     queue::post(queue::kDownload, qwords, 0, &target, sizeof target);
-    while (g_downloads.load() == seen) queue::wait(g_downloads, seen);
+    frame_timer::count(frame_timer::kReadBacks);
+    {
+        const frame_timer::Span span(frame_timer::kWaitRead);
+        while (g_downloads.load() == seen) queue::wait(g_downloads, seen);
+    }
     remember(key, data, bytes);
 }
 
@@ -1593,6 +1598,7 @@ void post_present() {
     }
     for (std::uint32_t done = g_presented.load(); g_posted_presents - done > 2; done = g_presented.load()) {
         waited = true;
+        const frame_timer::Span span(frame_timer::kWaitPicture);
         queue::wait(g_presented, done);
     }
     if (!timed) return;
@@ -1677,7 +1683,11 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
             g_present_frame = h.arg0;
             ql_post_ms = h.arg1;
             const auto ql_t0 = ql_on ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
-            on_present(regs);
+            {
+                const frame_timer::Span span(frame_timer::kPicture);
+                on_present(regs);
+            }
+            frame_timer::count(frame_timer::kShown);
             if (ql_on) ql_present_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - ql_t0).count();
             presented = true;
             break;

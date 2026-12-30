@@ -63,6 +63,7 @@ namespace ps2::kernel { void pace_setup(int every, const char *source); }
 #include "updater_cttr.hpp"  // the self-updater's menu rows (switch/updater_cttr.cpp; builds that define CTTR_UPDATER)
 #endif
 #include "ps2/crash.hpp"
+#include "ps2/frame_timer.hpp"
 #include "ps2/hitch.hpp"
 #include "ps2/os.hpp"
 #include "ps2/pace.hpp"
@@ -2452,6 +2453,7 @@ void pace() {
         const std::uint64_t now = SDL_GetPerformanceCounter();
         // more than two frames behind (a load, a hold): start counting again from now rather than rushing to catch up
         if (g_last && now < g_last + 2 * period) {
+            const ps2::frame_timer::Span span(ps2::frame_timer::kWaitClock);
             g_last += period;
             wait_until(g_last);
         } else {
@@ -2459,7 +2461,10 @@ void pace() {
         }
         // a device that takes far less than the game makes (or none at all) must still hold the game: the old wait, as a ceiling
         const double hold = audio_seconds();
-        while (g_pipe->queued_ms() > 3.0 * kSteerMs && audio_seconds() - hold < 1.0) SDL_Delay(1);
+        {
+            const ps2::frame_timer::Span span(ps2::frame_timer::kWaitSound);
+            while (g_pipe->queued_ms() > 3.0 * kSteerMs && audio_seconds() - hold < 1.0) SDL_Delay(1);
+        }
         const double waited = audio_seconds() - started;
         g_pipe->note_wait(waited);
         note_audio();
@@ -2474,7 +2479,10 @@ void pace() {
         // the frames (how much it slows down decides how much the sound is stretched) and does not count this wait as slowness.
         g_pipe->frame(audio_seconds());
         const double started = audio_seconds();
-        while (g_pipe->full() && audio_seconds() - started < 1.0) SDL_Delay(1);  // at most a second: a stopped device must not hold the game
+        {
+            const ps2::frame_timer::Span span(ps2::frame_timer::kWaitSound);
+            while (g_pipe->full() && audio_seconds() - started < 1.0) SDL_Delay(1);  // at most a second: a stopped device must not hold the game
+        }
         const double waited = audio_seconds() - started;
         g_pipe->note_wait(waited);
         note_audio();
@@ -2486,6 +2494,7 @@ void pace() {
     const std::uint64_t period = frequency / (ps2::g_options.pal ? 50 : 60);
     const std::uint64_t now = SDL_GetPerformanceCounter();
     if (g_last && now - g_last < period) {
+        const ps2::frame_timer::Span span(ps2::frame_timer::kWaitClock);
         SDL_Delay(static_cast<Uint32>((period - (now - g_last)) * 1000 / frequency));
         g_last += period;
     } else {
@@ -2694,6 +2703,7 @@ void on_vblank() {
 void hold_for_menu() {
     if (!g_menu_hold.load(std::memory_order_acquire)) return;
     const double since = audio_seconds();
+    const ps2::frame_timer::Span span(ps2::frame_timer::kWaitMenu);
     while (g_menu_hold.load(std::memory_order_acquire)) std::this_thread::sleep_for(std::chrono::milliseconds(2));
     if (g_pipe) g_pipe->note_wait(audio_seconds() - since);  // the wait is no slowness of the game: no stretched sound after it
     g_last = 0;
@@ -3145,6 +3155,12 @@ void watchdog() {
 #endif
 
 int run_window(const std::function<int()> &emulate) {
+    // The timing switches of this file are read here, not where the objects are made: those are made while the program loads, and on
+    // Android and the Switch the entry only puts config.txt's lines into the environment after that. PS2_FRAME_SPLIT was set for a
+    // whole phone run (45,100 frames) and printed nothing because of it.
+    g_waits.on = std::getenv("PS2_PRESENT_LOG") != nullptr;
+    if (const char *split = std::getenv("PS2_FRAME_SPLIT")) g_split.on = *split && std::string(split) != "0";
+    ps2::frame_timer::start();
     ps2::init_graphics();
     g_gpu_present = attach_gpu();
     std::fprintf(stderr, "[window] %s\n", g_gpu_present ? "presenting through WebGPU" : "presenting through SDL");
@@ -3219,6 +3235,7 @@ int run_window(const std::function<int()> &emulate) {
             const double p_ms = WaitLog::ms(p0);
             if (p_ms > ps2::hitch::threshold_ms() / 3) std::fprintf(stderr, "[hitch] window event polling took %.1f ms (around frame %llu)\n", p_ms, static_cast<unsigned long long>(ps2::frames_run()));
         } else {
+            const ps2::frame_timer::Span span(ps2::frame_timer::kEvents);
             poll();
         }
         window_stage("drawing the pictures of the emulation (render_pending)");

@@ -6,6 +6,7 @@
 #include "gs/gs.hpp"
 #include "ipu/ipu.hpp"
 #include "hw.hpp"
+#include "ps2/frame_timer.hpp"
 #include "ps2/memory.hpp"
 #include "ps2/system.hpp"
 #include "vif.hpp"
@@ -116,6 +117,8 @@ void deliver(int ch, std::uint32_t address, std::uint32_t qwc) {
     g_moved[ch] += qwc;
     g_total[ch] += qwc;
     if (ch == 1) g_vif_ahead += qwc;
+    if (ch == 1) frame_timer::count(frame_timer::kVif1Quadwords, qwc);
+    else if (ch == 2) frame_timer::count(frame_timer::kGifQuadwords, qwc);
     static const bool log = std::getenv("PS2_DMA_TIME_LOG") != nullptr;
     if (log) {
         static std::uint64_t last_frame = 0, last1 = 0, last2 = 0;

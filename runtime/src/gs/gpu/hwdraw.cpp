@@ -95,6 +95,7 @@ extern const char kHwSyncShader[];
 #else
 #include <unistd.h>
 #endif
+#include "chip_wait.hpp"  // last: it wraps the graphics library's waiting calls
 
 namespace ps2::gs::gpu::hw {
 

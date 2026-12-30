@@ -1,4 +1,5 @@
 #include "queue.hpp"
+#include "ps2/frame_timer.hpp"
 #if defined(PS2_SOFT_TLS)
 #include "ps2/tls_var.hpp"
 #endif
@@ -192,6 +193,7 @@ void Ring::publish() {
 // unread.
 void Ring::wait_for_space(std::uint64_t until_tail) {
     if (write_ != published_) publish();
+    const frame_timer::Span span(frame_timer::kWaitRoom);
     const std::uint64_t t0 = qs_on() ? now_us() : 0;
     for (;;) {
         const std::uint32_t seen = freed_.load(std::memory_order_acquire);
@@ -316,6 +318,7 @@ void Ring::wait_for_work(int timeout_ms) {
         consumer_waiting_.store(0, std::memory_order_relaxed);
         return;
     }
+    const frame_timer::Span span(frame_timer::kIdle);
 #ifdef __EMSCRIPTEN__
     if (emscripten_is_main_browser_thread()) ps2_wait_async(&posted_, seen, timeout_ms);
     else emscripten_futex_wait(&posted_, seen, timeout_ms);

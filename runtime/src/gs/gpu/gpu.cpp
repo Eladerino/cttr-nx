@@ -39,6 +39,7 @@
 #include "trusted.hpp"
 #include "hwcache.hpp"
 #include "hwstat.hpp"
+#include "chip_wait.hpp"  // last: it wraps the graphics library's waiting calls
 
 extern const char kGsShader[];
 extern const char kBlitShader[];
@@ -9564,7 +9565,10 @@ bool present(const DisplaySource &src) {
     const std::uint64_t frames_ahead = frames_cfg ? static_cast<std::uint64_t>(frames_cfg) : ((g_presentlog_frames_fwd() / 300) & 1) ? 2u : 1u;
     static std::uint64_t frame_n = 0;
     for (std::uint64_t k = frame_n >= 3 ? frame_n - 3 : 0; k + frames_ahead <= frame_n; ++k) dkFenceWait(&frame_fences[k & 3u], -1);  // every picture older than the allowance has finished
-    const int target = dkQueueAcquireImage(g_queue, dpres::g_swapchain);  // the queue waits for the image, not the CPU
+    const int target = [] {
+        const frame_timer::Span span(frame_timer::kWaitScreen);
+        return dkQueueAcquireImage(g_queue, dpres::g_swapchain);  // the queue waits for the image; the CPU only when all three are taken
+    }();
     const auto t_record = presentlog ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
     if (target < 0 || target >= static_cast<int>(dpres::kImages)) return true;
     const std::uint32_t slot = deko::take_slot();
@@ -9600,7 +9604,10 @@ bool present(const DisplaySource &src) {
     dkCmdBufSignalFence(g_cmdbuf, &deko::g_fences[slot], true);
     dkCmdBufSignalFence(g_cmdbuf, &frame_fences[frame_n & 3u], true);
     dkQueueSubmitCommands(g_queue, dkCmdBufFinishList(g_cmdbuf));
-    dkQueuePresentImage(g_queue, dpres::g_swapchain, target);
+    {
+        const frame_timer::Span span(frame_timer::kWaitScreen);
+        dkQueuePresentImage(g_queue, dpres::g_swapchain, target);
+    }
     dkQueueFlush(g_queue);
     ++frame_n;
     ++dpres::g_presents;
@@ -9657,6 +9664,7 @@ bool present(const DisplaySource &src) {
     if (faked && fake.status) st.status = static_cast<WGPUSurfaceGetCurrentTextureStatus>(fake.status);
     else {
         wt::Scope s(wt::kAcquire);
+        const frame_timer::Span span(frame_timer::kWaitScreen);
         wgpuSurfaceGetCurrentTexture(g_surface, &st);
     }
     ps2::hitch::enter_present_stage(nullptr);
@@ -9690,6 +9698,7 @@ bool present(const DisplaySource &src) {
         ps2::hitch::enter_present_stage("presenting the picture (wgpuSurfacePresent)");
         {
             wt::Scope s(wt::kPresent);
+            const frame_timer::Span span(frame_timer::kWaitScreen);
             wgpuSurfacePresent(g_surface);
         }
 #endif
