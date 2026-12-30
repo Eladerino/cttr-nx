@@ -13,9 +13,11 @@ import android.os.StatFs;
 import android.provider.OpenableColumns;
 import android.view.Gravity;
 import android.view.View;
+import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
+import android.widget.ScrollView;
 import android.widget.TextView;
 
 import java.io.File;
@@ -106,6 +108,8 @@ public class SetupActivity extends Activity {
     private TextView mStatus;
     private ProgressBar mProgress;
     private Button mPickButton;
+    private Button mCancelButton;
+    private volatile boolean mCancelled = false;
     private final ExecutorService mWork = Executors.newSingleThreadExecutor();
     private boolean mBusy = false;
 
@@ -189,7 +193,33 @@ public class SetupActivity extends Activity {
         buttonLp.topMargin = (int) (26 * density);
         root.addView(mPickButton, buttonLp);
 
-        setContentView(root);
+        mCancelButton = new Button(this);
+        mCancelButton.setText("Cancel");
+        mCancelButton.setTextColor(paper);
+        mCancelButton.setTextSize(15);
+        mCancelButton.setAllCaps(false);
+        mCancelButton.setBackgroundColor(Color.TRANSPARENT);
+        mCancelButton.setVisibility(View.GONE);
+        mCancelButton.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                mCancelled = true;
+                mCancelButton.setEnabled(false);
+            }
+        });
+        LinearLayout.LayoutParams cancelLp = new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        cancelLp.topMargin = (int) (10 * density);
+        root.addView(mCancelButton, cancelLp);
+
+        // On its side a phone is short: the page scrolls instead of losing
+        // its button below the edge.
+        ScrollView page = new ScrollView(this);
+        page.setFillViewport(true);
+        page.setBackgroundColor(ink);
+        page.addView(root, new ScrollView.LayoutParams(
+            ScrollView.LayoutParams.MATCH_PARENT, ScrollView.LayoutParams.WRAP_CONTENT));
+        setContentView(page);
 
         // Prove the bridge before anything depends on it: if libmain.so
         // or the setup core failed to load, that is the error to show.
@@ -214,8 +244,20 @@ public class SetupActivity extends Activity {
             + "your memory card file is never touched.");
     }
 
+    /** Back while the copy runs would leave it working behind a closed
+     *  screen; it asks for the cancel instead, and leaves once it is idle. */
+    @Override
+    public void onBackPressed() {
+        if (mBusy) {
+            mCancelled = true;
+            return;
+        }
+        super.onBackPressed();
+    }
+
     @Override
     protected void onDestroy() {
+        mCancelled = true;
         mWork.shutdown();
         super.onDestroy();
     }
@@ -241,6 +283,7 @@ public class SetupActivity extends Activity {
         if (requestCode != REQ_PICK_ISO) return;
         if (resultCode != RESULT_OK || data == null || data.getData() == null) return;
         final Uri uri = data.getData();
+        mCancelled = false;
         setBusy(true);
         mWork.execute(new Runnable() {
             @Override
@@ -271,22 +314,9 @@ public class SetupActivity extends Activity {
             if (cursor != null) cursor.close();
         }
 
-        // The picked image lives twice during setup (the staging copy
-        // and the installed disc.iso), so the room for both has to be
-        // there before the copy starts. The native install re-checks
-        // its own half before writing anything.
-        if (size > 0) {
-            long free = new StatFs(mBaseDir.getPath()).getAvailableBytes();
-            long need = size * 2 + (64L << 20);
-            if (free < need) {
-                fail("Not enough free space for setup.\n\n"
-                    + "Setting up needs about " + mb(need) + " free while it works (the image "
-                    + "is copied in, then installed); this device has " + mb(free) + " free. "
-                    + "Free some space, then pick the image again.");
-                return;
-            }
-        }
-
+        // The image is copied in once: the copy itself becomes the
+        // installed disc.iso when it has been checked. An unfinished copy
+        // of an earlier try is cleared first, so its room counts too.
         File stagingDir = new File(mBaseDir, "cttr-setup");
         if (!stagingDir.isDirectory() && !stagingDir.mkdirs()) {
             fail("The app could not create its setup folder.");
@@ -296,6 +326,17 @@ public class SetupActivity extends Activity {
         if (staging.exists() && !staging.delete()) {
             fail("An earlier setup copy could not be cleared away.");
             return;
+        }
+        if (size > 0) {
+            long free = new StatFs(mBaseDir.getPath()).getAvailableBytes();
+            long need = size + (64L << 20);
+            if (free < need) {
+                fail("Not enough free space for setup.\n\n"
+                    + "Setting up needs about " + mb(need) + " free for its copy of the "
+                    + "image; this device has " + mb(free) + " free. "
+                    + "Free some space, then pick the image again.");
+                return;
+            }
         }
 
         showProgress("Copying " + name + "...", size > 0 ? 0 : -1);
@@ -308,11 +349,15 @@ public class SetupActivity extends Activity {
             byte[] buffer = new byte[1 << 20];
             long done = 0;
             int n;
-            while ((n = in.read(buffer)) != -1) {
+            int shown = -1;
+            while (!mCancelled && (n = in.read(buffer)) != -1) {
                 out.write(buffer, 0, n);
                 done += n;
-                if (size > 0) showProgress("Copying " + name + ": " + mb(done) + " / " + mb(size),
-                    (int) (done * 100 / size));
+                int percent = size > 0 ? (int) (done * 100 / size) : 0;
+                if (size > 0 && percent != shown) {  // a hundred updates, not one for every megabyte
+                    shown = percent;
+                    showProgress("Copying " + name + ": " + mb(done) + " / " + mb(size), percent);
+                }
             }
             out.flush();
         } catch (Throwable t) {
@@ -324,6 +369,11 @@ public class SetupActivity extends Activity {
             try { if (out != null) out.close(); } catch (Throwable ignored) {}
             try { if (in != null) in.close(); } catch (Throwable ignored) {}
         }
+        if (mCancelled) {
+            staging.delete();
+            fail("Setup was cancelled. Nothing was installed.\n\nPick the image again whenever you like.");
+            return;
+        }
         if (size > 0 && staging.length() != size) {
             staging.delete();
             fail("The copy came out the wrong size, so it was not used. Pick the image again.");
@@ -331,6 +381,7 @@ public class SetupActivity extends Activity {
         }
 
         showProgress("Checking the disc...", -1);
+        showCancel(false);  // the check and the last files take seconds, and are not left half done
         final int rc;
         try {
             rc = nativeInstall(staging.getAbsolutePath(), mGameDir.getAbsolutePath());
@@ -340,8 +391,8 @@ public class SetupActivity extends Activity {
                 + "\n\nNothing half-written was left behind. Pick the image again to retry.");
             return;
         }
-        // The install made its own disc.iso copy (or refused the file);
-        // either way the staging copy has served its purpose.
+        // The install moved the copy into the game folder; whatever is
+        // still here was refused.
         staging.delete();
 
         if (rc == 0) {
@@ -417,6 +468,20 @@ public class SetupActivity extends Activity {
         mPickButton.setAlpha(busy ? 0.45f : 1f);  // (the amber shape has no disabled state of its own)
         mProgress.setVisibility(busy ? View.VISIBLE : View.GONE);
         if (busy) mProgress.setIndeterminate(true);
+        mCancelButton.setVisibility(busy ? View.VISIBLE : View.GONE);
+        mCancelButton.setEnabled(busy);
+        // The copy takes minutes: a screen that goes dark halfway looks like a crash.
+        if (busy) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+    }
+
+    private void showCancel(final boolean show) {
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                mCancelButton.setVisibility(show ? View.VISIBLE : View.GONE);
+            }
+        });
     }
 
     private void setStatus(String text) {

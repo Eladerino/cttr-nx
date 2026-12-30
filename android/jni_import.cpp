@@ -25,8 +25,11 @@
 
 #include <jni.h>
 
+#include <cstdio>
 #include <exception>
+#include <filesystem>
 #include <string>
+#include <system_error>
 
 #include "install_files.hpp"
 #include "iso9660.hpp"
@@ -114,10 +117,21 @@ Java_org_cttrnx_test_SetupActivity_nativeInstall(JNIEnv *env, jobject thiz,
             g_last_error = image.error();
             return 100;
         }
+        // The activity already copied the picked image into the app's own
+        // storage, so that copy becomes the installed disc.iso by a move
+        // on the same disk (instant), and the setup never needs room for
+        // the disc twice. install_tree() sees it in place and writes only
+        // the small files. If the move is refused, it copies as before.
+        const std::string disc = dir + "/disc.iso";
+        std::string source = iso;
+        std::error_code ec;
+        std::filesystem::create_directories(dir, ec);
+        if (std::rename(iso.c_str(), disc.c_str()) == 0) source = disc;
         std::string error;
         auto forward = [&](const std::string &line) { progress(env, thiz, mid, line); };
-        if (!install_tree(image, iso, dir, verified, InstallOptions{}, forward, error)) {
+        if (!install_tree(image, source, dir, verified, InstallOptions{}, forward, error)) {
             g_last_error = error;
+            if (source == disc) std::rename(disc.c_str(), iso.c_str());  // the activity clears its own copy away
             return 100;
         }
         return 0;
