@@ -9414,6 +9414,8 @@ bool note_acquire(unsigned status, double ms) {
 // survey, Dec 28): the platform side watches the window, the presenter polls. The host reports the
 // native window SDL currently holds on every window tick (note_surface_window, through window.cpp);
 // the poll at the head of every present compares it with the window the live surface was made from.
+// A report of no window at all (SDL holds none between a surface's destruction and the next one's
+// creation) drops the surface too: the presenter stays surfaceless until a window is reported again.
 // A changed window (or an acquire that answers Outdated, Lost or Error) drops the surface; while
 // there is none, presents draw and submit as usual and only the screen misses the pictures — the
 // game never waits on a surface. A dead surface is remade from the host's current window, retried
@@ -9427,6 +9429,7 @@ bool g_surface_dead = false;             // the surface is gone (or its window w
 unsigned g_surface_retry = 0;            // presents to wait before the next remake attempt
 unsigned g_surface_backoff = 30;         // the wait after a failed remake, doubling to the cap
 constexpr unsigned kSurfaceBackoffMax = 600;
+std::uint64_t g_surface_pictures = 0;    // pictures the live surface has actually shown; a remake that never shows one was made on a dead window
 
 void drop_surface() {
     if (!g_surface) return;
@@ -9440,14 +9443,26 @@ void surface_lost(const char *why) {
     drop_surface();
     g_surface_native = nullptr;
     g_surface_dead = true;
-    g_surface_retry = 0;  // the first remake is tried at the next present
-    g_surface_backoff = 30;
+    if (g_surface_pictures == 0) {
+        // This surface never showed a picture: the remake was made on a window that was already dead
+        // (a resume can hand over a window whose surface is gone before its first picture is asked
+        // for). Remaking on that same window at once, forever, is the black-screen loop of Dec 29:
+        // generations 3 to 510, every first acquire answering Error, the game running on unseen.
+        // Wait the remake backoff out instead, and lengthen it the way a failed remake does; a
+        // different window reported by the host clears the wait (note_surface_window).
+        g_surface_retry = g_surface_backoff;
+        g_surface_backoff = std::min(g_surface_backoff * 2, kSurfaceBackoffMax);
+    } else {
+        g_surface_retry = 0;  // the first remake is tried at the next present
+        g_surface_backoff = 30;
+    }
     std::fprintf(stderr, "[gpu] the surface is gone (%s): the game goes on without presenting until the window is back\n", why);
 }
 
 void surface_poll() {
     if (!g_surface_presenter) return;
-    if (g_surface && g_host_native && g_host_native != g_surface_native) surface_lost("the window was replaced");
+    if (g_surface && !g_host_native) surface_lost("the window is gone");
+    else if (g_surface && g_host_native != g_surface_native) surface_lost("the window was replaced");
     if (!g_surface_dead) return;
     if (!g_host_native) return;  // no window yet: stay surfaceless
     if (g_surface_retry) {
@@ -9463,6 +9478,7 @@ void surface_poll() {
         g_surface_native = g_host_native;
         g_surface_dead = false;
         g_surface_backoff = 30;
+        g_surface_pictures = 0;
         std::fprintf(stderr, "[gpu] the surface is remade for the new window (generation %llu, %ux%u): presenting again\n",
                      static_cast<unsigned long long>(++g_surface_generation), target.width, target.height);
     } else {
@@ -9476,12 +9492,14 @@ void note_surface_attached(void *native) {
     g_surface_native = native;
     g_host_native = native;
     g_surface_dead = false;
+    g_surface_pictures = 0;
     std::fprintf(stderr, "[gpu] surface generation %llu\n", static_cast<unsigned long long>(++g_surface_generation));
 }
 #endif  // __ANDROID__
 
 void note_surface_window(void *native, std::uint32_t width, std::uint32_t height) {
 #ifdef __ANDROID__
+    if (native != g_host_native && g_surface_dead) g_surface_retry = 0;  // a different window than the one that died: try it at the next present, do not sit out the backoff
     g_host_native = native;
     g_host_width = width;
     g_host_height = height;
@@ -9686,6 +9704,9 @@ bool present(const DisplaySource &src) {
         }
         return true;
     }
+#ifdef __ANDROID__
+    ++g_surface_pictures;  // the acquire answered: this surface's window is a live one
+#endif
     WGPUTextureView target = wgpuTextureCreateView(st.texture, nullptr);
     const auto submit_from = PresentLog::Clock::now();
     ps2::hitch::enter_present_stage("submitting the picture (submit)");
@@ -9969,6 +9990,9 @@ bool present_again() {
         }
         return false;
     }
+#ifdef __ANDROID__
+    ++g_surface_pictures;  // as in present(): the acquire answered, so this surface's window is live
+#endif
     WGPUTextureView target = wgpuTextureCreateView(st.texture, nullptr);
     submit(target);
 #ifndef __EMSCRIPTEN__
