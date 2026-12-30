@@ -2,10 +2,14 @@ package org.cttrnx.test;
 
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.system.Os;
 import android.view.KeyEvent;
+import android.view.Surface;
+import android.view.SurfaceHolder;
 import android.view.ViewGroup;
 
 import org.libsdl.app.SDLActivity;
@@ -74,7 +78,14 @@ public class CttrActivity extends SDLActivity implements TouchPadView.Out {
             finish();
             return;
         }
+        // The version the menu shows is the installed app's own (build-apk.sh
+        // stamps it), handed over before the native side starts.
+        try {
+            Os.setenv("CTTR_VERSION",
+                getPackageManager().getPackageInfo(getPackageName(), 0).versionName, true);
+        } catch (Throwable ignored) {}
         super.onCreate(savedInstanceState);
+        askForSixtyHertz();
 
         final SharedPreferences prefs = getSharedPreferences("touch_layout", MODE_PRIVATE);
         mPad = new TouchPadView(this, new PadModel.Store() {
@@ -134,6 +145,42 @@ public class CttrActivity extends SDLActivity implements TouchPadView.Out {
             }
         }
     };
+
+    /**
+     * The game runs at 60 pictures a second. A phone that switches its
+     * screen between rates on its own can settle on one that 60 does not
+     * divide into evenly, which shows as judder, so the surface asks for
+     * 60 each time the system makes it (Android 11 and up; Encore does
+     * the same). The system may still say no: it is a wish, not a mode.
+     */
+    private void askForSixtyHertz() {
+        if (Build.VERSION.SDK_INT < 30 || mSurface == null) return;
+        mSurface.getHolder().addCallback(new SurfaceHolder.Callback() {
+            @Override
+            public void surfaceCreated(SurfaceHolder holder) {}
+
+            @Override
+            public void surfaceChanged(SurfaceHolder holder, int format, int w, int h) {
+                try {
+                    Surface s = holder.getSurface();
+                    if (s != null && s.isValid()) {
+                        s.setFrameRate(60f, Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE);
+                    }
+                } catch (Throwable ignored) {}
+            }
+
+            @Override
+            public void surfaceDestroyed(SurfaceHolder holder) {}
+        });
+    }
+
+    /** The shade, a call or a dialog took the screen: a finger that was on
+     *  a button is no longer ours to follow, so every button is let go. */
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (!hasFocus && mPad != null) mPad.release();
+    }
 
     @Override
     protected void onPause() {

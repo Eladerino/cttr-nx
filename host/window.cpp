@@ -1243,6 +1243,7 @@ void menu_paint(bool show_again = true) {
                                                                                   : "CPU software";
         v.session = std::string(quickmenu::tr("Renderer in force: ", "Renderizador: ")) + renderer_name + quickmenu::tr(", scale ", ", escala ") + std::to_string(g_scale_now) + "x";
         v.version = "0.1.0";
+        if (const char *app = std::getenv("CTTR_VERSION"); app && *app) v.version = app;  // Android: the installed app's own (CttrActivity)
         v.fps_on = g_fps_overlay;
 #ifdef __ANDROID__
         // Android's menu wears the Signboard look unless the player has chosen classic (Brandon,

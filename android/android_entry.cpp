@@ -130,6 +130,12 @@ extern "C" int SDL_main(int, char **) {
     // readable.
     const std::string errlog = base + "/stderr.log";
     const std::string outlog = base + "/stdout.log";
+    // The two runs before this one are kept (stderr.1.log the last, stderr.2.log the one before): a player who reports a problem has
+    // usually started the game again since.
+    for (const std::string &name : {base + "/stderr", base + "/stdout"}) {
+        std::rename((name + ".1.log").c_str(), (name + ".2.log").c_str());
+        std::rename((name + ".log").c_str(), (name + ".1.log").c_str());
+    }
     std::freopen(errlog.c_str(), "w", stderr);
     std::freopen(outlog.c_str(), "w", stdout);
     std::setvbuf(stderr, nullptr, _IONBF, 0);
@@ -145,6 +151,11 @@ extern "C" int SDL_main(int, char **) {
                      game.c_str());
         return 1;
     }
+
+    // Vector programs the build does not know are written here as the game meets them, for the next build to translate. The host
+    // records only when the folders exist, and nothing made them on a phone, so playing there never taught the library anything.
+    ::mkdir((game + "/vu0").c_str(), 0777);
+    ::mkdir((game + "/vu1").c_str(), 0777);
 
     // The settings file, as on Switch (config.txt beside the card folder there; here at the top of the
     // app's files folder). The runtime keeps the quick menu's settings in it (PS2_CONFIG_FILE, os.hpp),

@@ -33,6 +33,10 @@
         android:label="CTTR"
         android:icon="@mipmap/app_icon"
         android:hasCode="true"
+        android:allowBackup="false"
+        android:isGame="true"
+        android:appCategory="game"
+        android:enableOnBackInvokedCallback="false"
         android:theme="@android:style/Theme.NoTitleBar.Fullscreen">
 
         <!-- The game. An SDLActivity subclass (android/java/.../CttrActivity)
@@ -50,6 +54,7 @@
         <activity
             android:name="org.cttrnx.test.CttrActivity"
             android:exported="true"
+            android:launchMode="singleTask"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode|density|fontScale|layoutDirection"
             android:screenOrientation="landscape">
             <intent-filter>
@@ -63,9 +68,11 @@
              and runs the extractor setup core over the JNI bridge in
              android/jni_import.cpp; it starts the game activity once the
              game folder checks out. Not exported; the game activity (and
-             its own check on open) are the only ways in. -->
+             its own check on open) are the only ways in. Turning the phone
+             must not start the copy again: it takes its own changes. -->
         <activity
             android:name="org.cttrnx.test.SetupActivity"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode|density|fontScale|layoutDirection"
             android:exported="false" />
     </application>
 </manifest>
