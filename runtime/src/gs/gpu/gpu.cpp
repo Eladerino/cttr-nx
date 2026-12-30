@@ -9529,7 +9529,7 @@ void surface_lost(const char *why) {
         // Wait the remake backoff out instead, and lengthen it the way a failed remake does; a
         // different window reported by the host clears the wait (note_surface_window).
         g_surface_retry = g_surface_backoff;
-        g_surface_backoff = std::min(g_surface_backoff * 2, kSurfaceBackoffMax);
+        g_surface_backoff = std::min(g_surface_backoff * 2, 120u);  // two seconds at most: somebody is looking at a black screen
     } else {
         g_surface_retry = 0;  // the first remake is tried at the next present
         g_surface_backoff = 30;
@@ -9537,10 +9537,17 @@ void surface_lost(const char *why) {
     std::fprintf(stderr, "[gpu] the surface is gone (%s): the game goes on without presenting until the window is back\n", why);
 }
 
+void surface_shown() {
+    if (g_surface_pictures++ == 0) g_surface_backoff = 30;  // a live window: the next loss starts from the short wait again
+}
+
 void surface_poll() {
     if (!g_surface_presenter) return;
-    if (g_surface && !g_host_native) surface_lost("the window is gone");
-    else if (g_surface && g_host_native != g_surface_native) surface_lost("the window was replaced");
+    if (g_surface && g_host_native != g_surface_native) {
+        surface_lost(g_host_native ? "the window was replaced" : "the window is gone");
+        g_surface_retry = 0;  // the wait is for trying the same window again; the next one gets its chance at once
+        g_surface_backoff = 30;
+    }
     if (!g_surface_dead) return;
     if (!g_host_native) return;  // no window yet: stay surfaceless
     if (g_surface_retry) {
@@ -9555,8 +9562,7 @@ void surface_poll() {
     if (build_surface(target)) {
         g_surface_native = g_host_native;
         g_surface_dead = false;
-        g_surface_backoff = 30;
-        g_surface_pictures = 0;
+        g_surface_pictures = 0;  // the wait stays as long as it has grown until a picture is really shown (surface_shown)
         std::fprintf(stderr, "[gpu] the surface is remade for the new window (generation %llu, %ux%u): presenting again\n",
                      static_cast<unsigned long long>(++g_surface_generation), target.width, target.height);
     } else {
@@ -9783,7 +9789,7 @@ bool present(const DisplaySource &src) {
         return true;
     }
 #ifdef __ANDROID__
-    ++g_surface_pictures;  // the acquire answered: this surface's window is a live one
+    surface_shown();  // the acquire answered: this surface's window is a live one
 #endif
     WGPUTextureView target = wgpuTextureCreateView(st.texture, nullptr);
     const auto submit_from = PresentLog::Clock::now();
@@ -10069,7 +10075,7 @@ bool present_again() {
         return false;
     }
 #ifdef __ANDROID__
-    ++g_surface_pictures;  // as in present(): the acquire answered, so this surface's window is live
+    surface_shown();  // the acquire answered: this surface's window is a live one
 #endif
     WGPUTextureView target = wgpuTextureCreateView(st.texture, nullptr);
     submit(target);
