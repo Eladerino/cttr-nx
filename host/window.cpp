@@ -355,9 +355,25 @@ void rumble(int port) {
     static bool last_weak[2] = {};
     static Uint32 sent[2] = {};
     SDL_GameController *pad = g_pads[port];
-    if (!pad) return;
+#ifdef __ANDROID__
+    // On the touch pad the phone itself is the controller, so it does the shaking: its one motor stands in for the pad's two, the
+    // large one by how hard it turns and the small one as a light buzz.
+    const bool phone = !pad && port == 0 && g_keys.touch_on;
+#else
+    constexpr bool phone = false;
+#endif
+    if (!pad && !phone) return;
+    const auto send = [&](double large, bool small, Uint32 ms) {
+#ifdef __ANDROID__
+        if (phone) {
+            android_touch::phone_rumble(static_cast<int>(std::lround(std::max(large * 255.0, small ? 70.0 : 0.0))), static_cast<int>(ms));
+            return;
+        }
+#endif
+        SDL_GameControllerRumble(pad, static_cast<Uint16>(large * 65535.0), small ? 0xFFFF : 0, ms);
+    };
     if (!g_rumble_on) {  // Vibration off: stop a motor that was running when it was turned off, then send nothing
-        if (last_strong[port] > 0.0 || last_weak[port]) SDL_GameControllerRumble(pad, 0, 0, 0);
+        if (last_strong[port] > 0.0 || last_weak[port]) send(0.0, false, 0);
         last_strong[port] = 0.0;
         last_weak[port] = false;
         return;
@@ -373,7 +389,7 @@ void rumble(int port) {
     last_strong[port] = strong;
     last_weak[port] = weak;
     sent[port] = now;
-    SDL_GameControllerRumble(pad, static_cast<Uint16>(strong * 65535.0), weak ? 0xFFFF : 0, strong > 0.0 || weak ? 200 : 0);
+    send(strong, weak, strong > 0.0 || weak ? 200 : 0);
 }
 
 const char *pad_kind(SDL_GameController *pad) {
@@ -676,7 +692,7 @@ void load_keys() {
 #endif
     ps2::texswap::set_layout(g_keys.button_layout, ps2::g_ram, ps2::kRamSize);
 #ifdef __ANDROID__
-    android_touch::publish_settings(g_keys.touch_on != 0, g_keys.touch_right, g_keys.touch_opacity, g_pads[0] != nullptr);  // the app reads the pad's settings from here
+    android_touch::publish_settings(g_keys.touch_on != 0, g_keys.touch_right, g_keys.touch_opacity, g_pads[0] != nullptr, g_keys.touch_more);  // the app reads the pad's settings from here
 #endif
     if (!g_look_forced && config.look >= 0) g_look = config.look;
     g_keys.look = g_look;
@@ -1017,7 +1033,7 @@ void poll_port(int port) {
         // A controller coming or going is published like a setting, so the app can put the pad's
         // controls away while one is in use (and bring them back when it goes). The publish
         // itself notices whether anything moved, so calling it every poll costs four loads.
-        android_touch::publish_settings(g_keys.touch_on != 0, g_keys.touch_right, g_keys.touch_opacity, g_pads[0] != nullptr);
+        android_touch::publish_settings(g_keys.touch_on != 0, g_keys.touch_right, g_keys.touch_opacity, g_pads[0] != nullptr, g_keys.touch_more);
     }
     if (port == 0 && g_keys.touch_on) {
         // The touch pad (android/android_touch.cpp), merged into this port beside the controller, as SPM's
@@ -1047,6 +1063,10 @@ void poll_port(int port) {
             if (oy == 0x80) oy = byte(y);
         };
         tstick(t.lx, t.ly, false, lx, ly);
+        // Tilt to steer (off unless the player picks it): the phone turned like a wheel is the left stick's left and right, while
+        // nothing else pushes that stick. Its own dead zone is in the app (TiltSense.java).
+        if (lx == 0x80 && ly == 0x80 && t.tilt != 0.0f)
+            lx = static_cast<std::uint8_t>(std::clamp(static_cast<int>(std::lround(t.tilt * 127.5 + 127.5)), 0, 255));
         if (g_keys.touch_right == 1) tstick(t.rx, t.ry, true, rx, ry);  // a right stick on the screen
         else if (g_keys.touch_right == 0) {
             // Swipe: the channel carries the drag finger's place, and the push is how far it moved
@@ -1061,7 +1081,8 @@ void poll_port(int port) {
             static bool dragging = false;
             if (t.swipe_held) {
                 if (dragging && (rx == 0x80 || ry == 0x80)) {
-                    constexpr double kSwipeGain = 120.0;
+                    static constexpr double kSpeed[4] = {0.6, 1.0, 1.6, 2.4};  // the Swipe speed row
+                    const double kSwipeGain = 120.0 * kSpeed[touch_settings::clamped(touch_settings::kSwipeSpeed, g_keys.touch_more[touch_settings::kSwipeSpeed])];
                     double x = std::clamp(static_cast<double>(t.sx - from_x) * kSwipeGain, -1.0, 1.0);
                     double y = std::clamp(static_cast<double>(t.sy - from_y) * kSwipeGain, -1.0, 1.0);
                     if (g_keys.right_invert & 1) x = -x;
@@ -1195,6 +1216,7 @@ void menu_paint(bool show_again = true) {
         v.touch_on = g_keys.touch_on != 0;
         v.touch_right = g_keys.touch_right;
         v.touch_opacity = g_keys.touch_opacity;
+        for (int i = 0; i < touch_settings::kCount; ++i) v.touch_more[i] = g_keys.touch_more[i];
 #endif
         // The config.txt rows (class B: they take effect at the next start). The values are the store's, read
         // through the config layer on Switch and the process environment elsewhere — the same reads the
@@ -1567,12 +1589,12 @@ void menu_command(quickmenu::Command c, int step) {
     case Command::touch_on:
         g_keys.touch_on = g_keys.touch_on ? 0 : 1;
         rewrite_keys_file([](const std::string &t) { return keymap::with_touch(t, g_keys.touch_on); }, "touch controls");
-        android_touch::publish_settings(g_keys.touch_on != 0, g_keys.touch_right, g_keys.touch_opacity, g_pads[0] != nullptr);
+        android_touch::publish_settings(g_keys.touch_on != 0, g_keys.touch_right, g_keys.touch_opacity, g_pads[0] != nullptr, g_keys.touch_more);
         break;
     case Command::touch_right:
         g_keys.touch_right = (g_keys.touch_right + (step < 0 ? 2 : 1)) % 3;
         rewrite_keys_file([](const std::string &t) { return keymap::with_touch_right(t, g_keys.touch_right); }, "touch right side");
-        android_touch::publish_settings(g_keys.touch_on != 0, g_keys.touch_right, g_keys.touch_opacity, g_pads[0] != nullptr);
+        android_touch::publish_settings(g_keys.touch_on != 0, g_keys.touch_right, g_keys.touch_opacity, g_pads[0] != nullptr, g_keys.touch_more);
         break;
     case Command::touch_opacity: {
         static const int kOpacitySteps[] = {25, 40, 60, 80, 100};
@@ -1582,13 +1604,25 @@ void menu_command(quickmenu::Command c, int step) {
         at = (at + (step < 0 ? 4 : 1)) % 5;
         g_keys.touch_opacity = kOpacitySteps[at];
         rewrite_keys_file([](const std::string &t) { return keymap::with_touch_opacity(t, g_keys.touch_opacity); }, "touch pad opacity");
-        android_touch::publish_settings(g_keys.touch_on != 0, g_keys.touch_right, g_keys.touch_opacity, g_pads[0] != nullptr);
+        android_touch::publish_settings(g_keys.touch_on != 0, g_keys.touch_right, g_keys.touch_opacity, g_pads[0] != nullptr, g_keys.touch_more);
         break;
     }
     case Command::touch_edit:  // the app opens the pad's layout editor over the game; the menu closes behind it
         android_touch::ask(android_touch::kEditLayout);
         close_menu("the touch layout editor");
         return;
+    case Command::touch_area:
+        android_touch::ask(android_touch::kEditArea);
+        close_menu("the stick area editor");
+        return;
+    case Command::touch_size: case Command::touch_swap: case Command::touch_press: case Command::touch_stick: case Command::touch_stick_size:
+    case Command::touch_follow: case Command::touch_hide: case Command::touch_swipe_speed: case Command::touch_tilt: {
+        const int id = quickmenu::touch_more_id(c), steps = touch_settings::kTable[id].steps;
+        g_keys.touch_more[id] = (g_keys.touch_more[id] + (step < 0 ? steps - 1 : 1)) % steps;
+        rewrite_keys_file([id](const std::string &t) { return keymap::with_touch_more(t, id, g_keys.touch_more[id]); }, touch_settings::kTable[id].key);
+        android_touch::publish_settings(g_keys.touch_on != 0, g_keys.touch_right, g_keys.touch_opacity, g_pads[0] != nullptr, g_keys.touch_more);
+        break;
+    }
 #endif
     case Command::button_layout:
         g_keys.button_layout = g_keys.button_layout == 1 ? 0 : 1;
@@ -2104,7 +2138,13 @@ void menu_dropdown_apply(quickmenu::Command c, int target) {
     case Command::sharp_2d: cur = g_sharp_next; count = 3; break;
     case Command::invert: cur = g_keys.right_invert; count = 4; break;
     case Command::touch_right: cur = g_keys.touch_right; count = 3; break;
-    default: return;
+    default:
+        if (const int id = quickmenu::touch_more_id(c); id >= 0) {
+            cur = g_keys.touch_more[id];
+            count = touch_settings::kTable[id].steps;
+            break;
+        }
+        return;
     }
     if (cur < 0 || target < 0 || target >= count) return;
     const int steps = (target - cur + count) % count;

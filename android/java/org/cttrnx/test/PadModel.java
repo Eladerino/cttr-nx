@@ -62,23 +62,23 @@ final class PadModel {
 
     /*
      * Where each starts: how far from its side (0 left, 1 right, 2 the middle, 3 the middle but
-     * unmoved by any side swap) and from the bottom, its half width and half height. In units: the
+     * unmoved by any side swap; every one grows with the Button size row) and from the bottom, its half width and half height. In units: the
      * screen's height, or UNIT_MAX_DP where that is less, so a tablet's buttons stay by the thumbs.
      */
     private static final float[][] HOME = {
         {0, .300f, .270f, .150f, .150f},  // stick (its home; it floats from its area)
-        {0, .155f, .545f, .105f, .105f},  // d-pad
-        {1, .200f, .240f, .088f, .088f},  // cross, the cluster's bottom
-        {1, .085f, .360f, .088f, .088f},  // circle, its right
-        {1, .315f, .360f, .088f, .088f},  // square, its left
-        {1, .200f, .480f, .088f, .088f},  // triangle, its top
+        {0, .155f, .515f, .105f, .105f},  // d-pad
+        {1, .230f, .235f, .088f, .088f},  // cross, the cluster's bottom
+        {1, .105f, .360f, .088f, .088f},  // circle, its right
+        {1, .355f, .360f, .088f, .088f},  // square, its left
+        {1, .230f, .485f, .088f, .088f},  // triangle, its top
         {0, .150f, .800f, .095f, .048f},  // L1
         {1, .150f, .800f, .095f, .048f},  // R1
         {0, .150f, .905f, .095f, .048f},  // L2
         {1, .150f, .905f, .095f, .048f},  // R2
         {0, .505f, .170f, .052f, .052f},  // L3
         {1, .440f, .150f, .052f, .052f},  // R3
-        {1, .470f, .340f, .120f, .120f},  // right stick (Stick mode only)
+        {1, .600f, .240f, .120f, .120f},  // right stick (Stick mode only)
         {3, -.135f, .070f, .062f, .036f}, // select
         {3, .135f, .070f, .062f, .036f},  // start
         {3, 0f, .070f, .055f, .036f},     // menu
@@ -89,6 +89,10 @@ final class PadModel {
     static final float HIT_GROW = 1.3f, HIT_LEAST_DP = 24f;
     /* The stick's area until the player sets one: this much of the width, below this share of the height. */
     static final float AREA_WIDE = 0.42f, AREA_TOP = 0.3f;
+
+    /* The Button size and Stick size rows: Small, Normal, Large, Largest. */
+    static final float[] SIZE = {0.85f, 1f, 1.1f, 1.2f};
+    static final float[] STICK_SIZE = {0.8f, 1f, 1.2f, 1.4f};
 
     /* The editors' buttons. */
     static final int T_SMALLER = 0, T_BIGGER = 1, T_HIDE = 2, T_RESET = 3, T_DONE = 4;
@@ -103,6 +107,7 @@ final class PadModel {
     private boolean controls = true;
     private boolean menuUp;
     private int rightMode = RIGHT_SWIPE;
+    private TouchSettings set = new TouchSettings();
     private int mode = PLAY;
 
     private final float[] cx = new float[COUNT], cy = new float[COUNT], scale = new float[COUNT];
@@ -144,6 +149,17 @@ final class PadModel {
         place();
     }
 
+    /** The menu's rows for the pad changed. */
+    void settings(TouchSettings s) {
+        set = s;
+        stick.follow(s.on(TouchSettings.FOLLOW));
+        release();
+        place();
+    }
+
+    boolean floating() { return set.get(TouchSettings.STICK) == TouchSettings.FLOATING; }
+    private boolean swapped() { return set.on(TouchSettings.SWAP); }
+
     /** False: only the menu button shows (the controls are off in the menu's Touch row). */
     void showControls(boolean show) {
         if (show == controls) return;
@@ -181,16 +197,27 @@ final class PadModel {
 
     private float[] startOf(int c) {
         final float[] s = HOME[c];
-        final float dx = s[1] * unit, y = h - s[2] * unit;
+        final float grow = SIZE[set.get(TouchSettings.SIZE)], dx = s[1] * unit * grow;
+        float y = h - s[2] * unit * grow;
+        // Larger buttons need more height than a phone on its side has: the shoulders stop at the top edge, one above the other.
+        final float top = (s[4] * grow + .015f) * unit;
+        if (c == L2B || c == R2B) y = Math.max(y, top);
+        if (c == L1B || c == R1B) y = Math.max(y, top + (2f * s[4] * grow + .008f) * unit);
         if (s[0] >= 2) return new float[] {w / 2f + dx, y};
-        return new float[] {s[0] == 1 ? w - inR - dx : inL + dx, y};
+        final boolean right = (s[0] == 1) != swapped();
+        return new float[] {right ? w - inR - dx : inL + dx, y};
     }
 
     float x(int c) { return cx[c]; }
     float y(int c) { return cy[c]; }
     /** Half the drawn width and height. */
-    float halfW(int c) { return HOME[c][3] * unit * scale[c]; }
-    float halfH(int c) { return HOME[c][4] * unit * scale[c]; }
+    float halfW(int c) { return HOME[c][3] * unit * grow(c); }
+    float halfH(int c) { return HOME[c][4] * unit * grow(c); }
+
+    private float grow(int c) {
+        final float own = c == STICK || c == RSTICK ? STICK_SIZE[set.get(TouchSettings.STICK_SIZE)] : 1f;
+        return SIZE[set.get(TouchSettings.SIZE)] * scale[c] * own;
+    }
 
     boolean hidden(int c) { return hidden[c]; }
 
@@ -199,7 +226,8 @@ final class PadModel {
         if (c == MENU) return true;
         if (!controls || hidden[c]) return false;
         if (c == RSTICK) return rightMode == RIGHT_STICK;
-        return true;  // (the left stick is drawn at its centre: where it floats, or at home at rest)
+        // The left stick is drawn at its centre: where it floats, or at home at rest, if at all then.
+        return c != STICK || !floating() || !set.on(TouchSettings.HIDE) || stick.held();
     }
 
     // ---- what is held ------------------------------------------------------------------------
@@ -265,12 +293,12 @@ final class PadModel {
         for (int c = 0; c < COUNT; ++c) {
             if (!editing && (hidden[c] || (!controls && c != MENU))) continue;
             if (!editing && c == RSTICK && rightMode != RIGHT_STICK) continue;
-            if (c == STICK && !editing) continue;  // (its area is the control, as in the siblings)
+            if (c == STICK && !editing && floating()) continue;  // (its area is the control, as in the siblings)
             final float rx = Math.max(halfW(c) * HIT_GROW, HIT_LEAST_DP * dp),
                     ry = Math.max(halfH(c) * HIT_GROW, HIT_LEAST_DP * dp);
             final float d = (float) Math.hypot((x - cx[c]) / rx, (y - cy[c]) / ry);
-            // The right stick is the largest: a button drawn over it wins.
-            final float rank = c == RSTICK ? d + 10f : d;
+            // The sticks are the largest: a button drawn over one wins.
+            final float rank = c == RSTICK || c == STICK ? d + 10f : d;
             if (d <= 1f && rank < bestD) {
                 best = c;
                 bestD = rank;
@@ -280,8 +308,11 @@ final class PadModel {
     }
 
     private boolean inArea(float x, float y) {
-        return area.contains(x / w) && y >= AREA_TOP * h;
+        return area.contains(areaX(x)) && y >= AREA_TOP * h;
     }
+
+    /** Whether `x` is on the camera's half: the right, or the left with the sides swapped. */
+    private boolean cameraSide(float x) { return swapped() ? x < w / 2f : x > w / 2f; }
 
     void down(int id, float x, float y, long now) {
         if (mode == EDIT_LAYOUT) { editDown(id, x, y); return; }
@@ -292,6 +323,13 @@ final class PadModel {
         if (c == DPAD) {
             out.buzz();
             c = ON_DPAD;
+        } else if (c == STICK && stick.held()) {
+            c = SLID;
+        } else if (c == STICK) {
+            stick.down(cx[STICK], cy[STICK], x, y, halfW(STICK), false, w, h);
+            c = ON_STICK;
+        } else if (c == RSTICK && rStick.held()) {
+            c = SLID;
         } else if (c == RSTICK) {
             rStick.down(cx[RSTICK], cy[RSTICK], x, y, halfW(RSTICK), false, w, h);
             c = ON_RSTICK;
@@ -305,10 +343,10 @@ final class PadModel {
             // own left-hand rows) and the tap never existed; the pad's real controls above still
             // claim their fingers first, because the pad is also the menu's controller.
             c = GLASS;
-        } else if (controls && !hidden[STICK] && !stick.held() && inArea(x, y)) {
+        } else if (controls && !hidden[STICK] && floating() && !stick.held() && inArea(x, y)) {
             stick.down(cx[STICK], cy[STICK], x, y, halfW(STICK), true, w, h);
             c = ON_STICK;
-        } else if (controls && rightMode == RIGHT_SWIPE && x > w / 2f && !swipe.held()) {
+        } else if (controls && rightMode == RIGHT_SWIPE && cameraSide(x) && !swipe.held()) {
             // The right side's drag: a floating stick anchored where the drag starts, drawn only
             // while it is held. What crosses to the game is the finger's place (swipeFx/swipeFy):
             // the native side makes the camera's push from the place's movement, so the drag is a
@@ -585,20 +623,24 @@ final class PadModel {
 
     /** The area as the screen shows it: {left, top, right, bottom}. */
     float[] areaBox() {
-        return new float[] {area.left() * w, AREA_TOP * h, area.right() * w, h};
+        return new float[] {(swapped() ? 1f - area.right() : area.left()) * w, AREA_TOP * h,
+                (swapped() ? 1f - area.left() : area.right()) * w, h};
     }
+
+    /* The area is kept as if the sides were not swapped, so swapping them takes it along. */
+    private float areaX(float x) { return swapped() ? 1f - x / w : x / w; }
 
     private void areaDown(int id, float x, float y) {
         if (dragFinger >= 0 || toolHeld >= 0) return;
         toolHeld = toolAt(x, y, 4 * dp);
         if (toolHeld >= 0) return;
         dragFinger = id;
-        edge = area.edgeAt(x / w);
-        grabX = (edge == StickArea.LEFT ? area.left() : area.right()) - x / w;
+        edge = area.edgeAt(areaX(x));
+        grabX = (edge == StickArea.LEFT ? area.left() : area.right()) - areaX(x);
     }
 
     private void areaMove(int id, float x) {
-        if (id == dragFinger) area.drag(edge, x / w + grabX);
+        if (id == dragFinger) area.drag(edge, areaX(x) + grabX);
     }
 
     private void areaUp(int id, float x, float y, boolean cancelled) {

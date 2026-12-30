@@ -48,6 +48,7 @@ final class TouchPadView extends View implements PadModel.Out {
     private float dp = 1;
     private int opacity = 80;  // (the native menu's Touch opacity row, published by the activity)
     private boolean toolsMeasured;
+    private boolean pressBuzz = true;
 
     TouchPadView(Context context, PadModel.Store store, Out out) {
         super(context);
@@ -80,6 +81,14 @@ final class TouchPadView extends View implements PadModel.Out {
     /** What the screen's right side does (the native menu's Right side row). */
     void setRightMode(int mode) {
         model.setRightMode(mode);
+        changed();
+        invalidate();
+    }
+
+    /** The menu's other rows for the pad (sizes, sides, the left stick). */
+    void settings(TouchSettings s) {
+        pressBuzz = s.on(TouchSettings.PRESS);
+        model.settings(s);
         changed();
         invalidate();
     }
@@ -148,6 +157,7 @@ final class TouchPadView extends View implements PadModel.Out {
 
     @Override
     public void buzz() {
+        if (!pressBuzz) return;
         try {
             final Vibrator v = (Vibrator) getContext().getSystemService(Context.VIBRATOR_SERVICE);
             if (v != null) v.vibrate(VibrationEffect.createOneShot(12, 40));
@@ -201,7 +211,7 @@ final class TouchPadView extends View implements PadModel.Out {
         word.setTextAlign(Paint.Align.CENTER);
         word.setTextSize(13 * dp);
         word.setColor(Color.argb(alpha(0.9f), 255, 255, 255));
-        cv.drawText("Left stick area: drag its sides", (b[0] + b[2]) / 2f, b[1] + 24 * dp, word);
+        cv.drawText("Stick area: drag its sides", (b[0] + b[2]) / 2f, b[1] + 24 * dp, word);
     }
 
     private void drawTools(Canvas cv, int mode) {

@@ -46,20 +46,21 @@ public class CttrActivity extends SDLActivity implements TouchPadView.Out {
     // the pad's whole output; the rest is the menu bridge.
     private native void nativeSetTouchState(int buttons, float lx, float ly, float rx, float ry);
     private native void nativeSetTouchSwipe(float sx, float sy, boolean held);
+    private native void nativeSetTilt(float turn);
     private native void nativeMenuButton();
     private native void nativeMenuBack();
     private native void nativeMenuTouch(float fx, float fy);
     private native void nativeMenuScroll(int steps);
     private native boolean nativeMenuOpen();
-    /** {on, rightMode, opacity, controllerInUse, revision} when the
-     *  settings changed since `revision`, else null. (An older library
-     *  sends four values, revision last and no controller flag.) */
+    /** {on, rightMode, opacity, controllerInUse, TouchSettings in its
+     *  order..., revision} when the settings changed since `revision`,
+     *  else null. */
     private native int[] nativeTouchSettings(int revision);
-    /** A queued request from the native menu (1 = open the layout
-     *  editor), or 0. */
+    /** A queued request from the native menu (REQ_*), or 0. */
     private native int nativeTakeTouchRequest();
 
-    private static final int REQ_EDIT_LAYOUT = 1;
+    private static final int REQ_EDIT_LAYOUT = 1, REQ_EDIT_AREA = 2;
+    private static final int FIRST_MORE = 4;  // where TouchSettings starts in nativeTouchSettings
 
     private TouchPadView mPad;
     private final Handler mUi = new Handler(Looper.getMainLooper());
@@ -67,6 +68,9 @@ public class CttrActivity extends SDLActivity implements TouchPadView.Out {
     private boolean mMenuOpen = false;
     private boolean mTouchOn = true;     // the menu's own Touch controls setting
     private boolean mController = false; // a real controller is on the first port
+    private final TouchSettings mSet = new TouchSettings();
+    private PhoneFeel mFeel;             // the phone's own shake and tilt
+    private boolean mFront = false;      // the app has the screen
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -104,7 +108,30 @@ public class CttrActivity extends SDLActivity implements TouchPadView.Out {
         }, this);
         addContentView(mPad, new ViewGroup.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        mFeel = new PhoneFeel(this, new PhoneFeel.Tilted() {
+            @Override
+            public void tilt(float turn) {
+                try {
+                    nativeSetTilt(turn);
+                } catch (Throwable ignored) {}
+            }
+        });
         mUi.post(mPoll);
+    }
+
+    /** Called by the native side (android_touch::phone_rumble), from its
+     *  own thread: the game shakes the controller, and the player's is
+     *  the phone. */
+    public void phoneRumble(int strength, int ms) {
+        final PhoneFeel feel = mFeel;
+        if (feel != null && (mFront || strength == 0)) feel.rumble(strength, ms);
+    }
+
+    /** Tilt is read only while it has something to steer. */
+    private void feelTilt() {
+        if (mFeel != null) {
+            mFeel.listen(mFront && mTouchOn && !mController && !mMenuOpen ? mSet.get(TouchSettings.TILT) : 0);
+        }
     }
 
     /** The settings bridge, in SPM's GameActivity shape: what the
@@ -117,10 +144,10 @@ public class CttrActivity extends SDLActivity implements TouchPadView.Out {
             if (mPad != null) {
                 try {
                     int[] s = nativeTouchSettings(mSeenRevision);
-                    if (s != null && s.length >= 4) {
+                    if (s != null && s.length > FIRST_MORE + TouchSettings.COUNT) {
                         mSeenRevision = s[s.length - 1];
                         mTouchOn = s[0] != 0;
-                        if (s.length >= 5) mController = s[3] != 0;
+                        mController = s[3] != 0;
                         // The pad's controls stand down while a real controller is in use
                         // (the menu button stays, so the menu is never out of reach); the
                         // player's own Touch setting is kept apart, so unplugging the
@@ -128,15 +155,18 @@ public class CttrActivity extends SDLActivity implements TouchPadView.Out {
                         mPad.showControls(mTouchOn && !mController);
                         mPad.setRightMode(s[1]);
                         mPad.setOpacity(s[2]);
+                        if (mSet.load(s, FIRST_MORE)) mPad.settings(mSet);
+                        feelTilt();
                     }
                     boolean open = nativeMenuOpen();
                     if (open != mMenuOpen) {
                         mMenuOpen = open;
                         mPad.setMenu(open);
+                        feelTilt();
                     }
-                    if (nativeTakeTouchRequest() == REQ_EDIT_LAYOUT) {
-                        mPad.edit(PadModel.EDIT_LAYOUT);
-                    }
+                    int ask = nativeTakeTouchRequest();
+                    if (ask == REQ_EDIT_LAYOUT) mPad.edit(PadModel.EDIT_LAYOUT);
+                    else if (ask == REQ_EDIT_AREA) mPad.edit(PadModel.EDIT_AREA);
                 } catch (Throwable ignored) {
                     // The library is loaded by SDL before the pad exists;
                     // a missed poll is retried by the next one.
@@ -187,7 +217,24 @@ public class CttrActivity extends SDLActivity implements TouchPadView.Out {
         if (mPad != null) {
             mPad.release();  // (reports the cleared state through changed())
         }
+        mFront = false;
+        feelTilt();
+        if (mFeel != null) mFeel.rumble(0, 0);
         super.onPause();
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        mFront = true;
+        feelTilt();
+    }
+
+    @Override
+    protected void onDestroy() {
+        mUi.removeCallbacks(mPoll);
+        if (mFeel != null) mFeel.close();
+        super.onDestroy();
     }
 
     /**

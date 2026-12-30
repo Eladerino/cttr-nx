@@ -893,9 +893,21 @@ constexpr Entry kControllerPage[] = {{Command::none, "STICKS", "STICKS", "", 0},
                                      {Command::change_keys, nullptr, nullptr, "", 1},
                                      {Command::none, "TOUCH", "TÁCTIL", "", 3},
                                      {Command::touch_on, nullptr, nullptr, "", 3},
-                                     {Command::touch_right, nullptr, nullptr, "", 3},
+                                     {Command::touch_size, nullptr, nullptr, "", 3},
                                      {Command::touch_opacity, nullptr, nullptr, "", 3},
-                                     {Command::touch_edit, nullptr, nullptr, "", 3}};
+                                     {Command::touch_swap, nullptr, nullptr, "", 3},
+                                     {Command::touch_press, nullptr, nullptr, "", 3},
+                                     {Command::touch_edit, nullptr, nullptr, "", 3},
+                                     {Command::none, "TOUCH STEERING", "DIRECCIÓN TÁCTIL", "", 3},
+                                     {Command::touch_stick, nullptr, nullptr, "", 3},
+                                     {Command::touch_stick_size, nullptr, nullptr, "", 3},
+                                     {Command::touch_follow, nullptr, nullptr, "", 3},
+                                     {Command::touch_hide, nullptr, nullptr, "", 3},
+                                     {Command::touch_area, nullptr, nullptr, "", 3},
+                                     {Command::touch_tilt, nullptr, nullptr, "", 3},
+                                     {Command::none, "TOUCH CAMERA", "CÁMARA TÁCTIL", "", 3},
+                                     {Command::touch_right, nullptr, nullptr, "", 3},
+                                     {Command::touch_swipe_speed, nullptr, nullptr, "", 3}};
 constexpr Entry kDeveloperPage[] = {{Command::none, "RENDERER", "RENDERIZADOR", "", 0},
                                     {Command::renderer, nullptr, nullptr, "", 0},
                                     {Command::none, "DIAGNOSTICS", "DIAGNÓSTICO", "", 0},
@@ -949,6 +961,9 @@ std::vector<Entry> page_rows(int page, const Values &v) {
         if (e.where == 1 && kConsole) continue;
         if (e.where == 2 && !kConsole && !(kAndroid && e.cmd == Command::prompts)) continue;  // the prompts row is Android's too
         if (e.where == 3 && !kAndroid) continue;
+        // rows that do nothing the way the pad is set now stay out of the way
+        if ((e.cmd == Command::touch_follow || e.cmd == Command::touch_hide || e.cmd == Command::touch_area) && v.touch_more[touch_settings::kStick] != 0) continue;
+        if (e.cmd == Command::touch_swipe_speed && v.touch_right != 0) continue;
         if (kAndroid && (e.cmd == Command::fullscreen || e.cmd == Command::change_keys)) continue;  // no window to fill, no keyboard to remap
         if (e.cmd == Command::update_check && v.update_label.empty()) continue;
         if (e.cmd == Command::update_later && (v.update_label.empty() || !v.update_later_on)) continue;
@@ -979,11 +994,12 @@ Kind kind_of(Command c) {
     case Command::gpu_stat: case Command::raster_skip: case Command::dec_stat: case Command::vu_interp: case Command::vu_check:
     case Command::cheat_warnings: case Command::cheat_coins_hold: case Command::cheat_movies: case Command::fps_overlay:
     case Command::rumble: case Command::prompts: case Command::audio_stretch: case Command::fullscreen:
-    case Command::touch_on:
+    case Command::touch_on: case Command::touch_swap: case Command::touch_press: case Command::touch_follow: case Command::touch_hide:
         return Kind::toggle;
     case Command::look: case Command::scale: case Command::sharp_2d: case Command::deadzone: case Command::invert:
     case Command::button_layout: case Command::pace: case Command::renderer: case Command::gpu_clock: case Command::menu_language:
     case Command::menu_style: case Command::touch_right: case Command::touch_opacity:
+    case Command::touch_size: case Command::touch_stick: case Command::touch_stick_size: case Command::touch_swipe_speed: case Command::touch_tilt:
         return Kind::choice;
     case Command::session: return Kind::info;
     default: return Kind::action;
@@ -1010,6 +1026,7 @@ bool toggle_on(Command c, const Values &v) {
     case Command::audio_stretch: return v.audio_stretch_on;
     case Command::fullscreen: return v.fullscreen;
     case Command::touch_on: return v.touch_on;
+    case Command::touch_swap: case Command::touch_press: case Command::touch_follow: case Command::touch_hide: return v.touch_more[touch_more_id(c)] != 0;
     default: return false;
     }
 }
@@ -1043,6 +1060,16 @@ std::string entry_label(Command c, const Values &v, bool quit_armed) {
     case Command::touch_right: return tr("Right side", "Lado derecho");
     case Command::touch_opacity: return tr("Pad opacity", "Opacidad del mando");
     case Command::touch_edit: return tr("Edit layout", "Editar disposición");
+    case Command::touch_area: return tr("Stick area", "Zona del stick");
+    case Command::touch_size: return tr("Button size", "Tamaño de botones");
+    case Command::touch_swap: return tr("Swap sides", "Cambiar lados");
+    case Command::touch_press: return tr("Vibrate on press", "Vibrar al pulsar");
+    case Command::touch_stick: return tr("Left stick", "Stick izquierdo");
+    case Command::touch_stick_size: return tr("Stick size", "Tamaño del stick");
+    case Command::touch_follow: return tr("Stick follows thumb", "El stick sigue al pulgar");
+    case Command::touch_hide: return tr("Hide stick until touched", "Ocultar stick sin tocar");
+    case Command::touch_swipe_speed: return tr("Swipe speed", "Velocidad al deslizar");
+    case Command::touch_tilt: return tr("Tilt to steer", "Inclinar para girar");
     case Command::rumble: return tr("Vibration", "Vibración");
     case Command::gpu_stat: return tr("Draw statistics log", "Registro de estadísticas de dibujo");
     case Command::raster_skip: return tr("Raster skip", "Saltar rasterizado");
@@ -1102,6 +1129,10 @@ std::string entry_value(Command c, const Values &v) {
         return spanish() ? kEs[n] : kEn[n];
     }
     case Command::touch_opacity: return std::to_string(v.touch_opacity) + "%";
+    case Command::touch_size: case Command::touch_stick: case Command::touch_stick_size: case Command::touch_swipe_speed: case Command::touch_tilt: {
+        const int id = touch_more_id(c), n = touch_settings::clamped(id, v.touch_more[id]);
+        return spanish() ? touch_settings::kTable[id].es[n] : touch_settings::kTable[id].en[n];
+    }
     case Command::update_check: return v.update_text;
     case Command::session: return v.session + (v.version.empty() ? "" : std::string(tr(". Version ", ". Versión ")) + v.version);
     default: return "";
@@ -1139,6 +1170,11 @@ std::vector<std::string> options_of(Command c, const Values &v) {
         const char *const *t = spanish() ? kEs : kEn;
         return {t[0], t[1], t[2]};
     }
+    case Command::touch_size: case Command::touch_stick_size: case Command::touch_swipe_speed: case Command::touch_tilt: {
+        const touch_settings::Setting &s = touch_settings::kTable[touch_more_id(c)];
+        const char *const *t = spanish() ? s.es : s.en;
+        return std::vector<std::string>(t, t + s.steps);
+    }
     default: return {};
     }
 }
@@ -1156,6 +1192,8 @@ int option_index(Command c, const Values &v) {
     case Command::sharp_2d: return v.sharp_locked ? -1 : std::clamp(v.sharp_next, 0, 2);
     case Command::invert: return std::clamp(v.invert, 0, 3);
     case Command::touch_right: return std::clamp(v.touch_right, 0, 2);
+    case Command::touch_size: case Command::touch_stick_size: case Command::touch_swipe_speed: case Command::touch_tilt:
+        return touch_settings::clamped(touch_more_id(c), v.touch_more[touch_more_id(c)]);
     default: return -1;
     }
 }
@@ -1206,6 +1244,16 @@ std::string help_text(Command c) {
     case Command::touch_right: return tr("What a finger on the screen's right side does. Swipe: a drag there works the right stick, for the camera. Stick: a right stick is drawn on the screen. Off: nothing. Applies at once.", "Qué hace un dedo en el lado derecho de la pantalla. Deslizar: arrastrar ahí mueve el stick derecho, para la cámara. Stick: se dibuja un stick derecho en la pantalla. No: nada. Se aplica al momento.");
     case Command::touch_opacity: return tr("How solid the on-screen pad is drawn. Lower lets more of the game show through it. Applies at once.", "Cuán sólido se dibuja el mando en pantalla. Más bajo deja ver más el juego a través de él. Se aplica al momento.");
     case Command::touch_edit: return tr("Move and size the on-screen buttons. The menu closes and the pad's own tools open over the game; Done there brings the game back.", "Mueve y ajusta los botones en pantalla. El menú se cierra y se abren las herramientas del mando sobre el juego; Hecho ahí devuelve el juego.");
+    case Command::touch_area: return tr("Choose how much of the screen the left stick can start in. The menu closes; drag the sides of the box, then Done.", "Elige en qué parte de la pantalla puede empezar el stick izquierdo. El menú se cierra; arrastra los lados del cuadro y luego Hecho.");
+    case Command::touch_size: return tr("How large every on-screen button is. Edit layout sizes them one by one on top of this.", "El tamaño de todos los botones en pantalla. Editar disposición los ajusta uno a uno además de esto.");
+    case Command::touch_swap: return tr("Puts the stick on the right and the buttons on the left. Buttons you moved yourself stay where you put them.", "Pone el stick a la derecha y los botones a la izquierda. Los botones que moviste se quedan donde los pusiste.");
+    case Command::touch_press: return tr("A short tick from the phone when a finger lands on a button.", "Un toque corto del teléfono cuando un dedo cae en un botón.");
+    case Command::touch_stick: return tr("Floating: the stick starts wherever your thumb lands. Fixed: it stays in its place.", "Flotante: el stick empieza donde cae el pulgar. Fijo: se queda en su sitio.");
+    case Command::touch_stick_size: return tr("How large the stick is, and so how far your thumb travels to push it fully.", "El tamaño del stick, y con él cuánto se mueve el pulgar para empujarlo del todo.");
+    case Command::touch_follow: return tr("The stick trails a thumb that slides past its edge, so turning back is always a short push.", "El stick sigue al pulgar que pasa de su borde, así volver siempre es un empuje corto.");
+    case Command::touch_hide: return tr("The stick is drawn only while your thumb is on it.", "El stick se dibuja solo mientras el pulgar está encima.");
+    case Command::touch_swipe_speed: return tr("How far the camera turns for a swipe on the right side.", "Cuánto gira la cámara al deslizar en el lado derecho.");
+    case Command::touch_tilt: return tr("Turn the phone like a steering wheel to steer. Gentle needs a bigger turn, Quick a smaller one. The stick still works, and wins. On foot, hold the phone level.", "Gira el teléfono como un volante para dirigir. Suave pide un giro mayor, Rápido uno menor. El stick sigue funcionando y manda. A pie, mantén el teléfono recto.");
     case Command::deadzone: return tr("How far a stick can drift from the middle before it counts as moved. Raise it if the car or the menu creeps on its own.", "Cuánto puede desviarse un stick antes de contar como movido. Súbelo si el coche o el menú se mueven solos.");
     case Command::change_keys: return tr("Choose the keys and buttons for each of the controller's buttons.", "Elige las teclas y botones para cada botón del mando.");
     case Command::gpu_stat: return tr("Writes a census of what the GPU draws to the log every few seconds. For testing; nothing is shown on screen.", "Escribe en el registro un recuento de lo que dibuja la GPU cada pocos segundos. Para pruebas; no se muestra nada en pantalla.");
@@ -2726,12 +2774,21 @@ void Menu::draw_signboard(int window_width, int window_height, const Values &val
     // Rows in the recess, from its top: 14 font px a row and half a row of air before every head but the first (the
     // Signboard geometry, in board px twice that).
     const double base = kBY + 4;
-    const auto row_y = [&](int r) {
+    const auto row_at = [&](int r) {  // where row r is on a page that never ends
         int off = 6 + r * 14;
         for (int h = 1; h <= r; ++h)
             if (rows[static_cast<std::size_t>(h)].head) off += 7;
         return base + 2 * off;
     };
+    // A page taller than the recess starts at a later row: the first one from which the highlighted row and the one after it both
+    // fit. The rows outside the recess are not painted and cannot be tapped; an arrow says that there are more.
+    const int row_count = static_cast<int>(rows.size());
+    const double row_floor = kBY + kBH - 32;  // the lowest a row's top may be
+    int first_row = 0;
+    if (row_count > 0 && row_at(row_count - 1) > row_floor)
+        while (first_row < sel_row && row_at(std::min(sel_row + 1, row_count - 1)) - (row_at(first_row) - row_at(0)) > row_floor) ++first_row;
+    const double scrolled = row_at(first_row) - row_at(0);
+    const auto row_y = [&](int r) { return row_at(r) - scrolled; };
     if (sel_row >= 0) {
         const double y = row_y(sel_row);
         blit_layer(pen.S, st.pieces.get("swoosh" + std::to_string(static_cast<int>(y)), [&] {
@@ -2744,6 +2801,7 @@ void Menu::draw_signboard(int window_width, int window_height, const Values &val
     for (int r = 0; r < static_cast<int>(rows.size()); ++r) {
         const Entry &e = rows[static_cast<std::size_t>(r)];
         const double y = row_y(r);
+        if (r < first_row || y > row_floor) continue;
         if (e.head) {
             bubble(pen, kRX + 18, y - 2, sign_caps(spanish() && e.head_es ? e.head_es : e.head), 3, kGoldT, kGoldB);
             continue;
@@ -2819,6 +2877,14 @@ void Menu::draw_signboard(int window_width, int window_height, const Values &val
             }), 0, 0);
         }
     }
+    const auto more = [&](double y, bool up) {  // three short bars, narrowing the way the hidden rows are
+        for (int i = 0; i < 3; ++i) {
+            const double w = 4 + 4 * (up ? i : 2 - i);
+            pen.rrect(kRX + kRW / 2 - w, y + i * 4, kRX + kRW / 2 + w, y + i * 4 + 3, 1, kGoldT);
+        }
+    };
+    if (first_row > 0) more(kBY + 1, true);
+    if (row_count > 0 && row_y(row_count - 1) > row_floor) more(kBY + kBH - 14, false);
     // Help on the pinned parchment (laid on turned with the board): written through a pen with the same turn.
     {
         Pen hp = pen;

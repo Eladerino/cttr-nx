@@ -206,6 +206,12 @@ std::string with_touch_opacity(const std::string &file_text, int percent) {
     return with_line(file_text, "touchopacity", "touch_opacity = " + std::to_string(percent));
 }
 
+std::string with_touch_more(const std::string &file_text, int id, int value) {
+    if (id < 0 || id >= touch_settings::kCount) return file_text;
+    const touch_settings::Setting &s = touch_settings::kTable[id];
+    return with_line(file_text, squash(s.key), std::string(s.key) + " = " + s.word[touch_settings::clamped(id, value)]);
+}
+
 bool is_reserved(int input) {
     return input == SDL_SCANCODE_F1 || input == SDL_SCANCODE_F2 || input == SDL_SCANCODE_F5 || input == SDL_SCANCODE_F8 || input == SDL_SCANCODE_F9 || input == SDL_SCANCODE_F11;
 }
@@ -375,6 +381,21 @@ void parse(const std::string &text, Config &config, std::vector<std::string> &pr
             else config.touch_opacity = static_cast<int>(v);
             continue;
         }
+        if (name.rfind("touch", 0) == 0) {  // the rest of the pad's lines, all of them a word from the table
+            int id = -1;
+            for (int i = 0; i < touch_settings::kCount; ++i)
+                if (name == squash(touch_settings::kTable[i].key)) id = i;
+            if (id >= 0) {
+                const touch_settings::Setting &s = touch_settings::kTable[id];
+                const std::string v = squash(value);
+                int found = -1;
+                for (int i = 0; i < s.steps; ++i)
+                    if (v == s.word[i] || v == std::to_string(i)) found = i;
+                if (found < 0) bad(std::string(s.key) + " has no such value, ignored");
+                else config.touch_more[id] = found;
+                continue;
+            }
+        }
         if (name == "sharp2d") {
             const std::string v = squash(value);
             int found = -1;
@@ -492,10 +513,15 @@ std::string default_file_text() {
         "# pace = 30\n"
         "\n# The Android touch pad (read on Android only): touch = on or off; touch_right = swipe (a drag on the screen's\n"
         "# right side works the right stick), stick (a right stick is drawn on the screen) or off; touch_opacity = 25 to\n"
-        "# 100 (percent). The quick menu's Controller page writes these there.\n"
+        "# 100 (percent). The quick menu's Controller page writes these there, and the lines below them.\n"
         "# touch = on\n"
         "# touch_right = swipe\n"
         "# touch_opacity = 80\n";
+    for (const touch_settings::Setting &s : touch_settings::kTable) {
+        t += "# (one of";
+        for (int i = 0; i < s.steps; ++i) t += std::string(i ? ", " : " ") + s.word[i];
+        t += std::string(")\n# ") + s.key + " = " + s.word[s.start] + "\n";
+    }
     return t;
 }
 

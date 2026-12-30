@@ -3,6 +3,8 @@
 // The keyboard and mouse layout of a window run (docs/keys.md): which key or mouse button works which button of the console's
 // controller, the key file the player can edit (keys.ini), and the key card (the quick menu's Keys entry) made from what is in force.
 
+#include "touch_settings.hpp"
+
 #include <string>
 #include <vector>
 
@@ -49,6 +51,8 @@ struct Config {
     int touch_right = 0;       // 'touch_right': what the screen's right side does: 0 swipe (a drag there works the right
                                // stick), 1 a right stick drawn on the screen, 2 nothing
     int touch_opacity = 80;    // 'touch_opacity': how solid the pad is drawn, 25 to 100 percent
+    int touch_more[touch_settings::kCount];  // the rest of the pad's settings, by touch_settings::Id
+    Config() { for (int i = 0; i < touch_settings::kCount; ++i) touch_more[i] = touch_settings::kTable[i].start; }
 };
 
 // The picture looks the F2 key goes through. The number is also the video option bits (ps2/video.hpp): bit 0 smooth edges, bit 1 soft, bit 2 sharp (look 4: cubic enlargement + light sharpening; look 5 = sharp + smooth edges).
@@ -75,6 +79,7 @@ std::string with_touch(const std::string &file_text, int on);
 const char *touch_right_word(int mode);  // "swipe", "stick", "off"
 std::string with_touch_right(const std::string &file_text, int mode);
 std::string with_touch_opacity(const std::string &file_text, int percent);
+std::string with_touch_more(const std::string &file_text, int id, int value);  // id: touch_settings::Id
 
 const char *action_name(int action);  // the word used in keys.ini
 

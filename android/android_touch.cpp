@@ -8,6 +8,7 @@
 
 #include "android_touch.hpp"
 
+#include <SDL_system.h>
 #include <jni.h>
 
 #include <atomic>
@@ -17,6 +18,7 @@ namespace {
 std::atomic<std::uint32_t> g_buttons{0};
 std::atomic<float> g_lx{0}, g_ly{0}, g_rx{0}, g_ry{0}, g_sx{0}, g_sy{0};
 std::atomic<bool> g_swipe_held{false};
+std::atomic<float> g_tilt{0};
 std::atomic<bool> g_menu_button{false}, g_menu_back{false};
 std::atomic<bool> g_tap{false};
 std::atomic<float> g_tap_x{0}, g_tap_y{0};
@@ -27,6 +29,7 @@ std::atomic<bool> g_menu_open{false};
 std::atomic<bool> g_set_on{true};
 std::atomic<int> g_set_right{0}, g_set_opacity{80};
 std::atomic<bool> g_set_controller{false};
+std::atomic<int> g_set_more[touch_settings::kCount] = {};
 std::atomic<unsigned> g_revision{0};
 
 std::atomic<int> g_request{android_touch::kNoRequest};
@@ -45,6 +48,7 @@ State snapshot() {
     s.sx = g_sx.load(std::memory_order_relaxed);
     s.sy = g_sy.load(std::memory_order_relaxed);
     s.swipe_held = g_swipe_held.load(std::memory_order_relaxed);
+    s.tilt = g_tilt.load(std::memory_order_relaxed);
     return s;
 }
 
@@ -63,14 +67,17 @@ int take_menu_scroll() { return g_scroll.exchange(0, std::memory_order_acq_rel);
 void set_menu_open(bool open) { g_menu_open.store(open, std::memory_order_release); }
 bool menu_open() { return g_menu_open.load(std::memory_order_acquire); }
 
-void publish_settings(bool on, int right_mode, int opacity, bool controller) {
-    if (g_set_on.load(std::memory_order_relaxed) == on && g_set_right.load(std::memory_order_relaxed) == right_mode &&
+void publish_settings(bool on, int right_mode, int opacity, bool controller, const int *more) {
+    bool same = true;
+    for (int i = 0; i < touch_settings::kCount; ++i) same = same && g_set_more[i].load(std::memory_order_relaxed) == more[i];
+    if (same && g_set_on.load(std::memory_order_relaxed) == on && g_set_right.load(std::memory_order_relaxed) == right_mode &&
         g_set_opacity.load(std::memory_order_relaxed) == opacity && g_set_controller.load(std::memory_order_relaxed) == controller)
         return;  // nothing moved: the app's next poll has nothing to do
     g_set_on.store(on, std::memory_order_relaxed);
     g_set_right.store(right_mode, std::memory_order_relaxed);
     g_set_opacity.store(opacity, std::memory_order_relaxed);
     g_set_controller.store(controller, std::memory_order_relaxed);
+    for (int i = 0; i < touch_settings::kCount; ++i) g_set_more[i].store(more[i], std::memory_order_relaxed);
     g_revision.fetch_add(1, std::memory_order_release);
 }
 
@@ -78,6 +85,21 @@ unsigned settings_revision() { return g_revision.load(std::memory_order_acquire)
 
 void ask(int request) { g_request.store(request, std::memory_order_release); }
 int take_request() { return g_request.exchange(kNoRequest, std::memory_order_acq_rel); }
+
+void phone_rumble(int strength, int ms) {
+    JNIEnv *env = static_cast<JNIEnv *>(SDL_AndroidGetJNIEnv());
+    jobject activity = static_cast<jobject>(SDL_AndroidGetActivity());  // a local reference: this thread never returns to Java, so it is let go here
+    if (!env || !activity) return;
+    static jmethodID method = nullptr;
+    if (!method) {
+        jclass cls = env->GetObjectClass(activity);
+        method = env->GetMethodID(cls, "phoneRumble", "(II)V");
+        env->DeleteLocalRef(cls);
+    }
+    if (method) env->CallVoidMethod(activity, method, static_cast<jint>(strength), static_cast<jint>(ms));
+    if (env->ExceptionCheck()) env->ExceptionClear();
+    env->DeleteLocalRef(activity);
+}
 
 }  // namespace android_touch
 
@@ -104,6 +126,11 @@ JNIEXPORT void JNICALL Java_org_cttrnx_test_CttrActivity_nativeSetTouchSwipe(JNI
     g_sx.store(sx, std::memory_order_relaxed);
     g_sy.store(sy, std::memory_order_relaxed);
     g_swipe_held.store(held == JNI_TRUE, std::memory_order_relaxed);
+}
+
+// CttrActivity.nativeSetTilt: how far the phone is turned, -1..1.
+JNIEXPORT void JNICALL Java_org_cttrnx_test_CttrActivity_nativeSetTilt(JNIEnv *, jclass, jfloat tilt) {
+    g_tilt.store(tilt, std::memory_order_relaxed);
 }
 
 // CttrActivity.nativeMenuButton: the pad's MENU button. The window thread
@@ -139,17 +166,19 @@ JNIEXPORT jint JNICALL Java_org_cttrnx_test_CttrActivity_nativeMenuOpen(JNIEnv *
 }
 
 // CttrActivity.nativeTouchSettings: the touch settings in order (controls
-// on, right side, opacity percent, a controller is in use) with the new
-// revision last, when they changed since `revision`; else null (SPM's
+// on, right side, opacity percent, a controller is in use, then the table
+// in host/touch_settings.hpp in its order) with the new revision last, when they changed since `revision`; else null (SPM's
 // nativeTouchSettings shape).
 JNIEXPORT jintArray JNICALL Java_org_cttrnx_test_CttrActivity_nativeTouchSettings(JNIEnv *env, jclass, jint revision) {
     const unsigned now = android_touch::settings_revision();
     if (static_cast<unsigned>(revision) == now) return nullptr;
-    const jint values[5] = {g_set_on.load(std::memory_order_relaxed) ? 1 : 0, g_set_right.load(std::memory_order_relaxed),
-                            g_set_opacity.load(std::memory_order_relaxed), g_set_controller.load(std::memory_order_relaxed) ? 1 : 0,
-                            static_cast<jint>(now)};
-    jintArray out = env->NewIntArray(5);
-    if (out) env->SetIntArrayRegion(out, 0, 5, values);
+    constexpr int kFirst = 4, kAll = kFirst + touch_settings::kCount + 1;
+    jint values[kAll] = {g_set_on.load(std::memory_order_relaxed) ? 1 : 0, g_set_right.load(std::memory_order_relaxed),
+                         g_set_opacity.load(std::memory_order_relaxed), g_set_controller.load(std::memory_order_relaxed) ? 1 : 0};
+    for (int i = 0; i < touch_settings::kCount; ++i) values[kFirst + i] = g_set_more[i].load(std::memory_order_relaxed);
+    values[kAll - 1] = static_cast<jint>(now);
+    jintArray out = env->NewIntArray(kAll);
+    if (out) env->SetIntArrayRegion(out, 0, kAll, values);
     return out;
 }
 

@@ -7,6 +7,8 @@
 // The window lays it over the game's picture: the deko3d or WebGPU present pass (runtime/src/gs/gpu/overlay.hpp) or the SDL renderer.
 // The game itself, its saved pictures and its save states never see it.
 
+#include "touch_settings.hpp"
+
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -51,8 +53,18 @@ enum class Command {
     touch_on,       // the on-screen pad is shown (its menu button always is)
     touch_right,    // what the screen's right side does: 0 swipe, 1 a right stick, 2 nothing
     touch_opacity,  // how solid the pad is drawn, percent
-    touch_edit      // asks the app to open the pad's layout editor (the menu closes behind it)
+    touch_edit,     // asks the app to open the pad's layout editor (the menu closes behind it)
+    touch_area,     // the same for the area the floating left stick starts in
+    // the rest of the pad's settings, in touch_settings::Id's order (host/touch_settings.hpp)
+    touch_size, touch_swap, touch_press, touch_stick, touch_stick_size, touch_follow, touch_hide, touch_swipe_speed, touch_tilt
 };
+
+// The row's place in touch_settings::kTable, or -1 for a row that is not one of those.
+constexpr int touch_more_id(Command c) {
+    const int id = static_cast<int>(c) - static_cast<int>(Command::touch_size);
+    return id >= 0 && id < touch_settings::kCount ? id : -1;
+}
+static_assert(touch_more_id(Command::touch_tilt) == touch_settings::kTilt);
 
 // What the entries show; the window fills it in before each drawing.
 struct Values {
@@ -70,6 +82,7 @@ struct Values {
     bool touch_on = true;    // the on-screen pad is shown
     int touch_right = 0;     // 0 swipe, 1 a right stick, 2 nothing
     int touch_opacity = 80;  // percent
+    int touch_more[touch_settings::kCount] = {};  // touch_settings::Id
     // the config.txt rows (class B: the value in the file, for the next start; the window reads them per drawing)
     bool reverb_on = true;        // PS2_SPU2_REVERB: the sound's reverb
     bool widescreen_on = true;    // PS2_WIDESCREEN: the entry's --widescreen flag

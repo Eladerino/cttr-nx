@@ -23,6 +23,8 @@
 
 #include <cstdint>
 
+#include "../host/touch_settings.hpp"
+
 namespace android_touch {
 
 // What the Java pad holds now.
@@ -32,6 +34,7 @@ struct State {
     float rx = 0, ry = 0;        // the drawn right stick (Right side: Stick)
     float sx = 0, sy = 0;        // the swipe finger's place, as fractions of the window (Right side: Swipe)
     bool swipe_held = false;     // a swipe drag is down now
+    float tilt = 0;              // the phone turned like a wheel, -1 (left) to 1 (right); 0 while Tilt to steer is off
 };
 
 State snapshot();
@@ -53,14 +56,19 @@ bool menu_open();
 // by revision (SPM's nativeTouchSettings shape). The controller flag is not
 // a setting: it is whether a real controller is on the first port right
 // now, published as it comes and goes, so the app can put the pad's
-// controls away while one is in use (its menu button stays).
-void publish_settings(bool on, int right_mode, int opacity, bool controller);
+// controls away while one is in use (its menu button stays). `more` is the
+// rest of the pad's settings, touch_settings::kCount of them.
+void publish_settings(bool on, int right_mode, int opacity, bool controller, const int *more);
 unsigned settings_revision();
 
 // What the menu asks the app to do, picked up by the app's poll (SPM's
 // nativeTakeRequest shape). One at a time.
-enum Request : int { kNoRequest = 0, kEditLayout = 1 };
+enum Request : int { kNoRequest = 0, kEditLayout = 1, kEditArea = 2 };
 void ask(int request);
 int take_request();
+
+// The game's vibration on the phone itself, for a player on the touch pad:
+// 0 to 255 for `ms`, 0 stops it. Window thread only (it calls the app).
+void phone_rumble(int strength, int ms);
 
 }  // namespace android_touch
