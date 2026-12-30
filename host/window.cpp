@@ -1611,6 +1611,12 @@ void menu_command(quickmenu::Command c, int step) {
         android_touch::ask(android_touch::kEditLayout);
         close_menu("the touch layout editor");
         return;
+    case Command::share_logs: android_touch::ask(android_touch::kShareLogs); return;  // the app does these over the open menu
+    case Command::save_out:
+        ps2::flush_memory_card();  // the copy is made from the file, so what the game saved last has to be in it
+        android_touch::ask(android_touch::kSaveOut);
+        return;
+    case Command::save_in: android_touch::ask(android_touch::kSaveIn); return;
     case Command::touch_area:
         android_touch::ask(android_touch::kEditArea);
         close_menu("the stick area editor");

@@ -118,6 +118,17 @@ drawn fruit in its place when it is not there. The mouse picks the row under the
 - US version only for now.
 - Sound plays and is slowed with the game when it runs below full speed, the same behaviour as the PC port.
 
+## Android
+
+The same game runs as an app on a 64-bit Android phone (Android 8 or newer, with a Vulkan driver). It is in testing: there is no download, and it is built from source with your own disc (`scripts/build-android.sh`, then `scripts/build-apk.sh`).
+
+- **Setup is on the phone.** The app asks for your own disc image (US version), checks it, and copies it in. That needs about as much free space as the disc image, and can be cancelled.
+- **Controls.** An on-screen PlayStation pad, or any controller Android knows; the pad steps aside while one is connected. In the menu, CONTROLLER has the pad's size, opacity, sides, the left stick (floating or fixed), what the right side does, and Tilt to steer. Edit layout moves, sizes and hides each button. With no controller, the phone itself vibrates.
+- **Your save.** INFO in the menu copies the memory card out to a file, or brings one in. It is the same `memcard.ps2` the Switch and PC versions use.
+- **When something goes wrong.** Share logs, on the same page, packs the logs of the last three runs.
+
+`scripts/test-android-touch.sh` tests the on-screen pad on a computer, with no phone or game.
+
 ## Upstream projects
 
 cttr-nx stands on two upstream projects: NyxBorn's PC port of the game, and the ps2-native-recomp engine it runs on. The folded sections below describe them, for reference. The Switch port itself is covered above.
@@ -158,6 +169,7 @@ If you build from source, the recompiler runs on your own PC against your own di
 - **PC port:** NyxBorn (Miguel0827), creator of the Crash Tag Team Racing PC port, the project this repository ports to the Switch. The PC port lives at [Miguel0827/Crash-Tag-Team-Racing-PC](https://github.com/Miguel0827/Crash-Tag-Team-Racing-PC); this repository is the Switch port of it. The v1.4.1 game fixes are his, carried here as `cttr-fixes.patch` and applied in the tree. MIT licence.
 - **Engine:** [ps2-native-recomp](https://github.com/exoteric33/ps2-native-recomp) by exoteric33, built on [ps2-web-recomp](https://github.com/snuri00/ps2-web-recomp) by Samir Nuri. ps2-native-recomp (c) Samir Nuri and exoteric33, MIT licence. This port builds NyxBorn's fork of the engine with the PC port's fixes applied.
 - **Switch port (cttr-nx):** Nyxborn and Elad.
+- **Dan (dguillot-gh)**, [Phantom Tracks](https://github.com/dguillot-gh/phantom-tracks): the design of the Android app's on-screen controls, from its `DsPad.java`. That covers the layout editor, the floating stick with its size, follow, hide and area, and the pad's opacity, size, sides and vibration settings. Used with Dan's permission. The code here follows [JSRF Encore](https://github.com/Eladerino/jsrf-encore-nx)'s and [Super Paper Mario](https://github.com/Eladerino/spm-nx)'s versions of it.
 - **[deko3d](https://github.com/devkitPro/deko3d) and [uam](https://github.com/devkitPro/uam)** by devkitPro and contributors, zlib licence: the GPU API and the GLSL to DKSH shader compiler the Switch GPU renderer is built on.
 - **libnx** by the Switch homebrew community, ISC licence: the homebrew library the Switch build is made with.
 - **Button prompt art:** [Input Prompts](https://kenney.nl/assets/input-prompts) by Kenney ([www.kenney.nl](https://www.kenney.nl)), CC0 1.0: the Nintendo Switch buttons in `assets/prompts/prompts.bin`. Licence text in [`LICENSES/kenney-input-prompts-CC0.txt`](LICENSES/kenney-input-prompts-CC0.txt).
@@ -166,7 +178,7 @@ If you build from source, the recompiler runs on your own PC against your own di
 
 ## License
 
-MIT for this port's own code, see [`LICENSE`](LICENSE). Upstream and bundled components keep their own licences: the ps2-native-recomp and ps2-web-recomp code is MIT (texts in [`LICENSES/`](LICENSES/)), and the other components are as credited above.
+MIT for this port's own code, see [`LICENSE`](LICENSE), except the Android app's on-screen controls and log sharing, which are GPL-3.0 (the files say so at the top; text in [`LICENSES/GPL-3.0.txt`](LICENSES/GPL-3.0.txt)). An Android build that includes them is distributed under GPL-3.0 as a whole. Upstream and bundled components keep their own licences: the ps2-native-recomp and ps2-web-recomp code is MIT (texts in [`LICENSES/`](LICENSES/)), and the other components are as credited above.
 
 ## Legal notice
 

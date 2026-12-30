@@ -157,6 +157,23 @@ extern "C" int SDL_main(int, char **) {
     ::mkdir((game + "/vu0").c_str(), 0777);
     ::mkdir((game + "/vu1").c_str(), 0777);
 
+    // A memory card the player brought in (CttrActivity's Bring a save in) takes its place now, before anything opens the card. The
+    // one it replaces is kept under a name of its own, never over an earlier one.
+    const std::string card = game + "/memcard.ps2", brought = game + "/memcard.brought.ps2";
+    if (file_exists(brought)) {
+        std::string kept;
+        for (int n = 1; kept.empty() || file_exists(kept); ++n) kept = game + "/memcard.kept-" + std::to_string(n) + ".ps2";
+        const bool had = file_exists(card);
+        if (had && std::rename(card.c_str(), kept.c_str()) != 0) {
+            std::fprintf(stderr, "[cttr-android] the card brought in was not used: the old one could not be put aside\n");
+        } else if (std::rename(brought.c_str(), card.c_str()) != 0) {
+            if (had) std::rename(kept.c_str(), card.c_str());
+            std::fprintf(stderr, "[cttr-android] the card brought in was not used: it could not be moved into place\n");
+        } else {
+            std::fprintf(stderr, "[cttr-android] playing on with the card brought in%s%s\n", had ? "; the old one is " : "", had ? kept.c_str() : "");
+        }
+    }
+
     // The settings file, as on Switch (config.txt beside the card folder there; here at the top of the
     // app's files folder). The runtime keeps the quick menu's settings in it (PS2_CONFIG_FILE, os.hpp),
     // but the path belongs to the package and is only known now, so it is named for the runtime here,

@@ -74,5 +74,15 @@
             android:name="org.cttrnx.test.SetupActivity"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode|density|fontScale|layoutDirection"
             android:exported="false" />
+
+        <!-- Share logs: one zip of the last runs' logs, readable only by
+             the app the player hands it to (LogShare.java). The authority
+             carries the package id, so a trainer beside the game has its
+             own; build-apk.sh changes both together. -->
+        <provider
+            android:name="org.cttrnx.test.LogShare"
+            android:authorities="org.cttrnx.test.logs"
+            android:exported="false"
+            android:grantUriPermissions="true" />
     </application>
 </manifest>

@@ -35,6 +35,17 @@ built upon keeps its own licence and copyright.
   to draw text with the console's own system font. Public domain or MIT, at
   your choice. Full text: `LICENSES/stb-truetype.txt`.
 
+- **On-screen controls of the Android app**, GPL-3.0, in
+  `android/java/org/cttrnx/test/` (PadModel, TouchPadView, TouchLayout,
+  TouchStick, StickArea, TouchSettings, TiltSense, LogShare) and
+  `tests/android/TouchPadTest.java`. The design is Dan's (dguillot-gh),
+  from Phantom Tracks' `DsPad.java`,
+  https://github.com/dguillot-gh/phantom-tracks, used with permission; the
+  mechanics come by way of JSRF Encore NX and Super Paper Mario NX. Full
+  text: `LICENSES/GPL-3.0.txt`. The rest of the tree is MIT, which the
+  GPL accepts, so an Android build as a whole is under GPL-3.0. The Switch
+  build contains none of these files.
+
 ## Build-time dependencies (not vendored in this tree)
 
 - **deko3d** and **uam** by devkitPro and contributors, zlib licence -

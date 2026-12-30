@@ -59,7 +59,13 @@ public class CttrActivity extends SDLActivity implements TouchPadView.Out {
     /** A queued request from the native menu (REQ_*), or 0. */
     private native int nativeTakeTouchRequest();
 
-    private static final int REQ_EDIT_LAYOUT = 1, REQ_EDIT_AREA = 2;
+    /** What is wrong with the memory card file at `path`, or "". Reads
+     *  8 MB: not for the UI thread. */
+    static native String nativeCardProblem(String path);
+
+    private static final int REQ_EDIT_LAYOUT = 1, REQ_EDIT_AREA = 2, REQ_SHARE_LOGS = 3, REQ_SAVE_OUT = 4,
+        REQ_SAVE_IN = 5;
+    private static final int PICK_SAVE_OUT = 41, PICK_SAVE_IN = 42;  // activity results
     private static final int FIRST_MORE = 4;  // where TouchSettings starts in nativeTouchSettings
 
     private TouchPadView mPad;
@@ -167,6 +173,9 @@ public class CttrActivity extends SDLActivity implements TouchPadView.Out {
                     int ask = nativeTakeTouchRequest();
                     if (ask == REQ_EDIT_LAYOUT) mPad.edit(PadModel.EDIT_LAYOUT);
                     else if (ask == REQ_EDIT_AREA) mPad.edit(PadModel.EDIT_AREA);
+                    else if (ask == REQ_SHARE_LOGS) LogShare.share(CttrActivity.this);
+                    else if (ask == REQ_SAVE_OUT) SaveFile.pickPlace(CttrActivity.this, PICK_SAVE_OUT);
+                    else if (ask == REQ_SAVE_IN) SaveFile.pickCard(CttrActivity.this, PICK_SAVE_IN);
                 } catch (Throwable ignored) {
                     // The library is loaded by SDL before the pad exists;
                     // a missed poll is retried by the next one.
@@ -228,6 +237,14 @@ public class CttrActivity extends SDLActivity implements TouchPadView.Out {
         super.onResume();
         mFront = true;
         feelTilt();
+    }
+
+    @Override
+    protected void onActivityResult(int request, int result, Intent data) {
+        super.onActivityResult(request, result, data);
+        if (result != RESULT_OK || data == null || data.getData() == null) return;
+        if (request == PICK_SAVE_OUT) SaveFile.copyOut(this, data.getData());
+        else if (request == PICK_SAVE_IN) SaveFile.bringIn(this, data.getData());
     }
 
     @Override

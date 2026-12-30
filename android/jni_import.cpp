@@ -27,13 +27,22 @@
 
 #include <cstdio>
 #include <exception>
+#include <cstdint>
 #include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <string>
 #include <system_error>
+#include <vector>
 
 #include "install_files.hpp"
 #include "iso9660.hpp"
 #include "setup_core.hpp"
+
+// runtime/src/iop/sio2.cpp: what is wrong with a card image, "" when nothing is.
+namespace ps2::iop::sio2 {
+std::string card_problem(const std::uint8_t *data, std::size_t size);
+}
 
 namespace {
 
@@ -82,6 +91,24 @@ Java_org_cttrnx_test_SetupActivity_nativeSetupInfo(JNIEnv *env, jobject) {
 JNIEXPORT jstring JNICALL
 Java_org_cttrnx_test_SetupActivity_nativeLastError(JNIEnv *env, jobject) {
     return env->NewStringUTF(g_last_error.c_str());
+}
+
+// CttrActivity.nativeCardProblem: what is wrong with the memory card file
+// at `path` ("" when it is a whole, sound 8 MB card): the runtime's own
+// test, so a card taken here is one the game will take.
+JNIEXPORT jstring JNICALL
+Java_org_cttrnx_test_CttrActivity_nativeCardProblem(JNIEnv *env, jclass, jstring path) {
+    std::string problem;
+    try {
+        std::ifstream in(from_jstring(env, path), std::ios::binary);
+        std::vector<char> data;
+        if (in) data.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+        problem = in.is_open() ? ps2::iop::sio2::card_problem(reinterpret_cast<const std::uint8_t *>(data.data()), data.size())
+                               : "the file cannot be read";
+    } catch (const std::exception &e) {
+        problem = e.what();
+    }
+    return env->NewStringUTF(problem.c_str());
 }
 
 // Verify the image at iso_path and, only if it verifies, install it

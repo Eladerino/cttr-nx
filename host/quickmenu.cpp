@@ -919,6 +919,10 @@ constexpr Entry kDeveloperPage[] = {{Command::none, "RENDERER", "RENDERIZADOR", 
                                     {Command::vu_check, nullptr, nullptr, "", 0}};
 constexpr Entry kInfoPage[] = {{Command::none, "THIS BUILD", "ESTA VERSIÓN", "", 0},
                                {Command::session, nullptr, nullptr, "", 0},
+                               {Command::share_logs, nullptr, nullptr, "", 3},
+                               {Command::none, "YOUR SAVE", "TU PARTIDA", "", 3},
+                               {Command::save_out, nullptr, nullptr, "", 3},
+                               {Command::save_in, nullptr, nullptr, "", 3},
                                {Command::none, "UPDATES", "ACTUALIZACIONES", "", 0},
                                {Command::update_check, nullptr, nullptr, "", 0},
                                {Command::update_later, nullptr, nullptr, "", 0}};
@@ -1061,6 +1065,9 @@ std::string entry_label(Command c, const Values &v, bool quit_armed) {
     case Command::touch_opacity: return tr("Pad opacity", "Opacidad del mando");
     case Command::touch_edit: return tr("Edit layout", "Editar disposición");
     case Command::touch_area: return tr("Stick area", "Zona del stick");
+    case Command::share_logs: return tr("Share logs", "Compartir registros");
+    case Command::save_out: return tr("Copy save out", "Sacar copia de la partida");
+    case Command::save_in: return tr("Bring a save in", "Traer una partida");
     case Command::touch_size: return tr("Button size", "Tamaño de botones");
     case Command::touch_swap: return tr("Swap sides", "Cambiar lados");
     case Command::touch_press: return tr("Vibrate on press", "Vibrar al pulsar");
@@ -1244,6 +1251,9 @@ std::string help_text(Command c) {
     case Command::touch_right: return tr("What a finger on the screen's right side does. Swipe: a drag there works the right stick, for the camera. Stick: a right stick is drawn on the screen. Off: nothing. Applies at once.", "Qué hace un dedo en el lado derecho de la pantalla. Deslizar: arrastrar ahí mueve el stick derecho, para la cámara. Stick: se dibuja un stick derecho en la pantalla. No: nada. Se aplica al momento.");
     case Command::touch_opacity: return tr("How solid the on-screen pad is drawn. Lower lets more of the game show through it. Applies at once.", "Cuán sólido se dibuja el mando en pantalla. Más bajo deja ver más el juego a través de él. Se aplica al momento.");
     case Command::touch_edit: return tr("Move and size the on-screen buttons. The menu closes and the pad's own tools open over the game; Done there brings the game back.", "Mueve y ajusta los botones en pantalla. El menú se cierra y se abren las herramientas del mando sobre el juego; Hecho ahí devuelve el juego.");
+    case Command::share_logs: return tr("Packs the logs of the last three runs and opens the phone's share sheet. They hold what the game did, nothing of the game itself.", "Reúne los registros de las tres últimas partidas y abre el menú de compartir del teléfono. Dicen qué hizo el juego, nada del juego en sí.");
+    case Command::save_out: return tr("Copies your memory card to a file where you choose. CTTR on Switch and PC reads the same file, and so does PCSX2.", "Copia tu tarjeta de memoria a un archivo donde elijas. CTTR en Switch y PC lee el mismo archivo, y PCSX2 también.");
+    case Command::save_in: return tr("Picks a memory card file (.ps2) to play on with, from the next start. The card you have now is kept beside it.", "Elige un archivo de tarjeta de memoria (.ps2) para seguir con él desde el próximo inicio. La tarjeta actual se guarda al lado.");
     case Command::touch_area: return tr("Choose how much of the screen the left stick can start in. The menu closes; drag the sides of the box, then Done.", "Elige en qué parte de la pantalla puede empezar el stick izquierdo. El menú se cierra; arrastra los lados del cuadro y luego Hecho.");
     case Command::touch_size: return tr("How large every on-screen button is. Edit layout sizes them one by one on top of this.", "El tamaño de todos los botones en pantalla. Editar disposición los ajusta uno a uno además de esto.");
     case Command::touch_swap: return tr("Puts the stick on the right and the buttons on the left. Buttons you moved yourself stay where you put them.", "Pone el stick a la derecha y los botones a la izquierda. Los botones que moviste se quedan donde los pusiste.");

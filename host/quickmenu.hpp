@@ -55,6 +55,9 @@ enum class Command {
     touch_opacity,  // how solid the pad is drawn, percent
     touch_edit,     // asks the app to open the pad's layout editor (the menu closes behind it)
     touch_area,     // the same for the area the floating left stick starts in
+    share_logs,     // info page (Android): the last runs' logs to the phone's share sheet
+    save_out,       // info page (Android): a copy of the memory card to a place the player picks
+    save_in,        // info page (Android): a memory card file to play on with, from the next start
     // the rest of the pad's settings, in touch_settings::Id's order (host/touch_settings.hpp)
     touch_size, touch_swap, touch_press, touch_stick, touch_stick_size, touch_follow, touch_hide, touch_swipe_speed, touch_tilt
 };
