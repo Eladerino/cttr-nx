@@ -1,6 +1,7 @@
 // The picture pace's rule (runtime/include/ps2/pace.hpp), no game needed: ninja ps2pacetest && ./ps2pacetest
 // A made-up game is driven through it: it works for a while after each picture, waits for the next vertical blank and shows the
 // next picture there; a hold makes it go on only at the vertical blank the rule names.
+#include "ps2/dma_time.hpp"
 #include "ps2/pace.hpp"
 
 #include <cmath>
@@ -102,6 +103,14 @@ int main() {
     const ps2::pace::Listed *hsx = ps2::pace::listed("SLUS-20592");
     check(hsx && hsx->every == 2, "list: HSX Hypersonic Xtreme (USA) gets one picture every 2 refreshes");
     check(!ps2::pace::listed("SCUS-97481"), "list: God of War II (USA) is not listed");
+
+    // The time graphics transfers take (ps2/dma_time.hpp): the same kind of list, by the same serials.
+    const auto is = [](ps2::dma_time::Costs c, std::uint32_t vif1, std::uint32_t gif) { return c.vif1 == vif1 && c.gif == gif; };
+    const std::string cttr = ps2::pace::serial_of("/data/user/0/game/patched/SLUS_211.91");
+    check(is(ps2::dma_time::pick("", cttr), 120, 16) && is(ps2::dma_time::pick("", "SLES-53439"), 120, 16), "transfers: both Crash Tag Team Racing discs are listed");
+    check(!ps2::dma_time::pick("", "SCUS-97481").on() && !ps2::dma_time::pick("", "").on(), "transfers: another game keeps its free transfers");
+    check(!ps2::dma_time::pick("0", cttr).on() && !ps2::dma_time::pick("0,0", cttr).on(), "transfers: 0 switches a listed game off");
+    check(is(ps2::dma_time::pick("60,8", cttr), 60, 8) && is(ps2::dma_time::pick("60", ""), 60, 0), "transfers: the setting wins over the list");
 
     std::printf("%s\n", g_failed ? "FAILED" : "all passed");
     return g_failed ? 1 : 0;
