@@ -27,10 +27,8 @@ final class TouchPadView extends View implements PadModel.Out {
         void changed(int buttons, float lx, float ly, float rx, float ry, float sx, float sy, boolean swipeHeld);
         /** The pad's menu button was tapped. */
         void menu();
-        /** A tap on glass while the game's menu is up, as fractions of the screen. */
-        void tap(float x, float y);
-        /** A drag on the menu's glass, in row steps. */
-        void scroll(int steps);
+        /** The menu's finger (PadModel.Out). */
+        void pointer(int phase, float x, float y, long ms);
         /** An editor's Done. */
         void editorClosed();
     }
@@ -72,9 +70,10 @@ final class TouchPadView extends View implements PadModel.Out {
         invalidate();
     }
 
-    /** The game's menu is up: glass taps go to it. */
+    /** The game's menu is up: the pad stands aside, and fingers go to it. */
     void setMenu(boolean up) {
         model.setMenu(up);
+        changed();
         invalidate();
     }
 
@@ -134,11 +133,11 @@ final class TouchPadView extends View implements PadModel.Out {
                 break;
             case MotionEvent.ACTION_UP:
             case MotionEvent.ACTION_POINTER_UP:
-                model.up(e.getPointerId(index), e.getX(index), e.getY(index), false);
+                model.up(e.getPointerId(index), e.getX(index), e.getY(index), false, e.getEventTime());
                 break;
             case MotionEvent.ACTION_CANCEL:
                 for (int i = 0; i < e.getPointerCount(); ++i)
-                    model.up(e.getPointerId(i), e.getX(i), e.getY(i), true);
+                    model.up(e.getPointerId(i), e.getX(i), e.getY(i), true, e.getEventTime());
                 break;
             default:
                 return super.onTouchEvent(e);
@@ -170,10 +169,7 @@ final class TouchPadView extends View implements PadModel.Out {
     public void menu() { out.menu(); }
 
     @Override
-    public void tap(float x, float y) { out.tap(x, y); }
-
-    @Override
-    public void scroll(int steps) { out.scroll(steps); }
+    public void pointer(int phase, float x, float y, long ms) { out.pointer(phase, x, y, ms); }
 
     @Override
     public void editorClosed() { out.editorClosed(); }
@@ -192,6 +188,7 @@ final class TouchPadView extends View implements PadModel.Out {
             model.toolSizes(widths, 34 * dp);
             toolsMeasured = true;
         }
+        if (mode == PadModel.PLAY && model.menuUp()) return;
         if (mode == PadModel.EDIT_AREA) drawArea(cv);
         else for (int c = 0; c < PadModel.COUNT; ++c) drawControl(cv, c, mode);
         if (mode == PadModel.PLAY && model.swipeHeld()) drawStick(cv, model.swipeCentreX(), model.swipeCentreY(),

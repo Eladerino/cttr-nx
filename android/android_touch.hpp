@@ -42,8 +42,16 @@ State snapshot();
 // The menu flags, each consumed exactly once by the window thread.
 bool take_menu_button();             // the pad's MENU button: toggle the quick menu
 bool take_menu_back();               // the app's Back while the menu is open: one page back, else close
-bool take_menu_tap(float &fx, float &fy);  // a tap on glass while the menu is open, as fractions of the window
-int take_menu_scroll();                    // drag steps accumulated since the last take (the menu's scroll)
+
+// The finger on the menu while it is open, one event a call and in order: the pad stands aside then, and the first finger down is
+// the menu's until it lifts. False when there is none.
+struct Pointer {
+    enum Phase : int { kDown = 0, kMove = 1, kUp = 2, kCancel = 3 };
+    int phase = kCancel;
+    float x = 0, y = 0;   // fractions of the window
+    double seconds = 0;   // when the finger did it, not when it was taken: a flick's speed is made from it
+};
+bool take_menu_pointer(Pointer &out);
 
 // Whether the quick menu is open, kept by window.cpp's open_menu/close_menu
 // so the app can show the pad's menu face (and route Back) while it is up.

@@ -35,10 +35,9 @@ import java.io.File;
  * in android/android_touch.cpp (whose state host/window.cpp merges into
  * its pad poll, so the game cannot tell the pad from a controller), and
  * a short poll carries the native menu's touch settings down (on/off,
- * what the right side does, opacity), the menu's open state (glass taps
- * go to the menu, and Back becomes the menu's back), and the menu's
- * layout-editor request up. The pad never hides under the menu: this
- * menu is a pad menu, so the pad stays up and drives it.
+ * what the right side does, opacity and the rest), the menu's open state
+ * (the pad stands aside, fingers go to the menu, and Back becomes the
+ * menu's back), and what the menu asks the app to do.
  */
 public class CttrActivity extends SDLActivity implements TouchPadView.Out {
 
@@ -49,8 +48,7 @@ public class CttrActivity extends SDLActivity implements TouchPadView.Out {
     private native void nativeSetTilt(float turn);
     private native void nativeMenuButton();
     private native void nativeMenuBack();
-    private native void nativeMenuTouch(float fx, float fy);
-    private native void nativeMenuScroll(int steps);
+    private native void nativeMenuPointer(int phase, float fx, float fy, long ms);
     private native boolean nativeMenuOpen();
     /** {on, rightMode, opacity, controllerInUse, TouchSettings in its
      *  order..., revision} when the settings changed since `revision`,
@@ -315,16 +313,9 @@ public class CttrActivity extends SDLActivity implements TouchPadView.Out {
     }
 
     @Override
-    public void tap(float x, float y) {
+    public void pointer(int phase, float x, float y, long ms) {
         try {
-            nativeMenuTouch(x, y);
-        } catch (Throwable ignored) {}
-    }
-
-    @Override
-    public void scroll(int steps) {
-        try {
-            nativeMenuScroll(steps);
+            nativeMenuPointer(phase, x, y, ms);
         } catch (Throwable ignored) {}
     }
 

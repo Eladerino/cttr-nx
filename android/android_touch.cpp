@@ -12,6 +12,8 @@
 #include <jni.h>
 
 #include <atomic>
+#include <deque>
+#include <mutex>
 
 namespace {
 
@@ -20,9 +22,8 @@ std::atomic<float> g_lx{0}, g_ly{0}, g_rx{0}, g_ry{0}, g_sx{0}, g_sy{0};
 std::atomic<bool> g_swipe_held{false};
 std::atomic<float> g_tilt{0};
 std::atomic<bool> g_menu_button{false}, g_menu_back{false};
-std::atomic<bool> g_tap{false};
-std::atomic<float> g_tap_x{0}, g_tap_y{0};
-std::atomic<int> g_scroll{0};  // drag steps posted by the pad, taken by the window thread
+std::mutex g_pointer_lock;
+std::deque<android_touch::Pointer> g_pointers;  // posted by the app, taken by the window thread
 std::atomic<bool> g_menu_open{false};
 
 // The published settings and their revision (see the header).
@@ -55,14 +56,13 @@ State snapshot() {
 bool take_menu_button() { return g_menu_button.exchange(false, std::memory_order_acq_rel); }
 bool take_menu_back() { return g_menu_back.exchange(false, std::memory_order_acq_rel); }
 
-bool take_menu_tap(float &fx, float &fy) {
-    if (!g_tap.exchange(false, std::memory_order_acq_rel)) return false;
-    fx = g_tap_x.load(std::memory_order_relaxed);
-    fy = g_tap_y.load(std::memory_order_relaxed);
+bool take_menu_pointer(Pointer &out) {
+    const std::lock_guard<std::mutex> held(g_pointer_lock);
+    if (g_pointers.empty()) return false;
+    out = g_pointers.front();
+    g_pointers.pop_front();
     return true;
 }
-
-int take_menu_scroll() { return g_scroll.exchange(0, std::memory_order_acq_rel); }
 
 void set_menu_open(bool open) { g_menu_open.store(open, std::memory_order_release); }
 bool menu_open() { return g_menu_open.load(std::memory_order_acquire); }
@@ -144,20 +144,15 @@ JNIEXPORT void JNICALL Java_org_cttrnx_test_CttrActivity_nativeMenuBack(JNIEnv *
     g_menu_back.store(true, std::memory_order_release);
 }
 
-// CttrActivity.nativeMenuTouch: a tap on glass (no pad control under it)
-// while the menu is open, as fractions of the window. The window thread
-// gives it the mouse's semantics (select_at, then choose).
-JNIEXPORT void JNICALL Java_org_cttrnx_test_CttrActivity_nativeMenuTouch(JNIEnv *, jclass, jfloat fx, jfloat fy) {
-    g_tap_x.store(fx, std::memory_order_relaxed);
-    g_tap_y.store(fy, std::memory_order_relaxed);
-    g_tap.store(true, std::memory_order_release);
-}
-
-// CttrActivity.nativeMenuScroll: a drag on the menu's glass, in row steps
-// (the pad meters a drag out a step at a time as it travels). The steps add
-// up here until the window thread takes them.
-JNIEXPORT void JNICALL Java_org_cttrnx_test_CttrActivity_nativeMenuScroll(JNIEnv *, jclass, jint steps) {
-    g_scroll.fetch_add(steps, std::memory_order_acq_rel);
+// CttrActivity.nativeMenuPointer: the finger on the menu (android_touch::Pointer::Phase), as fractions of the window, with the
+// event's own time in milliseconds. A row of moves that nobody has taken yet becomes its last one, so a window thread that was
+// held up does not walk through old places.
+JNIEXPORT void JNICALL Java_org_cttrnx_test_CttrActivity_nativeMenuPointer(JNIEnv *, jclass, jint phase, jfloat fx, jfloat fy, jlong ms) {
+    using android_touch::Pointer;
+    const Pointer p{static_cast<int>(phase), fx, fy, static_cast<double>(ms) / 1000.0};
+    const std::lock_guard<std::mutex> held(g_pointer_lock);
+    if (p.phase == Pointer::kMove && !g_pointers.empty() && g_pointers.back().phase == Pointer::kMove) g_pointers.back() = p;
+    else if (g_pointers.size() < 256) g_pointers.push_back(p);
 }
 
 // CttrActivity.nativeMenuOpen: whether the quick menu is up.

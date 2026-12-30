@@ -19,7 +19,8 @@ package org.cttrnx.test;
  * left stick floats: a thumb landing in its area starts it where it lands. The screen's right
  * side, in Swipe mode, is a second floating stick that is never drawn at rest: a drag there
  * anchors it where the drag starts. Glass that is no control's, in no area and not a swipe goes
- * to {@link Out#tap} while the game's menu is up, and nowhere else.
+ * nowhere; while the game's menu is up the whole pad stands aside and the first finger down is the menu's
+ * ({@link Out#pointer}).
  *
  * <p>Buttons are reported in the host's own mask (host/window.cpp's Button bits), because the
  * pad's glyphs are the PS2 buttons themselves: the native seam merges this mask into the pad
@@ -30,10 +31,8 @@ final class PadModel {
     interface Out {
         void buzz();
         void menu();
-        /** A tap on glass while the game's menu is up, as fractions of the screen. */
-        void tap(float x, float y);
-        /** A drag on the menu's glass, in row steps (+ walks down the menu, − up). */
-        void scroll(int steps);
+        /** The menu's finger while the game's menu is up: DOWN, MOVE, UP or CANCEL, as fractions of the screen, and when. */
+        void pointer(int phase, float x, float y, long ms);
         /** An editor's Done. */
         void editorClosed();
     }
@@ -96,6 +95,8 @@ final class PadModel {
 
     /* The editors' buttons. */
     static final int T_SMALLER = 0, T_BIGGER = 1, T_HIDE = 2, T_RESET = 3, T_DONE = 4;
+    /* What the menu's finger did (android_touch::Pointer::Phase). */
+    static final int PRESS = 0, MOVE = 1, LIFT = 2, CANCEL = 3;
     static final int PLAY = 0, EDIT_LAYOUT = 1, EDIT_AREA = 2;
 
     private static final int FREE = -1, ON_STICK = -2, ON_RSTICK = -3, ON_SWIPE = -4, ON_DPAD = -5, GLASS = -6, SLID = -7;
@@ -106,6 +107,7 @@ final class PadModel {
     private float w = 1, h = 1, dp = 1, inL, inR, unit = 1;
     private boolean controls = true;
     private boolean menuUp;
+    private int menuFinger = -1;
     private int rightMode = RIGHT_SWIPE;
     private TouchSettings set = new TouchSettings();
     private int mode = PLAY;
@@ -114,11 +116,7 @@ final class PadModel {
     private final boolean[] hidden = new boolean[COUNT];
 
     private final int[] finger = new int[MAX_FINGERS], on = new int[MAX_FINGERS];
-    private final float[] lastX = new float[MAX_FINGERS], lastY = new float[MAX_FINGERS];
-    /* A glass finger while the menu is up: still a tap until it drags (then it scrolls, a step
-     * of travel at a time, and the tap is spent). dragLeft is the travel not yet stepped out. */
-    private final boolean[] glassTap = new boolean[MAX_FINGERS];
-    private final float[] dragLeft = new float[MAX_FINGERS];
+    private float menuX, menuY;  // where the menu's finger was last reported
     private final TouchStick stick = new TouchStick(), rStick = new TouchStick(), swipe = new TouchStick();
     private int dpadBits;
     private final StickArea area = new StickArea();
@@ -167,8 +165,14 @@ final class PadModel {
         release();
     }
 
-    /** The game's menu is up: glass taps go to it, and the pad stays as its controller. */
-    void setMenu(boolean up) { menuUp = up; }
+    /** The game's menu is up: the pad lets go and stands aside, and the fingers are the menu's. */
+    void setMenu(boolean up) {
+        if (up == menuUp) return;
+        release();
+        menuUp = up;
+    }
+
+    boolean menuUp() { return menuUp; }
 
     /** What the screen's right side does (the native menu's Right side row). */
     void setRightMode(int mode) {
@@ -268,8 +272,8 @@ final class PadModel {
     /** Lets go of everything (the app lost the screen, a menu state changed). */
     void release() {
         java.util.Arrays.fill(finger, FREE);
-        java.util.Arrays.fill(glassTap, false);
-        java.util.Arrays.fill(dragLeft, 0f);
+        if (menuFinger >= 0) out.pointer(CANCEL, 0f, 0f, 0);
+        menuFinger = -1;
         stick.up();
         rStick.up();
         swipe.up();
@@ -317,6 +321,12 @@ final class PadModel {
     void down(int id, float x, float y, long now) {
         if (mode == EDIT_LAYOUT) { editDown(id, x, y); return; }
         if (mode == EDIT_AREA) { areaDown(id, x, y); return; }
+        if (menuUp) {
+            if (menuFinger >= 0) return;  // (one finger works the menu)
+            menuFinger = id;
+            out.pointer(PRESS, x / w, y / h, now);
+            return;
+        }
         final int slot = slotOf(FREE);
         if (slot < 0 || slotOf(id) >= 0) return;
         int c = controlAt(x, y, false);
@@ -335,14 +345,6 @@ final class PadModel {
             c = ON_RSTICK;
         } else if (c >= 0) {
             out.buzz();
-        } else if (menuUp) {
-            // The menu is up and the game is held: the stick's area and the swipe's glass are
-            // not controls here, they are the menu's own surface. A finger there is the menu's —
-            // a tap if it lifts where it landed, a scroll if it drags. Before this, the stick's
-            // area claimed most of the docked board's surface (its left 42% under the board's
-            // own left-hand rows) and the tap never existed; the pad's real controls above still
-            // claim their fingers first, because the pad is also the menu's controller.
-            c = GLASS;
         } else if (controls && !hidden[STICK] && floating() && !stick.held() && inArea(x, y)) {
             stick.down(cx[STICK], cy[STICK], x, y, halfW(STICK), true, w, h);
             c = ON_STICK;
@@ -361,12 +363,6 @@ final class PadModel {
         }
         finger[slot] = id;
         on[slot] = c;
-        lastX[slot] = x;
-        lastY[slot] = y;
-        if (c == GLASS && menuUp) {
-            glassTap[slot] = true;  // the tap is posted at the lift, if the finger never drags
-            dragLeft[slot] = 0f;
-        }
         if (c == ON_DPAD) dpadBits = dpadAt(x, y);
     }
 
@@ -389,28 +385,13 @@ final class PadModel {
     void move(int id, float x, float y, long now) {
         if (mode == EDIT_LAYOUT) { editMove(id, x, y); return; }
         if (mode == EDIT_AREA) { areaMove(id, x); return; }
+        if (menuUp) {
+            if (id == menuFinger && (x != menuX || y != menuY)) out.pointer(MOVE, (menuX = x) / w, (menuY = y) / h, now);
+            return;
+        }
         final int i = slotOf(id);
         if (i < 0) return;
-        final float dy = y - lastY[i];
-        lastX[i] = x;
-        lastY[i] = y;
-        if (on[i] == GLASS && glassTap[i]) {
-            // A drag on the menu's glass scrolls it: a step of travel at a time, the finger's
-            // way (drag up walks the highlight down the rows, as the content follows the finger).
-            // The first step spends the tap: a drag never also chooses what it started on.
-            final float step = 40f * dp;
-            dragLeft[i] += dy;
-            while (dragLeft[i] <= -step) {
-                out.scroll(1);
-                dragLeft[i] += step;
-                glassTap[i] = false;
-            }
-            while (dragLeft[i] >= step) {
-                out.scroll(-1);
-                dragLeft[i] -= step;
-                glassTap[i] = false;
-            }
-        } else if (on[i] == ON_STICK) {
+        if (on[i] == ON_STICK) {
             stick.move(x, y);
         } else if (on[i] == ON_RSTICK) {
             rStick.move(x, y);
@@ -431,17 +412,19 @@ final class PadModel {
         }
     }
 
-    void up(int id, float x, float y, boolean cancelled) {
+    void up(int id, float x, float y, boolean cancelled, long now) {
         if (mode == EDIT_LAYOUT) { editUp(id, x, y, cancelled); return; }
         if (mode == EDIT_AREA) { areaUp(id, x, y, cancelled); return; }
+        if (menuUp) {
+            if (id != menuFinger) return;
+            menuFinger = -1;
+            out.pointer(cancelled ? CANCEL : LIFT, x / w, y / h, now);
+            return;
+        }
         final int i = slotOf(id);
         if (i < 0) return;
         final int was = on[i];
         finger[i] = FREE;
-        if (was == GLASS && glassTap[i]) {
-            glassTap[i] = false;
-            if (!cancelled) out.tap(x / w, y / h);  // it never dragged: the tap, at the lift's place
-        }
         if (was == ON_STICK) {
             stick.up();
         } else if (was == ON_RSTICK) {

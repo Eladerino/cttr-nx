@@ -1302,7 +1302,7 @@ void menu_paint(bool show_again = true) {
             v.key_note = g_key_note;
         }
 #ifdef __ANDROID__
-        g_menu.set_touch_ui(true);  // the Android touch shape: docked Signboard + dropdown pickers
+        g_menu.set_touch_ui(true);  // the touch board (host/touchboard.inl)
 #endif
         g_menu.draw(w, h, v, g_menu_picture);
     } else if (!g_note_text.empty()) {
@@ -2160,13 +2160,11 @@ void menu_dropdown_apply(quickmenu::Command c, int target) {
 
 // The touch pad's menu side, worked in poll() on the window thread (the thread that owns the menu):
 // the flags android_touch holds, nothing more. The pad's MENU button toggles the menu. While it is
-// open the pad is the menu's controller — SPM's app hides its pad under its touch-driven overlay,
-// but this menu is a pad menu, so the pad stays up and its presses do here what a controller's
-// events do in menu_event(), the gate modal included; a tap on glass (no pad control under it) is
-// given the mouse's own semantics (select_at, then choose). Held directions repeat through
-// menu_repeat_tick(), whose scan reads the touch state as well.
+// open the pad stands aside, as in SPM and Encore, and every finger is the board's (Menu::touch).
+// What is left below for the pad's own buttons covers a press that was on its way as the menu opened.
 void touch_menu_tick() {
     static std::uint32_t prev = 0;  // the touch buttons at the last pass, for the edges
+    bool touched = false;           // the board needs painting once for all the finger did since
     if (android_touch::take_menu_button()) {
         if (g_menu.is_open()) close_menu("the touch pad's menu button");
         else open_menu("the touch pad's menu button");
@@ -2178,37 +2176,30 @@ void touch_menu_tick() {
         } else if (g_menu.back()) menu_paint();
         else close_menu("the app's Back button");
     }
-    float fx = 0, fy = 0;
-    if (android_touch::take_menu_tap(fx, fy) && g_menu.is_open() && !g_menu.modal_open() && !g_menu.capturing()) {
+    // The finger on the board. The menu says what it did (Menu::touch); carrying it out is this side's, by the same calls a
+    // controller's buttons make. Whatever is left when the menu closes belongs to nobody.
+    android_touch::Pointer finger;
+    while (android_touch::take_menu_pointer(finger)) {
+        if (!g_menu.is_open()) continue;
         int w = 0, h = 0;
         window_pixels(w, h);
-        const int tx = static_cast<int>(fx * w), ty = static_cast<int>(fy * h);
-        if (g_menu.dropdown_open()) {
-            const int picked = g_menu.dropdown_tap(tx, ty);
-            if (picked >= 0) menu_dropdown_apply(g_menu.dropdown_command(), picked);
-            else if (picked == -2) {  // a tap outside the picker closes it, nothing chosen
-                g_menu.dropdown_cancel();
-                menu_paint();
-            }
-        } else if (g_menu.select_at(tx, ty)) {
-            if (g_menu.dropdown_begin()) menu_paint();  // a list row opens its picker instead of cycling
-            else menu_command(g_menu.choose(), 1);
-        } else if (tx < g_menu_picture.x || tx >= g_menu_picture.x + g_menu_picture.width || ty < g_menu_picture.y ||
-                   ty >= g_menu_picture.y + g_menu_picture.height) {
-            close_menu("a tap outside the menu");  // a miss inside the board's own frame is nothing; a tap on the game beside it puts the menu away
+        const quickmenu::Menu::TouchAct act =
+            g_menu.touch(static_cast<quickmenu::Menu::TouchPhase>(finger.phase), finger.x * w, finger.y * h, finger.seconds);
+        if (act.close) {
+            close_menu("a tap on the cross or beside the board");
+            continue;
         }
-    }
-    if (const int steps = android_touch::take_menu_scroll(); steps && g_menu.is_open() && !g_menu.modal_open() && !g_menu.capturing()) {
-        // A drag on the menu's glass, in row steps from the pad: the highlight walks (and the rows pane
-        // scrolls with it, as a held direction would), or the picker's highlight while it is open. A wild
-        // fling is cut to eight steps a tick; the pad meters the rest out as the drag continues.
-        const int dir = steps > 0 ? 1 : -1, count = std::min(std::abs(steps), 8);
-        for (int n = 0; n < count; ++n) {
-            if (g_menu.dropdown_open()) g_menu.dropdown_move(dir);
-            else g_menu.move(dir);
+        if (act.answer) {
+            if (act.answer > 0) menu_gate_choose();
+            else menu_gate_cancel();
+            continue;
         }
-        menu_paint();
+        if (act.paged) maybe_cheat_gate();
+        if (act.pick >= 0) menu_dropdown_apply(act.command, act.pick);
+        else if (act.command != quickmenu::Command::none) menu_command(act.command, act.step);
+        if (act.repaint && g_menu.is_open()) touched = true;
     }
+    if (touched) menu_paint();
     if (!g_menu.is_open()) {
         prev = 0;
         return;

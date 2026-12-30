@@ -123,7 +123,7 @@ drawn fruit in its place when it is not there. The mouse picks the row under the
 The same game runs as an app on a 64-bit Android phone (Android 8 or newer, with a Vulkan driver). It is in testing: there is no download, and it is built from source with your own disc (`scripts/build-android.sh`, then `scripts/build-apk.sh`).
 
 - **Setup is on the phone.** The app asks for your own disc image (US version), checks it, and copies it in. That needs about as much free space as the disc image, and can be cancelled.
-- **Controls.** An on-screen PlayStation pad, or any controller Android knows; the pad steps aside while one is connected. In the menu, CONTROLLER has the pad's size, opacity, sides, the left stick (floating or fixed), what the right side does, and Tilt to steer. Edit layout moves, sizes and hides each button. With no controller, the phone itself vibrates.
+- **Controls.** An on-screen PlayStation pad, or any controller Android knows; the pad steps aside while one is connected. The menu opens at the side of the screen and is made for fingers. Its TOUCH tab has the pad's size, opacity, sides, the left stick (floating or fixed), what the right side does, and Tilt to steer. Edit layout moves, sizes and hides each button. With no controller, the phone itself vibrates.
 - **Your save.** INFO in the menu copies the memory card out to a file, or brings one in. It is the same `memcard.ps2` the Switch and PC versions use.
 - **When something goes wrong.** Share logs, on the same page, packs the logs of the last three runs.
 

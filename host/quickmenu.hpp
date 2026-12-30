@@ -174,17 +174,27 @@ public:
     Command cheat_armed_cmd() const { return cheat_armed_; }  // the progress row armed for its second press, or none
     void return_to_previous_page();  // GO BACK from the gate modal: back to the page stepped from
     void draw(int window_width, int window_height, const Values &values, Picture &out);
-    // --- the Android touch shape (set by the window on Android only): the Signboard docks to the
-    // left of the screen instead of taking it over, and choice rows with a real list of values open
-    // a dropdown picker instead of cycling. Never set on Switch or desktop, where nothing changes.
+    // --- the touch board (set by the window on Android only, host/touchboard.inl): the Signboard's look on a board of its own at
+    // the right of the screen, sized for fingers, with the game still in sight beside it. A controller works it too. Choice rows with
+    // a real list of values open a picker. Never set on Switch or desktop, where nothing changes.
     void set_touch_ui(bool on) { touch_ui_ = on; }
+    enum class TouchPhase { down, move, up, cancel };
+    struct TouchAct {               // what a finger did, for the window to carry out
+        bool repaint = false;       // the board looks different now
+        bool close = false;         // the cross, or the game beside the board
+        bool paged = false;         // another tab opened
+        int answer = 0;             // the question's button: 1 confirm, -1 cancel (its focus is on that button)
+        Command command = Command::none;  // a row's command to run,
+        int step = 0;               // this way,
+        int pick = -1;              // or, for a pick from a row's list, the value chosen
+    };
+    TouchAct touch(TouchPhase phase, float x, float y, double seconds);  // one finger, in window pixels; seconds from any clock
     bool dropdown_open() const { return dropdown_.open; }
     Command dropdown_command() const { return dropdown_.cmd; }
     bool dropdown_begin();          // open the picker for the highlighted row; false when the row has none
     void dropdown_move(int delta);  // Up/Down inside the picker
     int dropdown_pick();            // choose the highlighted option: closes, returns its index (-1 when closed)
     void dropdown_cancel();         // close without choosing
-    int dropdown_tap(int x, int y); // a tap while the picker is open (window px): the picked index, -1 for a miss inside, -2 for a tap outside (cancel), -3 when closed
     // True while a motion (the opening fade, the highlight gliding to a new row, a page change) has not settled: the window
     // draws the panel again on its next pass until it has.
     bool animating() const;
@@ -199,7 +209,11 @@ private:
     int selected_per_page_[7] = {};  // remembered focus row per tab page (game..cheats, polish #3); reset by open()
     bool quit_armed_ = false;  // Quit was chosen once; the next Enter ends the game, anything else takes it back
     Command cheat_armed_ = Command::none;  // a progress cheat row was chosen once; the next Enter fires it (Quit-arm pattern)
+#if defined(__ANDROID__) || defined(QM_PREVIEW_ANDROID)
+    enum class Page { game, video, touch, pad, cheats, info, keys } page_ = Page::game;
+#else
     enum class Page { game, display, graphics, controller, developer, info, cheats, keys } page_ = Page::game;
+#endif
     Page prev_page_ = Page::game;  // the page stepped from (the gate modal's GO BACK target)
     Page keys_parent_ = Page::game;  // the page the keys page was opened from, for back()
     int main_selected_ = 0;    // the opening page's highlight while the keys page is shown
@@ -208,7 +222,7 @@ private:
     bool capturing_ = false;
     bool defaults_armed_ = false;  // "Put back the default keys" was chosen once
     void fit();                // scrolls the keys page so that the highlighted line is shown
-    int page_index() const { return static_cast<int>(page_); }  // the tab pages are 0..6 in enum order; keys is 7
+    int page_index() const { return static_cast<int>(page_); }  // the tab pages come first, in enum order
     int count() const;         // lines that can be highlighted on the current page
     void draw_keys(int window_width, int window_height, const Values &values, Picture &out);
     // Centred modal widget (design report #18): the dialog state, and the draw call used by Menu::draw().
@@ -232,14 +246,31 @@ private:
     double opened_at_ = 0.0, page_at_ = 0.0, drawn_at_ = 0.0;
     int band_page_ = -1;
     int scroll_ = 0;  // rows pane: the first content pixel shown, when a page is taller than its pane
-    bool touch_ui_ = false;  // the Android touch shape (dock + dropdown); see set_touch_ui
+    bool touch_ui_ = false;  // the touch board; see set_touch_ui
+    void draw_touchboard(int window_width, int window_height, const Values &values, Picture &out);
+    struct Finger {
+        enum class On { outside, board, list, row, less, more, tab, close, option, yes, no } on = On::outside;
+        bool down = false, dragging = false;
+        bool spent = false;              // it only stopped a running list
+        int index = 0, side = 0;         // which row, tab or value; -1 and 1 on a value's arrows
+        float x0 = 0, y0 = 0, last_y = 0;
+        double last_t = 0, list0 = 0, drag_speed = 0;
+        double speed = 0, ran_at = 0;    // the list running on after a flick, units a second
+    };
+    Finger finger_;
+    struct Area {                        // what the last drawing put where, window pixels
+        Finger::On on;
+        int index;
+        float x0, y0, x1, y1;
+    };
+    std::vector<Area> areas_;
+    double list_at_ = 0, unit_ = 1;      // the list's first unit shown; window pixels in a unit
+    bool show_selected_ = false;         // the highlight moved by a controller: scroll to it
     struct Dropdown {
         bool open = false;
         Command cmd = Command::none;
         std::vector<std::string> options;
         int index = 0;                    // the highlighted option
-        int x = 0, y = 0, w = 0, h = 0;   // where the last drawing put the picker, window px
-        int row_h = 1;                    // one option's height in that drawing, window px
     };
     Dropdown dropdown_;
 };

@@ -14,3 +14,5 @@ if [ -n "${SDL2_INCLUDE:-}" ]; then flags=(-I"$SDL2_INCLUDE"); else read -ra fla
 java -cp "$out" org.cttrnx.test.TouchPadTest table >"$out/app.txt"
 diff "$out/native.txt" "$out/app.txt" || { echo "host/touch_settings.hpp and TouchSettings.java differ" >&2; exit 1; }
 echo "touch settings: the app and the menu agree"
+"${CXX:-c++}" -O2 -std=c++20 -w -DQM_PREVIEW_ANDROID -Ihost -Iruntime/include "${flags[@]}" tests/android/touch_menu.cpp host/quickmenu.cpp -o "$out/menu"
+"$out/menu" "$@"  # a folder as the script's argument gets pictures of the tabs

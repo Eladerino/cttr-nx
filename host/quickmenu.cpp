@@ -850,11 +850,9 @@ struct Entry {
     const char *head;     // a section head's text, or nullptr for an entry
     const char *head_es;  // the same, in Spanish
     const char *key;      // the desktop program's key for the same thing, shown as a small keycap (not on Switch)
-    int where;            // 0 everywhere, 1 not on Switch (desktop and Android), 2 Switch only, 3 Android only;
-                          // page_rows() carries the two Android exceptions (the prompts row shows there too,
-                          // and Full screen / Change keys never do)
+    int where;            // 0 everywhere, 1 not on Switch, 2 Switch only (Android has pages of its own, below)
 };
-constexpr Entry kGamePage[] = {{Command::none, "PLAY", "PARTIDA", "", 0},
+[[maybe_unused]] constexpr Entry kGamePage[] = {{Command::none, "PLAY", "PARTIDA", "", 0},
                                {Command::resume, nullptr, nullptr, "F1", 0},
                                {Command::save, nullptr, nullptr, "F5", 0},
                                {Command::load, nullptr, nullptr, "F8", 0},
@@ -865,7 +863,7 @@ constexpr Entry kGamePage[] = {{Command::none, "PLAY", "PARTIDA", "", 0},
                                {Command::none, "MENU", "MENÚ", "", 0},
                                {Command::menu_language, nullptr, nullptr, "", 0},
                                {Command::menu_style, nullptr, nullptr, "", 0}};
-constexpr Entry kDisplayPage[] = {{Command::none, "SCREEN", "PANTALLA", "", 0},
+[[maybe_unused]] constexpr Entry kDisplayPage[] = {{Command::none, "SCREEN", "PANTALLA", "", 0},
                                   {Command::widescreen, nullptr, nullptr, "", 0},
                                   {Command::fullscreen, nullptr, nullptr, "F11", 1},
                                   {Command::pace, nullptr, nullptr, "", 0},
@@ -873,7 +871,7 @@ constexpr Entry kDisplayPage[] = {{Command::none, "SCREEN", "PANTALLA", "", 0},
                                   {Command::none, "PICTURE", "IMAGEN", "", 1},
                                   {Command::look, nullptr, nullptr, "F2", 1},
                                   {Command::deinterlace, nullptr, nullptr, "", 1}};
-constexpr Entry kGraphicsPage[] = {{Command::none, "HARDWARE", "HARDWARE", "", 2},
+[[maybe_unused]] constexpr Entry kGraphicsPage[] = {{Command::none, "HARDWARE", "HARDWARE", "", 2},
                                    {Command::gpu_clock, nullptr, nullptr, "", 2},
                                    {Command::none, "RESOLUTION", "RESOLUCIÓN", "", 1},
                                    {Command::scale, nullptr, nullptr, "", 1},
@@ -883,32 +881,15 @@ constexpr Entry kGraphicsPage[] = {{Command::none, "HARDWARE", "HARDWARE", "", 2
                                    {Command::decode, nullptr, nullptr, "", 0}};
 // CONTROLLER rows are live: menu_command() updates g_keys and rewrites keys.ini at once, and the pad path reads g_keys every
 // poll. Vibration is live too (config.txt keeps it); the button prompts are read from the disc as the game starts.
-constexpr Entry kControllerPage[] = {{Command::none, "STICKS", "STICKS", "", 0},
+[[maybe_unused]] constexpr Entry kControllerPage[] = {{Command::none, "STICKS", "STICKS", "", 0},
                                      {Command::deadzone, nullptr, nullptr, "", 0},
                                      {Command::invert, nullptr, nullptr, "", 0},
                                      {Command::none, "BUTTONS", "BOTONES", "", 0},
                                      {Command::button_layout, nullptr, nullptr, "", 1},
                                      {Command::prompts, nullptr, nullptr, "", 2},
                                      {Command::rumble, nullptr, nullptr, "", 0},
-                                     {Command::change_keys, nullptr, nullptr, "", 1},
-                                     {Command::none, "TOUCH", "TÁCTIL", "", 3},
-                                     {Command::touch_on, nullptr, nullptr, "", 3},
-                                     {Command::touch_size, nullptr, nullptr, "", 3},
-                                     {Command::touch_opacity, nullptr, nullptr, "", 3},
-                                     {Command::touch_swap, nullptr, nullptr, "", 3},
-                                     {Command::touch_press, nullptr, nullptr, "", 3},
-                                     {Command::touch_edit, nullptr, nullptr, "", 3},
-                                     {Command::none, "TOUCH STEERING", "DIRECCIÓN TÁCTIL", "", 3},
-                                     {Command::touch_stick, nullptr, nullptr, "", 3},
-                                     {Command::touch_stick_size, nullptr, nullptr, "", 3},
-                                     {Command::touch_follow, nullptr, nullptr, "", 3},
-                                     {Command::touch_hide, nullptr, nullptr, "", 3},
-                                     {Command::touch_area, nullptr, nullptr, "", 3},
-                                     {Command::touch_tilt, nullptr, nullptr, "", 3},
-                                     {Command::none, "TOUCH CAMERA", "CÁMARA TÁCTIL", "", 3},
-                                     {Command::touch_right, nullptr, nullptr, "", 3},
-                                     {Command::touch_swipe_speed, nullptr, nullptr, "", 3}};
-constexpr Entry kDeveloperPage[] = {{Command::none, "RENDERER", "RENDERIZADOR", "", 0},
+                                     {Command::change_keys, nullptr, nullptr, "", 1}};
+[[maybe_unused]] constexpr Entry kDeveloperPage[] = {{Command::none, "RENDERER", "RENDERIZADOR", "", 0},
                                     {Command::renderer, nullptr, nullptr, "", 0},
                                     {Command::none, "DIAGNOSTICS", "DIAGNÓSTICO", "", 0},
                                     {Command::gpu_stat, nullptr, nullptr, "", 0},
@@ -917,12 +898,8 @@ constexpr Entry kDeveloperPage[] = {{Command::none, "RENDERER", "RENDERIZADOR", 
                                     {Command::none, "VU1", "VU1", "", 0},
                                     {Command::vu_interp, nullptr, nullptr, "", 0},
                                     {Command::vu_check, nullptr, nullptr, "", 0}};
-constexpr Entry kInfoPage[] = {{Command::none, "THIS BUILD", "ESTA VERSIÓN", "", 0},
+[[maybe_unused]] constexpr Entry kInfoPage[] = {{Command::none, "THIS BUILD", "ESTA VERSIÓN", "", 0},
                                {Command::session, nullptr, nullptr, "", 0},
-                               {Command::share_logs, nullptr, nullptr, "", 3},
-                               {Command::none, "YOUR SAVE", "TU PARTIDA", "", 3},
-                               {Command::save_out, nullptr, nullptr, "", 3},
-                               {Command::save_in, nullptr, nullptr, "", 3},
                                {Command::none, "UPDATES", "ACTUALIZACIONES", "", 0},
                                {Command::update_check, nullptr, nullptr, "", 0},
                                {Command::update_later, nullptr, nullptr, "", 0}};
@@ -941,16 +918,84 @@ constexpr Entry kCheatsPage[] = {{Command::none, "WARNINGS", "ADVERTENCIAS", "",
                                  {Command::cheat_dieoramas, nullptr, nullptr, "", 0},
                                  {Command::cheat_vehicles, nullptr, nullptr, "", 0},
                                  {Command::cheat_psp, nullptr, nullptr, "", 0}};
+// Android's own pages: the same rows, sorted for a phone (the picture on one page, the screen's buttons on another, a controller on a
+// third, the testing rows at the end of INFO), and no Menu look row: the touch board is the only look there.
+[[maybe_unused]] constexpr Entry kPhoneGame[] = {{Command::none, "PLAY", "PARTIDA", "", 0},
+                                {Command::resume, nullptr, nullptr, "", 0},
+                                {Command::save, nullptr, nullptr, "", 0},
+                                {Command::load, nullptr, nullptr, "", 0},
+                                {Command::quit, nullptr, nullptr, "", 0},
+                                {Command::none, "SOUND", "SONIDO", "", 0},
+                                {Command::audio_stretch, nullptr, nullptr, "", 0},
+                                {Command::reverb, nullptr, nullptr, "", 0},
+                                {Command::none, "MENU", "MENÚ", "", 0},
+                                {Command::menu_language, nullptr, nullptr, "", 0}};
+[[maybe_unused]] constexpr Entry kPhoneVideo[] = {{Command::none, "SPEED", "VELOCIDAD", "", 0},
+                                 {Command::pace, nullptr, nullptr, "", 0},
+                                 {Command::scale, nullptr, nullptr, "", 0},
+                                 {Command::fps_overlay, nullptr, nullptr, "", 0},
+                                 {Command::none, "PICTURE", "IMAGEN", "", 0},
+                                 {Command::widescreen, nullptr, nullptr, "", 0},
+                                 {Command::look, nullptr, nullptr, "", 0},
+                                 {Command::sharp_2d, nullptr, nullptr, "", 0},
+                                 {Command::deinterlace, nullptr, nullptr, "", 0},
+                                 {Command::mipmaps, nullptr, nullptr, "", 0},
+                                 {Command::decode, nullptr, nullptr, "", 0}};
+[[maybe_unused]] constexpr Entry kPhoneTouch[] = {{Command::none, "BUTTONS", "BOTONES", "", 0},
+                                 {Command::touch_on, nullptr, nullptr, "", 0},
+                                 {Command::touch_size, nullptr, nullptr, "", 0},
+                                 {Command::touch_opacity, nullptr, nullptr, "", 0},
+                                 {Command::touch_edit, nullptr, nullptr, "", 0},
+                                 {Command::touch_swap, nullptr, nullptr, "", 0},
+                                 {Command::touch_press, nullptr, nullptr, "", 0},
+                                 {Command::none, "STEERING", "DIRECCIÓN", "", 0},
+                                 {Command::touch_stick, nullptr, nullptr, "", 0},
+                                 {Command::touch_stick_size, nullptr, nullptr, "", 0},
+                                 {Command::touch_follow, nullptr, nullptr, "", 0},
+                                 {Command::touch_hide, nullptr, nullptr, "", 0},
+                                 {Command::touch_area, nullptr, nullptr, "", 0},
+                                 {Command::touch_tilt, nullptr, nullptr, "", 0},
+                                 {Command::none, "CAMERA", "CÁMARA", "", 0},
+                                 {Command::touch_right, nullptr, nullptr, "", 0},
+                                 {Command::touch_swipe_speed, nullptr, nullptr, "", 0}};
+[[maybe_unused]] constexpr Entry kPhonePad[] = {{Command::none, "BUTTONS", "BOTONES", "", 0},
+                               {Command::button_layout, nullptr, nullptr, "", 0},
+                               {Command::prompts, nullptr, nullptr, "", 0},
+                               {Command::rumble, nullptr, nullptr, "", 0},
+                               {Command::none, "STICKS", "STICKS", "", 0},
+                               {Command::deadzone, nullptr, nullptr, "", 0},
+                               {Command::invert, nullptr, nullptr, "", 0}};
+[[maybe_unused]] constexpr Entry kPhoneInfo[] = {{Command::none, "THIS BUILD", "ESTA VERSIÓN", "", 0},
+                                {Command::session, nullptr, nullptr, "", 0},
+                                {Command::share_logs, nullptr, nullptr, "", 0},
+                                {Command::none, "YOUR SAVE", "TU PARTIDA", "", 0},
+                                {Command::save_out, nullptr, nullptr, "", 0},
+                                {Command::save_in, nullptr, nullptr, "", 0},
+                                {Command::none, "UPDATES", "ACTUALIZACIONES", "", 0},
+                                {Command::update_check, nullptr, nullptr, "", 0},
+                                {Command::update_later, nullptr, nullptr, "", 0},
+                                {Command::none, "FOR TESTING", "PARA PRUEBAS", "", 0},
+                                {Command::renderer, nullptr, nullptr, "", 0},
+                                {Command::gpu_stat, nullptr, nullptr, "", 0},
+                                {Command::raster_skip, nullptr, nullptr, "", 0},
+                                {Command::dec_stat, nullptr, nullptr, "", 0},
+                                {Command::vu_interp, nullptr, nullptr, "", 0},
+                                {Command::vu_check, nullptr, nullptr, "", 0}};
 struct PageTable {
     const char *tab, *tab_es;
     const Entry *rows;
     int count;
 };
 #define QM_PAGE(t, es, a) {t, es, a, static_cast<int>(sizeof(a) / sizeof(a[0]))}
+#if defined(__ANDROID__) || defined(QM_PREVIEW_ANDROID)  // the order is Menu::Page's
+constexpr PageTable kPages[] = {QM_PAGE("GAME", "JUEGO", kPhoneGame), QM_PAGE("VIDEO", "VÍDEO", kPhoneVideo), QM_PAGE("TOUCH", "TÁCTIL", kPhoneTouch),
+                                QM_PAGE("PAD", "MANDO", kPhonePad),   QM_PAGE("CHEATS", "TRUCOS", kCheatsPage), QM_PAGE("INFO", "INFO", kPhoneInfo)};
+#else
 constexpr PageTable kPages[] = {QM_PAGE("GAME", "JUEGO", kGamePage),           QM_PAGE("DISPLAY", "PANTALLA", kDisplayPage),
                                 QM_PAGE("GRAPHICS", "GRÁFICOS", kGraphicsPage), QM_PAGE("CONTROLLER", "MANDO", kControllerPage),
                                 QM_PAGE("DEVELOPER", "DESARROLLO", kDeveloperPage), QM_PAGE("INFO", "INFO", kInfoPage),
                                 QM_PAGE("CHEATS", "TRUCOS", kCheatsPage)};
+#endif
 #undef QM_PAGE
 constexpr int kPageCount = static_cast<int>(sizeof(kPages) / sizeof(kPages[0]));
 
@@ -963,12 +1008,10 @@ std::vector<Entry> page_rows(int page, const Values &v) {
     for (int r = 0; r < t.count; ++r) {
         const Entry &e = t.rows[r];
         if (e.where == 1 && kConsole) continue;
-        if (e.where == 2 && !kConsole && !(kAndroid && e.cmd == Command::prompts)) continue;  // the prompts row is Android's too
-        if (e.where == 3 && !kAndroid) continue;
+        if (e.where == 2 && !kConsole) continue;
         // rows that do nothing the way the pad is set now stay out of the way
         if ((e.cmd == Command::touch_follow || e.cmd == Command::touch_hide || e.cmd == Command::touch_area) && v.touch_more[touch_settings::kStick] != 0) continue;
         if (e.cmd == Command::touch_swipe_speed && v.touch_right != 0) continue;
-        if (kAndroid && (e.cmd == Command::fullscreen || e.cmd == Command::change_keys)) continue;  // no window to fill, no keyboard to remap
         if (e.cmd == Command::update_check && v.update_label.empty()) continue;
         if (e.cmd == Command::update_later && (v.update_label.empty() || !v.update_later_on)) continue;
         out.push_back(e);
@@ -1123,7 +1166,9 @@ std::string entry_value(Command c, const Values &v) {
         const int n = v.invert >= 0 && v.invert <= 3 ? v.invert : 0;
         return spanish() ? kEs[n] : kEn[n];
     }
-    case Command::button_layout: return v.button_layout == 1 ? tr("PlayStation positions", "Posiciones PlayStation") : tr("Switch labels", "Letras de Switch");
+    case Command::button_layout:
+        if (kAndroid) return v.button_layout == 1 ? tr("By position", "Por posición") : tr("By label", "Por letra");
+        return v.button_layout == 1 ? tr("PlayStation positions", "Posiciones PlayStation") : tr("Switch labels", "Letras de Switch");
     case Command::pace: return v.pace == "60" ? tr("Double 60", "Dobles 60") : tr("Native 30", "Nativos 30");
     case Command::renderer: return v.renderer_gpu ? "GPU" : tr("CPU software", "CPU por programa");
     case Command::gpu_clock: return v.gpu_mhz.empty() ? std::string(tr("System", "Sistema")) : v.gpu_mhz + " MHz";
@@ -1225,7 +1270,9 @@ std::string help_text(Command c) {
     case Command::resume: return tr("Back to the game. Nothing is changed.", "Vuelve al juego. No se cambia nada.");
     case Command::save: return tr("Saves a snapshot of this exact moment to the one quick save slot, replacing what was there.", "Guarda una instantánea de este momento en el único hueco de guardado rápido, sustituyendo lo que había.");
     case Command::load: return tr("Goes back to the quick save. Anything since then that the game has not saved is lost.", "Vuelve al guardado rápido. Se pierde lo que el juego no haya guardado desde entonces.");
-    case Command::quit: return tr("Writes the memory card and closes the game. Press A twice to confirm.", "Escribe la tarjeta de memoria y cierra el juego. Pulsa A dos veces para confirmar.");
+    case Command::quit:
+        if (kAndroid) return tr("Writes the memory card and closes the game. It asks once more before it does.", "Escribe la tarjeta de memoria y cierra el juego. Pregunta una vez antes de hacerlo.");
+        return tr("Writes the memory card and closes the game. Press A twice to confirm.", "Escribe la tarjeta de memoria y cierra el juego. Pulsa A dos veces para confirmar.");
     case Command::reverb: return tr("The echo the game adds to its sound. Off sounds drier, with no echo in big rooms.", "El eco que el juego añade al sonido. Sin él suena más seco, sin eco en las salas grandes.");
     case Command::audio_stretch: return tr("When the game runs below full speed, its sound is slowed to match at the same pitch. Off plays it as it comes, with short gaps instead.", "Cuando el juego va por debajo de su velocidad, el sonido se ralentiza al mismo tono. Sin esto suena tal cual, con pequeños cortes.");
     case Command::menu_language: return tr("The language of this menu. The game's own text does not change.", "El idioma de este menú. Los textos del juego no cambian.");
@@ -1237,14 +1284,18 @@ std::string help_text(Command c) {
     case Command::pace: return tr("Native 30 is the game's own speed and the safe choice. Double 60 runs the game twice as often and needs twice the work.", "Nativos 30 es la velocidad del juego y la opción segura. Dobles 60 lo ejecuta el doble de veces y necesita el doble de trabajo.");
     case Command::fps_overlay: return tr("Shows the frame rate in the top left corner while you play. Applies at once.", "Muestra los fotogramas en la esquina superior izquierda mientras juegas. Se aplica al momento.");
     case Command::deinterlace: return tr("Smooths interlaced pictures by blending their two fields.", "Suaviza las imágenes entrelazadas mezclando sus dos campos.");
-    case Command::renderer: return tr("GPU draws with the deko3d painter. CPU software is the compatibility fallback: complete, and much slower.", "La GPU dibuja con el pintor deko3d. CPU por programa es la alternativa de compatibilidad: completa, y mucho más lenta.");
+    case Command::renderer:
+        if (kAndroid) return tr("GPU draws with the phone's graphics chip. CPU software is the fallback for testing: complete, and far too slow to play.", "La GPU dibuja con el chip gráfico del teléfono. CPU por programa es para pruebas: completa, y demasiado lenta para jugar.");
+        return tr("GPU draws with the deko3d painter. CPU software is the compatibility fallback: complete, and much slower.", "La GPU dibuja con el pintor deko3d. CPU por programa es la alternativa de compatibilidad: completa, y mucho más lenta.");
     case Command::scale: return tr("The inner resolution. 1x is the safe value; each step costs a lot of GPU time.", "La resolución interna. 1x es el valor seguro; cada paso cuesta mucho tiempo de GPU.");
     case Command::mipmaps: return tr("Smaller copies of textures for things far away, which keeps distant ground from shimmering.", "Copias pequeñas de las texturas para lo lejano, para que el suelo a lo lejos no parpadee.");
     case Command::sharp_2d: return tr("How sharp text and menus look when the picture is enlarged.", "Cómo de nítidos se ven los textos y menús al ampliar la imagen.");
     case Command::decode: return tr("Decodes textures ahead of time on the GPU. Off is for testing.", "Decodifica las texturas por adelantado en la GPU. Apagado es para pruebas.");
     case Command::gpu_clock: return tr("The GPU clock, applied at once and kept for the next start. System leaves it alone, so the console or an overclock tool decides. A number holds that clock while the game runs, over any overclock tool. Memory is never touched.", "El reloj de la GPU, se aplica al momento y se guarda para el próximo inicio. Sistema no lo toca, así decide la consola o una herramienta de overclock. Un número mantiene ese reloj mientras el juego corre, por encima de cualquier herramienta de overclock. La memoria nunca se toca.");
     case Command::invert: return tr("Turns the right stick round, left-right, up-down or both.", "Invierte el stick derecho: horizontal, vertical o ambos.");
-    case Command::button_layout: return tr("PlayStation positions: B is Cross, A Circle, Y Square, X Triangle, where a PlayStation pad has them. Switch labels: A is Cross. The game's button prompts follow at once.", "Posiciones PlayStation: B es Cruz, A Círculo, Y Cuadrado, X Triángulo, como en un mando de PlayStation. Letras de Switch: A es Cruz. Los iconos de botones del juego cambian al momento.");
+    case Command::button_layout:
+        if (kAndroid) return tr("For a controller. By position: B is Cross, A Circle, Y Square, X Triangle. By label: A is Cross. The game's button prompts follow at once.", "Para un mando. Por posición: B es Cruz, A Círculo, Y Cuadrado, X Triángulo. Por letra: A es Cruz. Los iconos del juego cambian al momento.");
+        return tr("PlayStation positions: B is Cross, A Circle, Y Square, X Triangle, where a PlayStation pad has them. Switch labels: A is Cross. The game's button prompts follow at once.", "Posiciones PlayStation: B es Cruz, A Círculo, Y Cuadrado, X Triángulo, como en un mando de PlayStation. Letras de Switch: A es Cruz. Los iconos de botones del juego cambian al momento.");
     case Command::prompts: return tr("Shows Switch buttons in the game's own menus. Off brings back the PlayStation ones.", "Muestra botones de Switch en los menús del juego. Sin esto vuelven los de PlayStation.");
     case Command::rumble: return tr("Controller vibration when the game asks for it. Applies at once.", "La vibración del mando cuando el juego la pide. Se aplica al momento.");
     case Command::touch_on: return tr("The on-screen pad. Off hides it; its menu button stays, so this menu can always be opened. Applies at once.", "El mando en pantalla. Sin esto se oculta; su botón de menú se queda, así este menú siempre se puede abrir. Se aplica al momento.");
@@ -1376,7 +1427,7 @@ constexpr double kRailY = kBY0 + 80;
 constexpr double kMargin = 40;                                     // room round the board for shadows and the tyre
 constexpr int kUnitsW = 608, kUnitsH = 345;                        // panel size in font px (board + margins) / 2
 // Tab tilts in degrees, counter-clockwise, one per page: fixed so the tabs hang the same way every time.
-constexpr double kTabTilt[kPageCount] = {-0.88, -0.63, 1.36, -0.58, -0.97, 1.1, 0.8};  // GAME .. INFO, CHEATS
+constexpr double kTabTilt[7] = {-0.88, -0.63, 1.36, -0.58, -0.97, 1.1, 0.8};  // GAME .. INFO, CHEATS
 
 inline std::uint32_t with_alpha(std::uint32_t c, int a) { return (c & 0x00FFFFFFu) | static_cast<std::uint32_t>(a) << 24; }
 
@@ -2058,6 +2109,8 @@ float ease_out(float t) {
     return 1.0f - (1.0f - t) * (1.0f - t) * (1.0f - t);
 }
 
+#include "touchboard.inl"
+
 }  // namespace
 
 void set_language(const std::string &code) { g_spanish = code.size() >= 2 && (code[0] == 'e' || code[0] == 'E') && (code[1] == 's' || code[1] == 'S'); }
@@ -2103,6 +2156,8 @@ void Menu::open() {
     opened_at_ = page_at_ = now_seconds();
     band_y_ = -1.0;
     scroll_ = 0;
+    finger_ = {};
+    list_at_ = 0;
 }
 
 void Menu::move(int delta, bool repeat) {
@@ -2116,6 +2171,8 @@ void Menu::move(int delta, bool repeat) {
     cheat_armed_ = Command::none;  // moving disarms a progress row, like it disarms Quit
     defaults_armed_ = false;
     selected_ = (selected_ + delta % n + n) % n;
+    finger_.speed = 0;
+    show_selected_ = true;
     if (page_ == Page::keys) fit();
 }
 
@@ -2132,6 +2189,8 @@ void Menu::page_step(int delta) {
     selected_ = std::clamp(selected_per_page_[page_index()], 0, std::max(0, count() - 1));
     page_at_ = now_seconds();
     scroll_ = 0;
+    finger_ = {};
+    list_at_ = 0;
 }
 
 // GO BACK from the gate modal: back to the page stepped from, with the same focus save/restore as page_step().
@@ -2147,6 +2206,8 @@ void Menu::return_to_previous_page() {
     selected_ = std::clamp(selected_per_page_[page_index()], 0, std::max(0, count() - 1));
     page_at_ = now_seconds();
     scroll_ = 0;
+    finger_ = {};
+    list_at_ = 0;
 }
 
 Command Menu::choose() {
@@ -2261,7 +2322,6 @@ Command Menu::side(int step) const {
 // to the chosen option, so every row keeps its existing behaviour and persistence.
 bool Menu::dropdown_begin() {
     if (!touch_ui_ || modal_.open || dropdown_.open) return false;
-    if (!last_values_.menu_signboard) return false;  // the picker is drawn by the Signboard painter
     if (page_ == Page::keys) return false;
     const std::vector<Entry> rows = page_rows(page_index(), last_values_);
     const std::vector<int> sel = selectable_rows(rows);
@@ -2293,15 +2353,6 @@ int Menu::dropdown_pick() {
 
 void Menu::dropdown_cancel() { dropdown_.open = false; }
 
-int Menu::dropdown_tap(int x, int y) {
-    if (!dropdown_.open) return -3;
-    if (x < dropdown_.x || y < dropdown_.y || x >= dropdown_.x + dropdown_.w || y >= dropdown_.y + dropdown_.h) return -2;
-    const int row = (y - dropdown_.y) / std::max(1, dropdown_.row_h);
-    if (row < 0 || row >= static_cast<int>(dropdown_.options.size())) return -1;
-    dropdown_.index = row;
-    return dropdown_pick();
-}
-
 bool Menu::select_at(int x, int y) {
     if (modal_.open) return false;
     if (dropdown_.open) return false;  // taps go to the picker while it is open (dropdown_tap)
@@ -2317,6 +2368,7 @@ bool Menu::select_at(int x, int y) {
 
 bool Menu::animating() const {
     if (!open_) return false;
+    if (touch_ui_) return finger_.speed != 0;  // the list still running after a flick
     const double t = now_seconds();
     if (t - opened_at_ < 0.2 || t - page_at_ < 0.18) return true;
     return band_y_ >= 0 && std::fabs(band_y_ - band_target_) > 0.5;
@@ -2413,6 +2465,10 @@ void Menu::draw(int window_width, int window_height, const Values &values, Pictu
     last_values_ = values;
     if (page_ == Page::keys) {
         draw_keys(window_width, window_height, values, out);
+        return;
+    }
+    if (touch_ui_) {
+        draw_touchboard(window_width, window_height, values, out);
         return;
     }
     if (values.menu_signboard) {  // the Signboard look is its own painter and geometry over the same pages and rows
@@ -2732,13 +2788,11 @@ void Menu::draw_signboard(int window_width, int window_height, const Values &val
     if (!sel.empty()) selected_ = std::clamp(selected_, 0, static_cast<int>(sel.size()) - 1);
     const int sel_row = sel.empty() ? -1 : sel[selected_];
     int s = std::clamp(std::min(window_height * 17 / 20 / 305, window_width * 23 / 25 / 568), 1, 6);
-    if (touch_ui_)  // Android: the dock's scale — the widest board that still leaves the game beside it (about a third of the screen); the tail of this function enlarges the picture back up for finger-sized rows
-        while (s > 1 && kUnitsW * s > window_width * 13 / 20) --s;
     static Static st;
     if (st.s != s) build_static(st, s);
     out.width = st.w;
     out.height = st.h;
-    out.x = touch_ui_ ? 0 : std::max(0, (window_width - out.width) / 2);
+    out.x = std::max(0, (window_width - out.width) / 2);
     out.y = std::max(0, (window_height - out.height) / 2);
     out.rgba = st.board;
     Pen pen{{out.rgba.data(), out.width, out.height}, s / 2.0, (kMargin - kBX0) * s / 2.0, (kMargin - kBY0) * s / 2.0};
@@ -2793,7 +2847,7 @@ void Menu::draw_signboard(int window_width, int window_height, const Values &val
     // A page taller than the recess starts at a later row: the first one from which the highlighted row and the one after it both
     // fit. The rows outside the recess are not painted and cannot be tapped; an arrow says that there are more.
     const int row_count = static_cast<int>(rows.size());
-    const double row_floor = kBY + kBH - 32;  // the lowest a row's top may be
+    const double row_floor = kBY + kBH - 28;  // the lowest a row's top may be
     int first_row = 0;
     if (row_count > 0 && row_at(row_count - 1) > row_floor)
         while (first_row < sel_row && row_at(std::min(sel_row + 1, row_count - 1)) - (row_at(first_row) - row_at(0)) > row_floor) ++first_row;
@@ -2965,65 +3019,212 @@ void Menu::draw_signboard(int window_width, int window_height, const Values &val
         pen.text(fx + 9, fy + 7, "A", kCream);
         pen.text(fx + bw + 8, fy + 7, "CONFIRM", kCream, true);
     }  // the answer to the last change shows in the parchment's page note (above), where it has room
-    if (dropdown_.open && sel_row >= 0) {  // the dropdown picker, over the board beside its row
-        const int n = static_cast<int>(dropdown_.options.size());
-        const double row_h = 36, pad = 10;
-        const double pw = kRW - 120, ph = n * row_h + pad * 2;
-        const double px = kRX + 60;
-        double py = row_y(sel_row) + 34;  // under the row it belongs to, or above it when the board runs out
-        if (py + ph > kBY1 - 46) py = row_y(sel_row) - ph - 38;
-        py = std::clamp(py, kBY + 2, std::max(kBY + 2, kBY1 - 46 - ph));
-        pen.rrect(px - 3, py - 3, px + pw + 3, py + ph + 3, 10, sb::kInk);
-        pen.rrect(px, py, px + pw, py + ph, 8, rgba(43, 20, 12, 255));
-        const std::string current = entry_value(dropdown_.cmd, values);
-        for (int i = 0; i < n; ++i) {
-            const double oy = py + pad + i * row_h;
-            if (i == dropdown_.index) pen.rrect(px + 6, oy, px + pw - 6, oy + row_h - 4, 6, kGoldB);
-            pen.text(px + 22, oy + 8, dropdown_.options[static_cast<std::size_t>(i)], i == dropdown_.index ? sb::kInk : kCream, i != dropdown_.index);
-            if (dropdown_.options[static_cast<std::size_t>(i)] == current)  // the value in force gets the dot
-                pen.ellipse(px + pw - 30, oy + (row_h - 4) / 2 - 6, px + pw - 18, oy + (row_h - 4) / 2 + 6, i == dropdown_.index ? sb::kInk : kGoldB);
-        }
-        dropdown_.x = out.x + static_cast<int>(std::lround(pen.X(px)));
-        dropdown_.y = out.y + static_cast<int>(std::lround(pen.Y(py + pad)));
-        dropdown_.w = static_cast<int>(std::lround(pen.L(pw)));
-        dropdown_.h = static_cast<int>(std::lround(pen.L(n * row_h)));
-        dropdown_.row_h = std::max(1, static_cast<int>(std::lround(pen.L(row_h))));
-    }
     if (modal_.open) draw_modal(out, static_cast<float>(s) / 2.0f, 0.0f, 0.0f, static_cast<float>(out.width), static_cast<float>(out.height));
-    if (touch_ui_) {
-        // The dock was painted at the smaller scale so the game keeps the rest of the screen;
-        // enlarge the finished picture (nearest neighbour: the board's pixel art and font stay
-        // crisp) until the rows are finger-sized again, capped so the dock keeps its share.
-        const double f = std::min(window_width * 0.70 / out.width, window_height * 0.94 / out.height);
-        if (f > 1.05 && out.width > 0 && out.height > 0) {
-            const int ow = out.width, oh = out.height, old_y = out.y;
-            const int nw = static_cast<int>(std::lround(ow * f)), nh = static_cast<int>(std::lround(oh * f));
-            std::vector<std::uint32_t> big(static_cast<std::size_t>(nw) * static_cast<std::size_t>(nh));
-            for (int y = 0; y < nh; ++y) {
-                const int sy = std::min(oh - 1, static_cast<int>(y / f));
-                const std::uint32_t *src = &out.rgba[static_cast<std::size_t>(sy) * static_cast<std::size_t>(ow)];
-                std::uint32_t *dst = &big[static_cast<std::size_t>(y) * static_cast<std::size_t>(nw)];
-                for (int x = 0; x < nw; ++x) dst[x] = src[std::min(ow - 1, static_cast<int>(x / f))];
-            }
-            out.rgba = std::move(big);
-            out.width = nw;
-            out.height = nh;
-            out.y = std::max(0, (window_height - out.height) / 2);
-            for (Hit &h : hits_) {
-                h.x = out.x + static_cast<int>(std::lround((h.x - out.x) * f));
-                h.y = out.y + static_cast<int>(std::lround((h.y - old_y) * f));
-                h.w = static_cast<int>(std::lround(h.w * f));
-                h.h = static_cast<int>(std::lround(h.h * f));
-            }
-            if (dropdown_.open) {
-                dropdown_.x = out.x + static_cast<int>(std::lround((dropdown_.x - out.x) * f));
-                dropdown_.y = out.y + static_cast<int>(std::lround((dropdown_.y - old_y) * f));
-                dropdown_.w = static_cast<int>(std::lround(dropdown_.w * f));
-                dropdown_.h = static_cast<int>(std::lround(dropdown_.h * f));
-                dropdown_.row_h = std::max(1, static_cast<int>(std::lround(dropdown_.row_h * f)));
+}
+
+// --- the touch board (Android) ---
+
+void Menu::draw_touchboard(int window_width, int window_height, const Values &values, Picture &out) {
+    using touchboard::Row;
+    const int page = page_index();
+    const std::vector<Entry> rows = page_rows(page, values);
+    const std::vector<int> sel = selectable_rows(rows);
+    if (!sel.empty()) selected_ = std::clamp(selected_, 0, static_cast<int>(sel.size()) - 1);
+    const int sel_row = sel.empty() ? -1 : sel[static_cast<std::size_t>(selected_)];
+    touchboard::Model m;
+    for (int p = 0; p < kPageCount; ++p) m.tabs.push_back(page_tab(p));
+    m.tab = page;
+    m.selected = sel_row;
+    for (int r = 0, at = 0; r < static_cast<int>(rows.size()); ++r) {
+        const Entry &e = rows[static_cast<std::size_t>(r)];
+        Row row;
+        if (e.head) {
+            row.kind = Row::Head;
+            row.label = spanish() && e.head_es ? e.head_es : e.head;
+        } else {
+            const Kind kind = kind_of(e.cmd);
+            row.label = e.cmd == Command::session ? entry_value(e.cmd, values) : entry_label(e.cmd, values, quit_armed_);
+            if (kind == Kind::info) row.kind = Row::Info;
+            else if (kind == Kind::toggle) row.value = toggle_on(e.cmd, values) ? tr("On", "Sí") : tr("Off", "No");
+            else if (kind == Kind::choice) row.value = entry_value(e.cmd, values);
+            else row.kind = Row::Action;
+            row.locked = (e.cmd == Command::scale && values.scale_locked) || (e.cmd == Command::sharp_2d && values.sharp_locked);
+            if (selectable(e)) row.entry = at++;
+        }
+        m.rows.push_back(std::move(row));
+    }
+    if (finger_.on == Finger::On::row && !finger_.dragging && finger_.index < static_cast<int>(sel.size())) m.pressed = sel[static_cast<std::size_t>(finger_.index)];
+    if (sel_row >= 0) {
+        const Command c = rows[static_cast<std::size_t>(sel_row)].cmd;
+        m.help_title = upper(entry_label(c, values, false));
+        m.help = c == Command::update_check && !values.update_help.empty() ? values.update_help : help_text(c);
+        if ((c == Command::quit && quit_armed_) || (cheat_armed_ != Command::none && cheat_armed_ == c)) m.warn = tr("Tap it again to go ahead.", "Tócalo otra vez para seguir.");
+        else if (has_restart_badge(c, values)) m.warn = tr("Takes effect when the game restarts.", "Se aplica al reiniciar.");
+    }
+    if (!values.status.empty()) {  // the answer to the last change, for its few seconds
+        m.help = values.status;
+        m.warn.clear();
+    }
+    if (dropdown_.open) {
+        m.picker.options = dropdown_.options;
+        m.picker.title = entry_label(dropdown_.cmd, values, false);
+        m.picker.index = dropdown_.index;
+        m.picker.current = option_index(dropdown_.cmd, values);
+    }
+    if (modal_.open) {
+        const auto plain = [](const std::string &label) { return label.size() > 2 && label[1] == ' ' ? label.substr(2) : label; };  // "A I UNDERSTAND": no A here
+        m.question = {true, modal_.title, modal_.body, plain(modal_.confirm_label), plain(modal_.cancel_label), modal_.focus};
+    }
+    // where the list stands: run on after a flick, held inside its ends, and with the highlighted row in sight after a controller's move
+    const double now = now_seconds(), room = touchboard::view_height(window_width, window_height);
+    const double end = std::max(0.0, touchboard::rows_height(m.rows) - room);
+    if (finger_.speed != 0) {
+        const double dt = std::min(0.05, now - finger_.ran_at);
+        finger_.ran_at = now;
+        list_at_ += finger_.speed * dt;
+        finger_.speed *= std::exp(-3.2 * dt);
+        if (std::fabs(finger_.speed) < 25 || list_at_ <= 0 || list_at_ >= end) finger_.speed = 0;
+    }
+    if (show_selected_ && sel_row >= 0) {
+        const auto [top, bottom] = touchboard::row_span(m.rows, sel_row);
+        if (top < list_at_) list_at_ = top;
+        if (bottom > list_at_ + room) list_at_ = bottom - room;
+    }
+    show_selected_ = false;
+    list_at_ = std::clamp(list_at_, 0.0, end);
+    m.scroll = list_at_;
+
+    const touchboard::Hits hits = touchboard::paint(out.rgba, window_width, window_height, m);
+    out.x = touchboard::first_column(window_width, window_height);
+    out.y = 0;
+    out.width = window_width - out.x;
+    out.height = window_height;
+    unit_ = window_height / 720.0;
+    areas_.clear();
+    const auto add = [&](Finger::On on, const touchboard::Box &b, int index = 0) {
+        if (b.x1 > b.x0 && b.y1 > b.y0) areas_.push_back({on, index, static_cast<float>(b.x0), static_cast<float>(b.y0), static_cast<float>(b.x1), static_cast<float>(b.y1)});
+    };
+    // the first one that holds the finger wins, so what lies on top comes first
+    if (m.question.open) {
+        add(Finger::On::yes, hits.yes);
+        add(Finger::On::no, hits.no);
+    } else if (!m.picker.options.empty()) {
+        for (int i = 0; i < static_cast<int>(hits.options.size()); ++i) add(Finger::On::option, hits.options[static_cast<std::size_t>(i)], i);
+        add(Finger::On::board, hits.panel);
+    } else {
+        add(Finger::On::close, hits.close);
+        for (int i = 0; i < static_cast<int>(hits.tabs.size()); ++i) add(Finger::On::tab, hits.tabs[static_cast<std::size_t>(i)], i);
+        for (const auto &r : hits.rows) {
+            if (r.entry < 0) continue;
+            add(Finger::On::less, r.less, r.entry);
+            add(Finger::On::more, r.more, r.entry);
+            add(Finger::On::row, r.row, r.entry);
+        }
+        add(Finger::On::list, hits.list);
+        add(Finger::On::board, hits.board);
+    }
+}
+
+Menu::TouchAct Menu::touch(TouchPhase phase, float x, float y, double seconds) {
+    using On = Finger::On;
+    TouchAct act;
+    if (!open_ || areas_.empty()) return act;
+    const auto under = [&](float px, float py) {
+        for (const Area &a : areas_)
+            if (px >= a.x0 && px < a.x1 && py >= a.y0 && py < a.y1) return std::pair<On, int>{a.on, a.index};
+        return std::pair<On, int>{On::outside, 0};
+    };
+    const auto in_list = [](On on) { return on == On::row || on == On::less || on == On::more || on == On::list; };
+    act.repaint = true;
+    if (phase == TouchPhase::down) {
+        const bool was_running = finger_.speed != 0;
+        finger_ = {};
+        const auto [on, index] = under(x, y);
+        finger_.down = true;
+        finger_.spent = was_running;  // a finger that stops a running list chooses nothing
+        finger_.on = on;
+        finger_.index = index;
+        finger_.x0 = x, finger_.y0 = y;
+        finger_.last_y = y, finger_.last_t = seconds;
+        finger_.list0 = list_at_;
+        // (a press on an arrow is drawn on its row)
+        if (on == On::less || on == On::more) finger_.side = on == On::less ? -1 : 1, finger_.on = On::row;
+        return act;
+    }
+    if (!finger_.down) return {};
+    if (phase == TouchPhase::cancel) {
+        finger_ = {};
+        return act;
+    }
+    if (phase == TouchPhase::move) {
+        const double slop = 12 * unit_;
+        if (!finger_.dragging && std::hypot(x - finger_.x0, y - finger_.y0) > slop) {
+            if (in_list(finger_.on)) {  // the list goes with the finger from where it is now, without a jump
+                finger_.dragging = true;
+                finger_.y0 = y;
             }
         }
+        if (!finger_.dragging) return {};
+        list_at_ = finger_.list0 - (y - finger_.y0) / unit_;  // (held inside its ends when it is drawn)
+        const double dt = seconds - finger_.last_t;
+        if (dt > 0.002) {
+            const double v = -(y - finger_.last_y) / unit_ / dt;
+            finger_.drag_speed = finger_.drag_speed * 0.4 + v * 0.6;
+            finger_.last_y = y, finger_.last_t = seconds;
+        }
+        return act;
     }
+    // up
+    const Finger was = finger_;
+    finger_ = {};
+    if (was.dragging) {
+        if (seconds - was.last_t < 0.08 && std::fabs(was.drag_speed) > 120) {  // still moving as it left: a flick
+            finger_.speed = std::clamp(was.drag_speed, -4500.0, 4500.0);
+            finger_.ran_at = now_seconds();
+        }
+        return act;
+    }
+    if (was.spent) return act;
+    const auto [on, index] = under(x, y);
+    const bool same_row = was.on == On::row && (on == On::row || on == On::less || on == On::more) && index == was.index;
+    if (!same_row && (on != was.on || index != was.index)) return act;  // it slid off what it pressed
+    switch (was.on) {
+    case On::outside:
+        if (dropdown_.open) dropdown_.open = false;
+        else if (!modal_.open) act.close = true;
+        return act;
+    case On::close: act.close = true; return act;
+    case On::tab:
+        if (index != page_index()) {
+            page_step(index - page_index());
+            act.paged = true;
+        }
+        return act;
+    case On::yes: modal_.focus = 0; act.answer = 1; return act;
+    case On::no: modal_.focus = 1; act.answer = -1; return act;
+    case On::option:
+        act.command = dropdown_.cmd;
+        act.pick = index;
+        dropdown_.open = false;
+        return act;
+    case On::row: break;
+    default: return act;
+    }
+    if (index != selected_) quit_armed_ = false, cheat_armed_ = Command::none;
+    selected_ = index;
+    const std::vector<Entry> rows = page_rows(page_index(), last_values_);
+    const std::vector<int> sel = selectable_rows(rows);
+    if (index >= static_cast<int>(sel.size())) return act;
+    const Command c = rows[static_cast<std::size_t>(sel[static_cast<std::size_t>(index)])].cmd;
+    if (kind_of(c) == Kind::choice) {
+        if (was.side == 0 && dropdown_begin()) return act;
+        act.command = c;
+        act.step = was.side < 0 ? -1 : 1;
+        return act;
+    }
+    act.command = choose();  // a switch goes over wherever it is tapped; Quit and the progress cheats ask once
+    act.step = 1;
+    return act;
 }
 
 void Menu::draw_keys(int window_width, int window_height, const Values &values, Picture &out) {

@@ -47,8 +47,7 @@ public final class TouchPadTest {
 
         @Override public void buzz() {}
         @Override public void menu() { did.add("menu"); }
-        @Override public void tap(float x, float y) { did.add("tap"); }
-        @Override public void scroll(int steps) { did.add("scroll" + steps); }
+        @Override public void pointer(int phase, float x, float y, long ms) { did.add("menu" + phase); }
         @Override public void editorClosed() { did.add("closed"); }
         @Override public String get(String key) { return kept.get(key); }
         @Override public void put(String key, String value) {
@@ -59,8 +58,8 @@ public final class TouchPadTest {
         void down(int id, float x, float y) { pad.down(id, x, y, 1000); }
         void on(int id, int c) { down(id, pad.x(c), pad.y(c)); }
         void to(int id, float x, float y) { pad.move(id, x, y, 1000); }
-        void up(int id) { pad.up(id, -999, -999, false); }
-        void tap(int id, float x, float y) { down(id, x, y); pad.up(id, x, y, false); }
+        void up(int id) { pad.up(id, -999, -999, false, 1000); }
+        void tap(int id, float x, float y) { down(id, x, y); pad.up(id, x, y, false, 1000); }
         void tool(int t) { tap(9, (pad.tool(t)[0] + pad.tool(t)[2]) / 2, (pad.tool(t)[1] + pad.tool(t)[3]) / 2); }
     }
 
@@ -211,9 +210,25 @@ public final class TouchPadTest {
 
     private static void menu(float[] s) {
         final Rig r = new Rig(s);
+        r.on(1, PadModel.CROSSB);
         r.pad.setMenu(true);
-        r.tap(1, s[0] * 0.25f, s[1] * 0.3f);
-        check(r.did.contains("tap") && !r.pad.held(PadModel.STICK), "with the menu up, glass is the menu's");
+        check(r.pad.buttons() == 0, "the menu coming up lets go of the pad");
+        r.up(1);
+        check(r.did.isEmpty(), "and the finger that was on it is spent");
+        r.on(1, PadModel.CROSSB);
+        r.on(2, PadModel.CIRCLEB);
+        r.to(2, 5, 5);
+        r.to(1, s[0] / 2, s[1] / 2);
+        r.to(1, s[0] / 2, s[1] / 2);
+        r.up(2);
+        r.up(1);
+        check(r.pad.buttons() == 0 && r.did.equals(java.util.Arrays.asList("menu0", "menu1", "menu2")), "the first finger is the menu's, wherever it lands");
+        r.did.clear();
+        r.on(1, PadModel.CROSSB);
+        r.pad.setMenu(false);
+        check(r.did.equals(java.util.Arrays.asList("menu0", "menu3")), "the menu going away takes its finger back");
+        r.on(2, PadModel.CROSSB);
+        check(r.pad.buttons() == PadModel.CROSS, "and the pad is back");
     }
 
     private static void editor(float[] s) {
