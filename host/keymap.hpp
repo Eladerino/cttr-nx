@@ -47,7 +47,7 @@ struct Config {
                                // (Cross on the bottom button B, Circle on A, Square on Y, Triangle on X). The button prompts follow it.
     // The Android touch pad (read on Android only; the quick menu's Controller page writes them there, class A like the
     // dead zone: live in this struct and in keys.ini at once). On other platforms the lines are parsed and ignored.
-    int touch_on = 1;          // 'touch': 1 the on-screen pad is shown, 0 it is not (its menu button still is)
+    int touch_on = 1;          // 'touch': 1 the on-screen pad is shown unless a controller is connected, 2 always, 0 never (its menu button still is)
     int touch_right = 0;       // 'touch_right': what the screen's right side does: 0 swipe (a drag there works the right
                                // stick), 1 a right stick drawn on the screen, 2 nothing
     int touch_opacity = 80;    // 'touch_opacity': how solid the pad is drawn, 25 to 100 percent
@@ -75,7 +75,7 @@ const char *invert_word(int invert);  // "off", "x", "y", "both"
 std::string with_button_layout(const std::string &file_text, int layout);
 const char *button_layout_word(int layout);  // "labels", "positions"
 // the same for the touch pad's lines (the quick menu's Controller page on Android)
-std::string with_touch(const std::string &file_text, int on);
+std::string with_touch(const std::string &file_text, int on);  // 0 off, 1 on, 2 always
 const char *touch_right_word(int mode);  // "swipe", "stick", "off"
 std::string with_touch_right(const std::string &file_text, int mode);
 std::string with_touch_opacity(const std::string &file_text, int percent);

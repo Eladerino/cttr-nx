@@ -190,7 +190,7 @@ std::string with_button_layout(const std::string &file_text, int layout) {
 }
 
 std::string with_touch(const std::string &file_text, int on) {
-    return with_line(file_text, "touch", std::string("touch = ") + (on ? "on" : "off"));
+    return with_line(file_text, "touch", std::string("touch = ") + (on == 2 ? "always" : on ? "on" : "off"));
 }
 
 const char *touch_right_word(int mode) {
@@ -362,7 +362,8 @@ void parse(const std::string &text, Config &config, std::vector<std::string> &pr
             const std::string v = squash(value);
             if (v == "on" || v == "1" || v == "yes") config.touch_on = 1;
             else if (v == "off" || v == "0" || v == "no") config.touch_on = 0;
-            else bad("touch is on or off, ignored");
+            else if (v == "always" || v == "2") config.touch_on = 2;
+            else bad("touch is on, always or off, ignored");
             continue;
         }
         if (name == "touchright") {
@@ -511,7 +512,7 @@ std::string default_file_text() {
         "# second TV refresh, as a real PS2 shows it (20: every third). 60 or off turns it off, also for a game the program paces by\n"
         "# itself. Used when the game starts. PS2_PACE, when it is set, wins over this line.\n"
         "# pace = 30\n"
-        "\n# The Android touch pad (read on Android only): touch = on or off; touch_right = swipe (a drag on the screen's\n"
+        "\n# The Android touch pad (read on Android only): touch = on (put away while a controller is connected), always or off; touch_right = swipe (a drag on the screen's\n"
         "# right side works the right stick), stick (a right stick is drawn on the screen) or off; touch_opacity = 25 to\n"
         "# 100 (percent). The quick menu's Controller page writes these there, and the lines below them.\n"
         "# touch = on\n"

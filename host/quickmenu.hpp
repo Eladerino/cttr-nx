@@ -82,7 +82,7 @@ struct Values {
     int invert = 0;          // 0 no, 1 x, 2 y, 3 both
     int button_layout = 1;   // 1 by position (Cross = B, the default), 0 by label (Cross = A)
     // the touch rows (Android only; filled from g_keys on Android, never shown elsewhere)
-    bool touch_on = true;    // the on-screen pad is shown
+    int touch_on = 1;        // the on-screen pad: 0 never, 1 unless a controller is connected, 2 always
     int touch_right = 0;     // 0 swipe, 1 a right stick, 2 nothing
     int touch_opacity = 80;  // percent
     int touch_more[touch_settings::kCount] = {};  // touch_settings::Id

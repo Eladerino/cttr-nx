@@ -24,6 +24,15 @@ int main() {
             }
         }
     }
+    for (int on = 0; on < 3; ++on) {
+        std::vector<std::string> none;
+        keymap::Config c;
+        keymap::parse(keymap::with_touch("touch = on\n", on), c, none);
+        if (c.touch_on != on || !none.empty()) {
+            std::fprintf(stderr, "FAIL touch = %d does not read back\n", on);
+            ++failed;
+        }
+    }
     std::vector<std::string> problems;
     keymap::Config c;
     keymap::parse("touch_tilt = sideways\n", c, problems);

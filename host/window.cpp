@@ -216,6 +216,8 @@ bool g_fps_overlay = false;
 double g_fps_now = 0.0;
 // Vibration (PS2_RUMBLE, on unless "0"): rumble() sends nothing while it is off.
 bool g_rumble_on = true;
+// A phone put the app in the background: the game stands still until it is back, and that is no hang (the watchdog asks).
+std::atomic<bool> g_app_away{false};
 // The menu's status line: the answer to the last change, shown in the panel's footer for a few seconds (set_notice() fills
 // it; the window title it also goes to does not exist on Switch).
 std::string g_menu_status;
@@ -692,7 +694,7 @@ void load_keys() {
 #endif
     ps2::texswap::set_layout(g_keys.button_layout, ps2::g_ram, ps2::kRamSize);
 #ifdef __ANDROID__
-    android_touch::publish_settings(g_keys.touch_on != 0, g_keys.touch_right, g_keys.touch_opacity, g_pads[0] != nullptr, g_keys.touch_more);  // the app reads the pad's settings from here
+    android_touch::publish_settings(g_keys.touch_on != 0, g_keys.touch_right, g_keys.touch_opacity, g_pads[0] != nullptr && g_keys.touch_on != 2, g_keys.touch_more);  // the app reads the pad's settings from here
 #endif
     if (!g_look_forced && config.look >= 0) g_look = config.look;
     g_keys.look = g_look;
@@ -1033,7 +1035,7 @@ void poll_port(int port) {
         // A controller coming or going is published like a setting, so the app can put the pad's
         // controls away while one is in use (and bring them back when it goes). The publish
         // itself notices whether anything moved, so calling it every poll costs four loads.
-        android_touch::publish_settings(g_keys.touch_on != 0, g_keys.touch_right, g_keys.touch_opacity, g_pads[0] != nullptr, g_keys.touch_more);
+        android_touch::publish_settings(g_keys.touch_on != 0, g_keys.touch_right, g_keys.touch_opacity, g_pads[0] != nullptr && g_keys.touch_on != 2, g_keys.touch_more);
     }
     if (port == 0 && g_keys.touch_on) {
         // The touch pad (android/android_touch.cpp), merged into this port beside the controller, as SPM's
@@ -1213,7 +1215,7 @@ void menu_paint(bool show_again = true) {
         v.invert = g_keys.right_invert;
         v.button_layout = g_keys.button_layout;
 #ifdef __ANDROID__
-        v.touch_on = g_keys.touch_on != 0;
+        v.touch_on = g_keys.touch_on;
         v.touch_right = g_keys.touch_right;
         v.touch_opacity = g_keys.touch_opacity;
         for (int i = 0; i < touch_settings::kCount; ++i) v.touch_more[i] = g_keys.touch_more[i];
@@ -1587,14 +1589,14 @@ void menu_command(quickmenu::Command c, int step) {
     // The touch rows (class A, as deadzone: live g_keys + immediate keys.ini rewrite; the values are
     // published to the seam, whose revision the app polls).
     case Command::touch_on:
-        g_keys.touch_on = g_keys.touch_on ? 0 : 1;
+        g_keys.touch_on = (g_keys.touch_on + (step < 0 ? 2 : 1)) % 3;
         rewrite_keys_file([](const std::string &t) { return keymap::with_touch(t, g_keys.touch_on); }, "touch controls");
-        android_touch::publish_settings(g_keys.touch_on != 0, g_keys.touch_right, g_keys.touch_opacity, g_pads[0] != nullptr, g_keys.touch_more);
+        android_touch::publish_settings(g_keys.touch_on != 0, g_keys.touch_right, g_keys.touch_opacity, g_pads[0] != nullptr && g_keys.touch_on != 2, g_keys.touch_more);
         break;
     case Command::touch_right:
         g_keys.touch_right = (g_keys.touch_right + (step < 0 ? 2 : 1)) % 3;
         rewrite_keys_file([](const std::string &t) { return keymap::with_touch_right(t, g_keys.touch_right); }, "touch right side");
-        android_touch::publish_settings(g_keys.touch_on != 0, g_keys.touch_right, g_keys.touch_opacity, g_pads[0] != nullptr, g_keys.touch_more);
+        android_touch::publish_settings(g_keys.touch_on != 0, g_keys.touch_right, g_keys.touch_opacity, g_pads[0] != nullptr && g_keys.touch_on != 2, g_keys.touch_more);
         break;
     case Command::touch_opacity: {
         static const int kOpacitySteps[] = {25, 40, 60, 80, 100};
@@ -1604,7 +1606,7 @@ void menu_command(quickmenu::Command c, int step) {
         at = (at + (step < 0 ? 4 : 1)) % 5;
         g_keys.touch_opacity = kOpacitySteps[at];
         rewrite_keys_file([](const std::string &t) { return keymap::with_touch_opacity(t, g_keys.touch_opacity); }, "touch pad opacity");
-        android_touch::publish_settings(g_keys.touch_on != 0, g_keys.touch_right, g_keys.touch_opacity, g_pads[0] != nullptr, g_keys.touch_more);
+        android_touch::publish_settings(g_keys.touch_on != 0, g_keys.touch_right, g_keys.touch_opacity, g_pads[0] != nullptr && g_keys.touch_on != 2, g_keys.touch_more);
         break;
     }
     case Command::touch_edit:  // the app opens the pad's layout editor over the game; the menu closes behind it
@@ -1626,7 +1628,7 @@ void menu_command(quickmenu::Command c, int step) {
         const int id = quickmenu::touch_more_id(c), steps = touch_settings::kTable[id].steps;
         g_keys.touch_more[id] = (g_keys.touch_more[id] + (step < 0 ? steps - 1 : 1)) % steps;
         rewrite_keys_file([id](const std::string &t) { return keymap::with_touch_more(t, id, g_keys.touch_more[id]); }, touch_settings::kTable[id].key);
-        android_touch::publish_settings(g_keys.touch_on != 0, g_keys.touch_right, g_keys.touch_opacity, g_pads[0] != nullptr, g_keys.touch_more);
+        android_touch::publish_settings(g_keys.touch_on != 0, g_keys.touch_right, g_keys.touch_opacity, g_pads[0] != nullptr && g_keys.touch_on != 2, g_keys.touch_more);
         break;
     }
 #endif
@@ -2144,6 +2146,7 @@ void menu_dropdown_apply(quickmenu::Command c, int target) {
     case Command::sharp_2d: cur = g_sharp_next; count = 3; break;
     case Command::invert: cur = g_keys.right_invert; count = 4; break;
     case Command::touch_right: cur = g_keys.touch_right; count = 3; break;
+    case Command::touch_on: cur = g_keys.touch_on; count = 3; break;
     default:
         if (const int id = quickmenu::touch_more_id(c); id >= 0) {
             cur = g_keys.touch_more[id];
@@ -2294,6 +2297,7 @@ void poll() {
             // The phone is putting the game away (the event is SDL's mobile one; a desktop window never sends it).
             // Android may kill the process while it sits in the background, with no SDL_QUIT and no clean exit to
             // flush at, so the card is written now, while the process is certainly still alive.
+            g_app_away.store(true);
             ps2::flush_memory_card();
             std::fprintf(stderr, "[window] the app is going to the background: the memory card is written\n");
         }
@@ -2304,6 +2308,7 @@ void poll() {
             std::fprintf(stderr, "[window] the app is coming back to the foreground\n");
         }
         if (e.type == SDL_APP_DIDENTERFOREGROUND) {
+            g_app_away.store(false);
             std::fprintf(stderr, "[window] the app is back in the foreground\n");
             reopen_audio_device();  // SDL's own resume of the sound device has no recovery when it fails; see reopen_audio_device below
         }
@@ -3221,7 +3226,7 @@ void watchdog() {
         const std::uint64_t frame = ps2::frames_run();
         const auto now = std::chrono::steady_clock::now();
         const int stalled = static_cast<int>(std::chrono::duration_cast<std::chrono::seconds>(now - since).count());
-        if (g_menu_hold.load()) since = now;  // the game waits for the quick menu: no stall
+        if (g_menu_hold.load() || g_app_away.load()) since = now;  // the game waits for the quick menu, or the phone put it away: no stall
         if (frame != seen) {
             if (reported) std::fprintf(stderr, "[watchdog] the game runs again at frame %llu after %d s\n", static_cast<unsigned long long>(frame), stalled);
             seen = frame;

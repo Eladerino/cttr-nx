@@ -1041,11 +1041,11 @@ Kind kind_of(Command c) {
     case Command::gpu_stat: case Command::raster_skip: case Command::dec_stat: case Command::vu_interp: case Command::vu_check:
     case Command::cheat_warnings: case Command::cheat_coins_hold: case Command::cheat_movies: case Command::fps_overlay:
     case Command::rumble: case Command::prompts: case Command::audio_stretch: case Command::fullscreen:
-    case Command::touch_on: case Command::touch_swap: case Command::touch_press: case Command::touch_follow: case Command::touch_hide:
+    case Command::touch_swap: case Command::touch_press: case Command::touch_follow: case Command::touch_hide:
         return Kind::toggle;
     case Command::look: case Command::scale: case Command::sharp_2d: case Command::deadzone: case Command::invert:
     case Command::button_layout: case Command::pace: case Command::renderer: case Command::gpu_clock: case Command::menu_language:
-    case Command::menu_style: case Command::touch_right: case Command::touch_opacity:
+    case Command::menu_style: case Command::touch_on: case Command::touch_right: case Command::touch_opacity:
     case Command::touch_size: case Command::touch_stick: case Command::touch_stick_size: case Command::touch_swipe_speed: case Command::touch_tilt:
         return Kind::choice;
     case Command::session: return Kind::info;
@@ -1072,7 +1072,6 @@ bool toggle_on(Command c, const Values &v) {
     case Command::prompts: return v.prompts_on;
     case Command::audio_stretch: return v.audio_stretch_on;
     case Command::fullscreen: return v.fullscreen;
-    case Command::touch_on: return v.touch_on;
     case Command::touch_swap: case Command::touch_press: case Command::touch_follow: case Command::touch_hide: return v.touch_more[touch_more_id(c)] != 0;
     default: return false;
     }
@@ -1181,6 +1180,7 @@ std::string entry_value(Command c, const Values &v) {
         return spanish() ? kEs[n] : kEn[n];
     }
     case Command::touch_opacity: return std::to_string(v.touch_opacity) + "%";
+    case Command::touch_on: return v.touch_on == 2 ? tr("Always", "Siempre") : v.touch_on ? tr("Auto", "Auto") : tr("Off", "No");
     case Command::touch_size: case Command::touch_stick: case Command::touch_stick_size: case Command::touch_swipe_speed: case Command::touch_tilt: {
         const int id = touch_more_id(c), n = touch_settings::clamped(id, v.touch_more[id]);
         return spanish() ? touch_settings::kTable[id].es[n] : touch_settings::kTable[id].en[n];
@@ -1222,6 +1222,7 @@ std::vector<std::string> options_of(Command c, const Values &v) {
         const char *const *t = spanish() ? kEs : kEn;
         return {t[0], t[1], t[2]};
     }
+    case Command::touch_on: return {tr("Off", "No"), tr("Auto", "Auto"), tr("Always", "Siempre")};
     case Command::touch_size: case Command::touch_stick_size: case Command::touch_swipe_speed: case Command::touch_tilt: {
         const touch_settings::Setting &s = touch_settings::kTable[touch_more_id(c)];
         const char *const *t = spanish() ? s.es : s.en;
@@ -1244,6 +1245,7 @@ int option_index(Command c, const Values &v) {
     case Command::sharp_2d: return v.sharp_locked ? -1 : std::clamp(v.sharp_next, 0, 2);
     case Command::invert: return std::clamp(v.invert, 0, 3);
     case Command::touch_right: return std::clamp(v.touch_right, 0, 2);
+    case Command::touch_on: return std::clamp(v.touch_on, 0, 2);
     case Command::touch_size: case Command::touch_stick_size: case Command::touch_swipe_speed: case Command::touch_tilt:
         return touch_settings::clamped(touch_more_id(c), v.touch_more[touch_more_id(c)]);
     default: return -1;
@@ -1298,7 +1300,7 @@ std::string help_text(Command c) {
         return tr("PlayStation positions: B is Cross, A Circle, Y Square, X Triangle, where a PlayStation pad has them. Switch labels: A is Cross. The game's button prompts follow at once.", "Posiciones PlayStation: B es Cruz, A Círculo, Y Cuadrado, X Triángulo, como en un mando de PlayStation. Letras de Switch: A es Cruz. Los iconos de botones del juego cambian al momento.");
     case Command::prompts: return tr("Shows Switch buttons in the game's own menus. Off brings back the PlayStation ones.", "Muestra botones de Switch en los menús del juego. Sin esto vuelven los de PlayStation.");
     case Command::rumble: return tr("Controller vibration when the game asks for it. Applies at once.", "La vibración del mando cuando el juego la pide. Se aplica al momento.");
-    case Command::touch_on: return tr("The on-screen pad. Off hides it; its menu button stays, so this menu can always be opened. Applies at once.", "El mando en pantalla. Sin esto se oculta; su botón de menú se queda, así este menú siempre se puede abrir. Se aplica al momento.");
+    case Command::touch_on: return tr("The on-screen pad. Auto puts it away while a controller is connected, Always keeps it. The menu button stays even with Off.", "El mando en pantalla. Auto lo guarda mientras hay un mando conectado, Siempre lo deja. El botón de menú se queda incluso con No.");
     case Command::touch_right: return tr("What a finger on the screen's right side does. Swipe: a drag there works the right stick, for the camera. Stick: a right stick is drawn on the screen. Off: nothing. Applies at once.", "Qué hace un dedo en el lado derecho de la pantalla. Deslizar: arrastrar ahí mueve el stick derecho, para la cámara. Stick: se dibuja un stick derecho en la pantalla. No: nada. Se aplica al momento.");
     case Command::touch_opacity: return tr("How solid the on-screen pad is drawn. Lower lets more of the game show through it. Applies at once.", "Cuán sólido se dibuja el mando en pantalla. Más bajo deja ver más el juego a través de él. Se aplica al momento.");
     case Command::touch_edit: return tr("Move and size the on-screen buttons. The menu closes and the pad's own tools open over the game; Done there brings the game back.", "Mueve y ajusta los botones en pantalla. El menú se cierra y se abren las herramientas del mando sobre el juego; Hecho ahí devuelve el juego.");
