@@ -2,23 +2,12 @@ package org.cttrnx.test;
 
 import android.app.Activity;
 import android.content.Intent;
-import android.content.res.ColorStateList;
 import android.database.Cursor;
-import android.graphics.Color;
-import android.graphics.Typeface;
-import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.StatFs;
 import android.provider.OpenableColumns;
-import android.view.Gravity;
-import android.view.View;
 import android.view.WindowManager;
-import android.widget.Button;
-import android.widget.LinearLayout;
-import android.widget.ProgressBar;
-import android.widget.ScrollView;
-import android.widget.TextView;
 
 import java.io.File;
 import java.io.FileOutputStream;
@@ -45,14 +34,9 @@ import java.util.concurrent.Executors;
  * not a crash, and native failures come back as result codes with a
  * plain detail string (see jni_import.cpp's result table).
  *
- * Work item 3 dresses the screen in the port's own colours, the
- * quickmenu's palette (charcoal, amber, light text), so the Android
- * shell reads as the same port as the game's own menu and the sibling
- * ports' setup screens (SPM's launcher, Encore's SetupActivity: title,
- * status, pick, progress, error, done). The flow, the wording and the
- * checks are work item 2's, unchanged. Deliberately not adopted: SPM's
- * launcher destinations (Play/Settings/Help pages) - CTTR's setup is a
- * one-job screen like Encore's, and routes straight to the game.
+ * The page itself is SetupPage: upright, three steps, in the painted
+ * boards of the game's own menu. There is no start page after it: once
+ * the disc is in, the app opens straight into the game (Brandon, Dec 30).
  */
 public class SetupActivity extends Activity {
 
@@ -86,7 +70,7 @@ public class SetupActivity extends Activity {
         runOnUiThread(new Runnable() {
             @Override
             public void run() {
-                setStatus(line);
+                mPage.busy(line, -1, false);
             }
         });
     }
@@ -105,11 +89,9 @@ public class SetupActivity extends Activity {
 
     private File mBaseDir;
     private File mGameDir;
-    private TextView mStatus;
-    private ProgressBar mProgress;
-    private Button mPickButton;
-    private Button mCancelButton;
+    private SetupPage mPage;
     private volatile boolean mCancelled = false;
+    private volatile boolean mChecking = false;
     private final ExecutorService mWork = Executors.newSingleThreadExecutor();
     private boolean mBusy = false;
 
@@ -121,115 +103,25 @@ public class SetupActivity extends Activity {
         if (mBaseDir == null) mBaseDir = getFilesDir();
         mGameDir = new File(new File(mBaseDir, "games"), "cttr_us");
 
-        // The port's own colours (the quickmenu's palette): charcoal
-        // ground, amber for the title and the action, light text.
-        final float density = getResources().getDisplayMetrics().density;
-        final int ink = Color.rgb(24, 25, 31);
-        final int amber = Color.rgb(232, 164, 60);
-        final int paper = Color.rgb(232, 232, 238);
-        final int faint = Color.rgb(158, 160, 172);
-
-        LinearLayout root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
-        root.setGravity(Gravity.CENTER_HORIZONTAL);
-        root.setBackgroundColor(ink);
-        int pad = (int) (28 * density);
-        root.setPadding(pad, (int) (40 * density), pad, pad);
-
-        TextView title = new TextView(this);
-        title.setText("Crash Tag Team Racing");
-        title.setTextSize(24);
-        title.setTypeface(Typeface.DEFAULT_BOLD);
-        title.setTextColor(amber);
-        root.addView(title);
-
-        TextView sub = new TextView(this);
-        sub.setText("CTTR NX · setup");
-        sub.setTextSize(13);
-        sub.setTextColor(faint);
-        LinearLayout.LayoutParams subLp = new LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        subLp.topMargin = (int) (4 * density);
-        root.addView(sub, subLp);
-
-        mStatus = new TextView(this);
-        mStatus.setTextSize(15);
-        mStatus.setTextColor(paper);
-        mStatus.setLineSpacing(0, 1.25f);
-        LinearLayout.LayoutParams statusLp = new LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        statusLp.topMargin = (int) (28 * density);
-        root.addView(mStatus, statusLp);
-
-        mProgress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
-        mProgress.setProgressTintList(ColorStateList.valueOf(amber));
-        mProgress.setIndeterminateTintList(ColorStateList.valueOf(amber));
-        mProgress.setVisibility(View.GONE);
-        LinearLayout.LayoutParams progressLp = new LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        progressLp.topMargin = (int) (18 * density);
-        root.addView(mProgress, progressLp);
-
-        mPickButton = new Button(this);
-        mPickButton.setText("Choose disc image");
-        mPickButton.setTextColor(Color.rgb(26, 22, 14));
-        mPickButton.setTextSize(15);
-        mPickButton.setTypeface(Typeface.DEFAULT_BOLD);
-        mPickButton.setAllCaps(false);
-        GradientDrawable buttonShape = new GradientDrawable();
-        buttonShape.setColor(amber);
-        buttonShape.setCornerRadius(8 * density);
-        mPickButton.setBackground(buttonShape);
-        mPickButton.setPadding((int) (22 * density), (int) (12 * density),
-            (int) (22 * density), (int) (12 * density));
-        mPickButton.setOnClickListener(new View.OnClickListener() {
+        String version = "";
+        try {
+            version = "Version " + getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+        } catch (Throwable ignored) {}  // (the page does without it)
+        mPage = new SetupPage(this, new SetupPage.Actions() {
             @Override
-            public void onClick(View v) {
-                pickIso();
-            }
-        });
-        LinearLayout.LayoutParams buttonLp = new LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        buttonLp.topMargin = (int) (26 * density);
-        root.addView(mPickButton, buttonLp);
+            public void pick() { pickIso(); }
 
-        mCancelButton = new Button(this);
-        mCancelButton.setText("Cancel");
-        mCancelButton.setTextColor(paper);
-        mCancelButton.setTextSize(15);
-        mCancelButton.setAllCaps(false);
-        mCancelButton.setBackgroundColor(Color.TRANSPARENT);
-        mCancelButton.setVisibility(View.GONE);
-        mCancelButton.setOnClickListener(new View.OnClickListener() {
             @Override
-            public void onClick(View v) {
-                mCancelled = true;
-                mCancelButton.setEnabled(false);
-            }
-        });
-        LinearLayout.LayoutParams cancelLp = new LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        cancelLp.topMargin = (int) (10 * density);
-        root.addView(mCancelButton, cancelLp);
-
-        // On its side a phone is short: the page scrolls instead of losing
-        // its button below the edge.
-        ScrollView page = new ScrollView(this);
-        page.setFillViewport(true);
-        page.setBackgroundColor(ink);
-        page.addView(root, new ScrollView.LayoutParams(
-            ScrollView.LayoutParams.MATCH_PARENT, ScrollView.LayoutParams.WRAP_CONTENT));
-        setContentView(page);
+            public void cancel() { askCancel(); }
+        }, version);
+        setContentView(mPage.view);
 
         // Prove the bridge before anything depends on it: if libmain.so
         // or the setup core failed to load, that is the error to show.
-        String bootName;
         try {
-            bootName = nativeSetupInfo();
+            nativeSetupInfo();
         } catch (Throwable t) {
-            setBusy(false);
-            mPickButton.setEnabled(false);
-            setStatus("The setup could not start: " + t + "\n\n"
+            mPage.broken("The setup could not start: " + t + "\n\n"
                 + "The game library did not load. Reinstalling the app is the fix to try.");
             return;
         }
@@ -238,10 +130,6 @@ public class SetupActivity extends Activity {
             startGame();
             return;
         }
-        setStatus("The game files are not set up yet.\n\n"
-            + "Pick your own Crash Tag Team Racing (PS2, US, " + bootName + ") disc image. "
-            + "It is copied into the app and checked before anything is installed; "
-            + "your memory card file is never touched.");
     }
 
     /** Back while the copy runs would leave it working behind a closed
@@ -249,7 +137,7 @@ public class SetupActivity extends Activity {
     @Override
     public void onBackPressed() {
         if (mBusy) {
-            mCancelled = true;
+            askCancel();
             return;
         }
         super.onBackPressed();
@@ -260,6 +148,11 @@ public class SetupActivity extends Activity {
         mCancelled = true;
         mWork.shutdown();
         super.onDestroy();
+    }
+
+    private void askCancel() {
+        mCancelled = true;
+        mPage.cancelling();
     }
 
     private void startGame() {
@@ -285,6 +178,7 @@ public class SetupActivity extends Activity {
         final Uri uri = data.getData();
         mCancelled = false;
         setBusy(true);
+        mPage.busy("Opening the disc image...", -1, true);
         mWork.execute(new Runnable() {
             @Override
             public void run() {
@@ -380,8 +274,8 @@ public class SetupActivity extends Activity {
             return;
         }
 
+        mChecking = true;  // the check and the last files take seconds, and are not left half done
         showProgress("Checking the disc...", -1);
-        showCancel(false);  // the check and the last files take seconds, and are not left half done
         final int rc;
         try {
             rc = nativeInstall(staging.getAbsolutePath(), mGameDir.getAbsolutePath());
@@ -399,7 +293,7 @@ public class SetupActivity extends Activity {
             runOnUiThread(new Runnable() {
                 @Override
                 public void run() {
-                    setStatus("Setup complete. Starting the game...");
+                    mPage.busy("All set. Starting the game...", -1, false);
                     startGame();
                 }
             });
@@ -438,16 +332,11 @@ public class SetupActivity extends Activity {
     }
 
     private void showProgress(final String text, final int percent) {
+        final boolean canCancel = !mChecking;
         runOnUiThread(new Runnable() {
             @Override
             public void run() {
-                setStatus(text);
-                if (percent < 0) {
-                    mProgress.setIndeterminate(true);
-                } else {
-                    mProgress.setIndeterminate(false);
-                    mProgress.setProgress(percent);
-                }
+                mPage.busy(text, percent, canCancel);
             }
         });
     }
@@ -457,35 +346,17 @@ public class SetupActivity extends Activity {
             @Override
             public void run() {
                 setBusy(false);
-                setStatus(message);
+                mPage.ready(message);
             }
         });
     }
 
     private void setBusy(boolean busy) {
         mBusy = busy;
-        mPickButton.setEnabled(!busy);
-        mPickButton.setAlpha(busy ? 0.45f : 1f);  // (the amber shape has no disabled state of its own)
-        mProgress.setVisibility(busy ? View.VISIBLE : View.GONE);
-        if (busy) mProgress.setIndeterminate(true);
-        mCancelButton.setVisibility(busy ? View.VISIBLE : View.GONE);
-        mCancelButton.setEnabled(busy);
+        mChecking = false;
         // The copy takes minutes: a screen that goes dark halfway looks like a crash.
         if (busy) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-    }
-
-    private void showCancel(final boolean show) {
-        runOnUiThread(new Runnable() {
-            @Override
-            public void run() {
-                mCancelButton.setVisibility(show ? View.VISIBLE : View.GONE);
-            }
-        });
-    }
-
-    private void setStatus(String text) {
-        mStatus.setText(text);
     }
 
     private static String mb(long bytes) {

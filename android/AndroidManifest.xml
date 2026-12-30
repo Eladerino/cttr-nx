@@ -69,10 +69,13 @@
              android/jni_import.cpp; it starts the game activity once the
              game folder checks out. Not exported; the game activity (and
              its own check on open) are the only ways in. Turning the phone
-             must not start the copy again: it takes its own changes. -->
+             must not start the copy again: it takes its own changes.
+             Upright, unlike the game: it is read and tapped, not played
+             (Brandon, Dec 30: "the portrait setup page like spm"). -->
         <activity
             android:name="org.cttrnx.test.SetupActivity"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode|density|fontScale|layoutDirection"
+            android:screenOrientation="portrait"
             android:exported="false" />
 
         <!-- Share logs: one zip of the last runs' logs, readable only by
