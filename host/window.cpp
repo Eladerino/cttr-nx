@@ -69,6 +69,7 @@ namespace ps2::kernel { void pace_setup(int every, const char *source); std::uin
 #include "ps2/pace.hpp"
 #include "ps2/video.hpp"
 #include "stretch.hpp"
+#include "swipe_turn.hpp"
 #if defined(PS2_GPU) || defined(__SWITCH__)  // Switch: the deko3d native present takes the panel too
 #include "../runtime/src/gs/gpu/overlay.hpp"  // the quick menu's panel in the WebGPU present pass
 #endif
@@ -1116,35 +1117,23 @@ void poll_port(int port) {
         if (lx == 0x80 && ly == 0x80 && t.tilt != 0.0f)
             lx = static_cast<std::uint8_t>(std::clamp(static_cast<int>(std::lround(t.tilt * 127.5 + 127.5)), 0, 255));
         if (g_keys.touch_right == 1) tstick(t.rx, t.ry, true, rx, ry);  // a right stick on the screen
-        else if (g_keys.touch_right == 0) {
-            // Swipe: the channel carries the drag finger's place, and the push is how far it moved
-            // since the last poll — a drag looks, a still finger (held mid-drag) does not keep
-            // looking, and lifting and dragging again looks again. A floating stick's held tilt
-            // turned for as long as it was held, which is a stick, not a swipe. No dead zone: a
-            // resting drag's movement is exactly zero, so there is nothing to keep out. The gain
-            // is a first value, for hands-on tuning: a drag at about half the screen's width per
-            // second pushes fully (the per-poll movement grows as frames slow, so the look's
-            // speed follows the finger's, not the frame rate's).
-            static float from_x = 0, from_y = 0;
-            static bool dragging = false;
-            if (t.swipe_held) {
-                if (dragging && (rx == 0x80 || ry == 0x80)) {
-                    static constexpr double kSpeed[4] = {0.6, 1.0, 1.6, 2.4};  // the Swipe speed row
-                    const double kSwipeGain = 120.0 * kSpeed[touch_settings::clamped(touch_settings::kSwipeSpeed, g_keys.touch_more[touch_settings::kSwipeSpeed])];
-                    double x = std::clamp(static_cast<double>(t.sx - from_x) * kSwipeGain, -1.0, 1.0);
-                    double y = std::clamp(static_cast<double>(t.sy - from_y) * kSwipeGain, -1.0, 1.0);
-                    if (g_keys.right_invert & 1) x = -x;
-                    if (g_keys.right_invert & 2) y = -y;
-                    const auto byte = [](double v) { return static_cast<std::uint8_t>(std::clamp(static_cast<int>(std::lround(v * 127.5 + 127.5)), 0, 255)); };
-                    if (rx == 0x80) rx = byte(x);
-                    if (ry == 0x80) ry = byte(y);
-                }
-                from_x = t.sx;
-                from_y = t.sy;
-                dragging = true;
-            } else {
-                dragging = false;
-            }
+        // Swipe: the camera turns by as much as the finger travels (host/swipe_turn.hpp says how a stick is made to do that)
+        static SwipeTurn turn;
+        static double seen_x = 0, seen_y = 0;
+        const double by_x = t.sx - seen_x, by_y = t.sy - seen_y;
+        seen_x = t.sx, seen_y = t.sy;
+        if (g_keys.touch_right != 0 || g_menu.is_open() || g_block_input[0] || rx != 0x80 || ry != 0x80) turn.stop();
+        else {
+            static constexpr double kSpeed[4] = {0.6, 1.0, 1.6, 2.4};  // the Swipe speed row
+            static constexpr double kLeast = 0.25;                     // about where the game's own dead zone ends
+            if (by_x != 0 || by_y != 0)
+                turn.moved((g_keys.right_invert & 1) ? -by_x : by_x, (g_keys.right_invert & 2) ? -by_y : by_y,
+                           kSpeed[touch_settings::clamped(touch_settings::kSwipeSpeed, g_keys.touch_more[touch_settings::kSwipeSpeed])]);
+            if (!t.swipe_held) turn.lifted();
+            double x = 0, y = 0;
+            turn.push(ps2::frames_run(), kLeast, x, y);
+            const auto byte = [](double v) { return static_cast<std::uint8_t>(std::clamp(static_cast<int>(std::lround(v * 127.5 + 127.5)), 0, 255)); };
+            if (x != 0 || y != 0) rx = byte(x), ry = byte(y);
         }
     }
 #endif

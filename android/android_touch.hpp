@@ -12,10 +12,10 @@
 // so the mask the Java model builds is the mask poll_port() merges, with no
 // second translation and no layout swap (the button_layout row governs the
 // physical pads and the game's prompts; a labelled on-screen button is the
-// button it labels). The sticks are -1..1, y down. The swipe channel is the right-side drag
-// finger's place, kept apart from the drawn right stick so the Right side row can choose between
-// them (and Off) without either side knowing about the other; the push is made from the place's
-// movement in window.cpp's poll, not from a tilt.
+// button it labels). The sticks are -1..1, y down. The swipe channel is how far the
+// right-side fingers have travelled since the start, kept apart from the drawn right stick so the Right side row can choose
+// between them (and Off) without either side knowing about the other; host/swipe_turn.hpp turns the camera by that travel. A total,
+// not a step: however seldom the window thread looks, nothing the finger did is lost.
 //
 // JNI posts state and flags from the app's threads; everything that touches
 // the game or the menu is consumed by the window thread in window.cpp's
@@ -32,7 +32,7 @@ struct State {
     std::uint32_t buttons = 0;   // window.cpp's Button mask (host/window.cpp)
     float lx = 0, ly = 0;        // the left stick
     float rx = 0, ry = 0;        // the drawn right stick (Right side: Stick)
-    float sx = 0, sy = 0;        // the swipe finger's place, as fractions of the window (Right side: Swipe)
+    double sx = 0, sy = 0;       // all the travel of the swipe fingers so far, in screen heights (Right side: Swipe)
     bool swipe_held = false;     // a swipe drag is down now
     float tilt = 0;              // the phone turned like a wheel, -1 (left) to 1 (right); 0 while Tilt to steer is off
 };

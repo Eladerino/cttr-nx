@@ -8,6 +8,8 @@ trap 'rm -r "${out:?}"' EXIT
 src=android/java/org/cttrnx/test
 javac -Xlint:all -d "$out" "$src"/{PadModel,TouchLayout,TouchStick,StickArea,TouchSettings,TiltSense,ShakeSense}.java tests/android/TouchPadTest.java
 java -cp "$out" org.cttrnx.test.TouchPadTest
+"${CXX:-c++}" -std=c++20 -Ihost tests/android/swipe_turn.cpp -o "$out/swipe"
+"$out/swipe"
 if [ -n "${SDL2_INCLUDE:-}" ]; then flags=(-I"$SDL2_INCLUDE"); else read -ra flags <<<"$(sdl2-config --cflags)"; fi
 "${CXX:-c++}" -std=c++20 -Ihost -Iruntime/include "${flags[@]}" tests/android/touch_table.cpp host/keymap.cpp ${SDL2_LIB:--lSDL2} -o "$out/table"
 "$out/table" >"$out/native.txt"

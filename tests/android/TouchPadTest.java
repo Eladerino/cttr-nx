@@ -207,7 +207,8 @@ public final class TouchPadTest {
         r.down(1, s[0] * 0.55f, s[1] * 0.45f);
         check(r.pad.swipeHeld() && r.pad.buttons(NOW) == 0, "a swipe on the right");
         r.to(1, s[0] * 0.6f, s[1] * 0.45f);
-        check(Math.abs(r.pad.swipePosX() - 0.6f) < 0.001f, "reports where the finger is");
+        check(Math.abs(r.pad.swipePosX() - s[0] * 0.6f / s[1]) < 0.001f && Math.abs(r.pad.swipePosY() - 0.45f) < 0.001f, "reports where the finger is, in screen heights both ways");
+        check(!r.pad.held(PadModel.STICK) && !r.pad.held(PadModel.RSTICK), "and holds no stick");
         r.up(1);
         r.pad.setRightMode(PadModel.RIGHT_OFF);
         r.down(1, s[0] * 0.55f, s[1] * 0.45f);
@@ -218,6 +219,12 @@ public final class TouchPadTest {
         r.to(1, r.pad.x(PadModel.RSTICK) - r.pad.halfW(PadModel.RSTICK), r.pad.y(PadModel.RSTICK));
         check(r.pad.rStickX() < -0.99f, "Stick: pushed left");
         r.up(1);
+        r.down(1, s[0] * 0.55f, s[1] * 0.45f);
+        check(r.pad.held(PadModel.RSTICK) && Math.abs(r.pad.rStickX()) < 0.01f && Math.abs(r.pad.rStickCentreX() - s[0] * 0.55f) < s[1] * 0.2f, "a stick starts where the thumb lands");
+        r.to(1, s[0] * 0.55f + s[1] * 0.3f, s[1] * 0.45f);
+        check(r.pad.rStickX() > 0.99f, "and is pushed from there");
+        r.up(1);
+        check(r.pad.rStickCentreX() == r.pad.x(PadModel.RSTICK), "and goes back to its place");
     }
 
     private static void menu(float[] s) {

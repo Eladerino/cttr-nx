@@ -226,10 +226,6 @@ final class TouchPadView extends View implements PadModel.Out {
         if (mode == PadModel.PLAY && model.menuUp()) return;
         if (mode == PadModel.EDIT_AREA) drawArea(cv);
         else for (int c = 0; c < PadModel.COUNT; ++c) drawControl(cv, c, mode);
-        if (mode == PadModel.PLAY && model.swipeHeld() && look != PadLook.PLAIN) styledStick(cv, PadModel.STICK, model.swipeCentreX(), model.swipeCentreY(),
-                model.halfW(PadModel.STICK), model.swipeX(), model.swipeY(), true, 0.7f);
-        else if (mode == PadModel.PLAY && model.swipeHeld()) drawStick(cv, model.swipeCentreX(), model.swipeCentreY(),
-                model.halfW(PadModel.STICK), model.swipeX(), model.swipeY(), true);
         if (mode != PadModel.PLAY) drawTools(cv, mode);
     }
 
@@ -270,8 +266,8 @@ final class TouchPadView extends View implements PadModel.Out {
         final boolean editing = mode != PadModel.PLAY;
         if (!editing && !model.shown(c)) return;
         if (editing && c == PadModel.RSTICK && model.rightMode() != PadModel.RIGHT_STICK) return;
-        final float x = c == PadModel.STICK ? model.stickCentreX() : model.x(c),
-                y = c == PadModel.STICK ? model.stickCentreY() : model.y(c),
+        final float x = c == PadModel.STICK ? model.stickCentreX() : c == PadModel.RSTICK ? model.rStickCentreX() : model.x(c),
+                y = c == PadModel.STICK ? model.stickCentreY() : c == PadModel.RSTICK ? model.rStickCentreY() : model.y(c),
                 hw = model.halfW(c), hh = model.halfH(c);
         final boolean held = model.held(c) || (c == PadModel.CROSSB && model.gasOn());
         final float dim = editing && model.hidden(c) ? 0.35f : 1f;

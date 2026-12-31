@@ -17,8 +17,8 @@ package org.cttrnx.test;
  * <p>Every button is a control of its own: it has its own place, its own size (half to two and a
  * half times) and can be hidden, except the menu button, which can only be moved and sized. The
  * left stick floats: a thumb landing in its area starts it where it lands. The screen's right
- * side, in Swipe mode, is a second floating stick that is never drawn at rest: a drag there
- * anchors it where the drag starts. Glass that is no control's, in no area and not a swipe goes
+ * side is the camera's: in Swipe mode the finger's travel turns it and nothing is drawn, and in
+ * Stick mode the right stick starts where the thumb lands. Glass that is no control's, in no area and not the camera's goes
  * nowhere; while the game's menu is up the whole pad stands aside and the first finger down is the menu's
  * ({@link Out#pointer}).
  *
@@ -150,7 +150,7 @@ final class PadModel {
     private final int[] finger = new int[MAX_FINGERS], on = new int[MAX_FINGERS];
     private final boolean[] onGas = new boolean[MAX_FINGERS];  // the finger came down on the race set's gas
     private float menuX, menuY;  // where the menu's finger was last reported
-    private final TouchStick stick = new TouchStick(), rStick = new TouchStick(), swipe = new TouchStick();
+    private final TouchStick stick = new TouchStick(), rStick = new TouchStick();
     private int dpadBits;
     private final StickArea area = new StickArea();
 
@@ -234,7 +234,7 @@ final class PadModel {
     void setRightMode(int mode) {
         if (mode == rightMode) return;
         rightMode = mode;
-        swipe.up();
+        swiping = false;
         rStick.up();
     }
 
@@ -334,17 +334,16 @@ final class PadModel {
     float stickCentreY() { return stick.held() ? stick.centreY() : cy[STICK]; }
     float rStickX() { return rStick.x(); }
     float rStickY() { return rStick.y(); }
-    float swipeX() { return swipe.x(); }
-    float swipeY() { return swipe.y(); }
-    boolean swipeHeld() { return swipe.held(); }
-    /* The swipe finger's place, as fractions of the window: the channel the native side reads.
-     * The push is made there from how far the place moved, not from the stick's tilt (see
-     * swipePos in down/move); the TouchStick above only draws the drag's circle. */
-    private float swipeFx, swipeFy;
-    float swipePosX() { return swipeFx; }
-    float swipePosY() { return swipeFy; }
-    float swipeCentreX() { return swipe.centreX(); }
-    float swipeCentreY() { return swipe.centreY(); }
+    float rStickCentreX() { return rStick.held() ? rStick.centreX() : cx[RSTICK]; }
+    float rStickCentreY() { return rStick.held() ? rStick.centreY() : cy[RSTICK]; }
+    /* The swipe finger: whether one is down, and its place in screen heights both ways, so that a
+     * swipe across counts the same as one up or down. The native side adds up its travel and turns
+     * the camera by that (host/swipe_turn.hpp). */
+    private boolean swiping;
+    private float swipeAtX, swipeAtY;
+    boolean swipeHeld() { return swiping; }
+    float swipePosX() { return swipeAtX; }
+    float swipePosY() { return swipeAtY; }
     int dpadHeld() { return dpadBits; }
 
     /** Lets go of everything (the app lost the screen, a menu state changed). */
@@ -354,7 +353,7 @@ final class PadModel {
         menuFinger = -1;
         stick.up();
         rStick.up();
-        swipe.up();
+        swiping = false;
         dpadBits = 0;
         java.util.Arrays.fill(onGas, false);
         if (!automatic()) gasOn = false;
@@ -429,16 +428,14 @@ final class PadModel {
         } else if (controls && !hidden[STICK] && floating() && !stick.held() && inArea(x, y)) {
             stick.down(cx[STICK], cy[STICK], x, y, reach(STICK), true, w, h);
             c = ON_STICK;
-        } else if (controls && rightMode == RIGHT_SWIPE && cameraSide(x) && !swipe.held()) {
-            // The right side's drag: a floating stick anchored where the drag starts, drawn only
-            // while it is held. What crosses to the game is the finger's place (swipeFx/swipeFy):
-            // the native side makes the camera's push from the place's movement, so the drag is a
-            // swipe — it looks while it moves and stops when it stops — and not a stick, whose
-            // held tilt would keep turning.
-            swipe.down(x, y, x, y, halfW(STICK), true, w, h);
-            swipeFx = x / w;
-            swipeFy = y / h;
+        } else if (controls && rightMode == RIGHT_SWIPE && cameraSide(x) && !swiping) {
+            swiping = true;
+            swipeAtX = x / h;
+            swipeAtY = y / h;
             c = ON_SWIPE;
+        } else if (controls && rightMode == RIGHT_STICK && !hidden[RSTICK] && cameraSide(x) && !rStick.held()) {
+            rStick.down(cx[RSTICK], cy[RSTICK], x, y, reach(RSTICK), true, w, h);
+            c = ON_RSTICK;
         } else {
             c = GLASS;
         }
@@ -483,9 +480,8 @@ final class PadModel {
         } else if (on[i] == ON_RSTICK) {
             rStick.move(x, y);
         } else if (on[i] == ON_SWIPE) {
-            swipe.move(x, y);
-            swipeFx = x / w;
-            swipeFy = y / h;
+            swipeAtX = x / h;
+            swipeAtY = y / h;
         } else if (on[i] == ON_DPAD) {
             dpadBits = dpadAt(x, y);
         } else if (on[i] == SLID || (on[i] >= 0 && slides(on[i]))) {
@@ -519,7 +515,7 @@ final class PadModel {
         } else if (was == ON_RSTICK) {
             rStick.up();
         } else if (was == ON_SWIPE) {
-            swipe.up();
+            swiping = false;
         } else if (was == ON_DPAD) {
             dpadBits = 0;
         } else if (was == MENU && !cancelled && controlAt(x, y, false) == MENU) {

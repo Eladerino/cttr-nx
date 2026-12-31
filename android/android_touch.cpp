@@ -18,7 +18,8 @@
 namespace {
 
 std::atomic<std::uint32_t> g_buttons{0};
-std::atomic<float> g_lx{0}, g_ly{0}, g_rx{0}, g_ry{0}, g_sx{0}, g_sy{0};
+std::atomic<float> g_lx{0}, g_ly{0}, g_rx{0}, g_ry{0};
+std::atomic<double> g_sx{0}, g_sy{0};
 std::atomic<bool> g_swipe_held{false};
 std::atomic<float> g_tilt{0};
 std::atomic<bool> g_menu_button{false}, g_menu_back{false};
@@ -117,14 +118,20 @@ JNIEXPORT void JNICALL Java_org_cttrnx_test_CttrActivity_nativeSetTouchState(JNI
     g_ry.store(ry, std::memory_order_relaxed);
 }
 
-// CttrActivity.nativeSetTouchSwipe: the right-side drag's finger place, as
-// fractions of the window (Right side: Swipe), and whether a drag is down
-// at all. The place, not a tilt: window.cpp's poll makes the camera's push
-// from how far the place moved since the last poll, which is what makes
-// the drag a swipe rather than a floating stick.
+// CttrActivity.nativeSetTouchSwipe: the right-side drag's finger place, in
+// screen heights (Right side: Swipe), and whether a drag is down at all.
+// Its movement is added to the travel here, on the app's one UI thread, so
+// every event counts and a finger landing somewhere else counts for nothing.
 JNIEXPORT void JNICALL Java_org_cttrnx_test_CttrActivity_nativeSetTouchSwipe(JNIEnv *, jclass, jfloat sx, jfloat sy, jboolean held) {
-    g_sx.store(sx, std::memory_order_relaxed);
-    g_sy.store(sy, std::memory_order_relaxed);
+    static float at_x = 0, at_y = 0;
+    static bool down = false;
+    if (held == JNI_TRUE && down) {
+        g_sx.store(g_sx.load(std::memory_order_relaxed) + (sx - at_x), std::memory_order_relaxed);
+        g_sy.store(g_sy.load(std::memory_order_relaxed) + (sy - at_y), std::memory_order_relaxed);
+    }
+    at_x = sx;
+    at_y = sy;
+    down = held == JNI_TRUE;
     g_swipe_held.store(held == JNI_TRUE, std::memory_order_relaxed);
 }
 
