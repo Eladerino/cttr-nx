@@ -60,6 +60,8 @@ __pycache__/
 *.webm
 *.avi
 *.mkv
+# The Android app's own icons are drawn for it, not taken from a game: the build fails without them.
+!/android/res*/**/*.png
 
 # Per-lane git worktrees, and the old fork clone until it is removed.
 /wt/
