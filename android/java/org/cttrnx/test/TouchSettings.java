@@ -15,7 +15,7 @@ final class TouchSettings {
     static final String[] KEY = {"touch_size", "touch_swap", "touch_press", "touch_stick", "touch_stick_size",
         "touch_follow", "touch_hide", "touch_swipe_speed", "touch_tilt", "touch_reach", "touch_dead", "touch_curve", "touch_shake",
         "touch_look", "touch_names", "touch_race", "touch_gas"};
-    static final int[] START = {1, 0, 1, 0, 1, 1, 0, 1, 0, 1, 1, 1, 0, 0, 1, 1, 0};
+    static final int[] START = {1, 0, 1, 0, 1, 1, 0, 1, 0, 1, 1, 1, 0, 2, 1, 1, 0};
     static final int[] STEPS = {4, 2, 2, 2, 4, 2, 2, 4, 4, 3, 3, 3, 4, 4, 2, 2, 3};
 
     /* STICK */

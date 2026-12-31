@@ -31,7 +31,7 @@ inline constexpr Setting kTable[kCount] = {
     {"touch_dead", 1, 3, {"none", "small", "large"}, {"None", "Small", "Large"}, {"Nada", "Poca", "Mucha"}},
     {"touch_curve", 1, 3, {"gentle", "even", "quick"}, {"Gentle", "Even", "Quick"}, {"Suave", "Igual", "Rápida"}},
     {"touch_shake", 0, 4, {"off", "light", "normal", "firm"}, {"Off", "Light", "Normal", "Firm"}, {"No", "Leve", "Normal", "Fuerte"}},
-    {"touch_look", 0, 4, {"plain", "signs", "garage", "board"}, {"Plain", "Road signs", "Garage", "Signboard"}, {"Sencillo", "Señales", "Taller", "Letrero"}},
+    {"touch_look", 2, 4, {"plain", "signs", "garage", "board"}, {"Plain", "Road signs", "Garage", "Signboard"}, {"Sencillo", "Señales", "Taller", "Letrero"}},
     {"touch_names", 1, 2, {"off", "on"}, {"Off", "On"}, {"No", "Sí"}},
     {"touch_race", 1, 2, {"off", "on"}, {"Off", "On"}, {"No", "Sí"}},
     {"touch_gas", 0, 3, {"hold", "lock", "automatic"}, {"Hold", "Lock", "Automatic"}, {"Mantener", "Fijar", "Automático"}},
