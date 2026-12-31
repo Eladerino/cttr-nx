@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <stdexcept>
 #include <cstdio>
 #include <cstdlib>
@@ -115,6 +116,7 @@ std::uint32_t g_osd_config = 0;
 pace::Hold g_pace;
 pace::Count g_pace_count;
 std::uint64_t g_pace_until = 0;
+std::atomic<std::uint64_t> g_pictures_made{0};  // g_pace_count.pictures, for the window's frame rate counter
 int g_pace_thread = 0;
 int g_pace_held = 0;  // threads in kWaitPace (a hint for on_vblank_start, counted again there)
 
@@ -570,12 +572,16 @@ void pace_setup(int every, const char *source) {
 }
 
 int pace_every() { return g_pace.every; }
+std::uint64_t pictures_made() { return g_pictures_made.load(std::memory_order_relaxed); }
 
 void pace_picture() {
     const std::uint64_t frame = frame_count();
     const std::uint64_t pictures = g_pace_count.pictures;
     g_pace_count.picture(frame);
-    if (g_pace_count.pictures != pictures) frame_timer::count(frame_timer::kNewPictures);
+    if (g_pace_count.pictures != pictures) {
+        frame_timer::count(frame_timer::kNewPictures);
+        g_pictures_made.fetch_add(1, std::memory_order_relaxed);
+    }
     if (g_pace.every <= 1) return;
     const std::uint64_t until = g_pace.picture(frame);
     if (!until) return;

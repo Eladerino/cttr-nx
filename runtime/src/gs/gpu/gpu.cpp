@@ -107,6 +107,7 @@ struct Overlay {
 } g_overlay;
 std::uint32_t g_field = 0, g_last_width = 0, g_last_height = 0;
 bool g_have_previous = false;
+std::uint32_t g_scale_limit = 4;  // the largest PS2_SCALE this chip's buffers allow (init)
 std::uint32_t g_scale = 1, g_copy_words = 1u << 20, g_field_words = 1u << 19;
 // Round 14 (D2-ROUND13-DIAGNOSIS.md §4.2): the gather/scatter pair arena
 // appended to scratch -- 65,536 (final word, shift, mask, value) pairs.
@@ -115,6 +116,25 @@ std::uint32_t g_scale = 1, g_copy_words = 1u << 20, g_field_words = 1u << 19;
 constexpr std::uint64_t GS_PAIR_WORDS = 65536ull * 4;
 constexpr std::uint32_t GS_PAIR_BASE = 2097152u;
 std::uint32_t g_sharp_2d = 1;
+
+// Where the game's picture goes in a window `w` x `h` (ps2::set_picture_fill): the rectangle of the window it covers, the size all of it
+// would have there, and what of it does not fit, for the last word of blit.wgsl's options.
+struct PictureFit {
+    float x, y, w, h;
+    std::uint32_t full_w, full_h, lost;
+};
+[[maybe_unused]] PictureFit fit_picture(float w, float h) {
+    const float aspect = g_options.widescreen ? 16.0f / 9.0f : 4.0f / 3.0f;
+    const int how = ps2::picture_fill();
+    if (how == 1 || w < 1 || h < 1) return {0, 0, w, h, static_cast<std::uint32_t>(w), static_cast<std::uint32_t>(h), 0};
+    if (how == 2) {
+        const float fw = std::max(w, h * aspect), fh = fw / aspect;
+        const auto share = [](float seen, float all) { return static_cast<std::uint32_t>(std::clamp((1.0f - seen / all) * 4096.0f, 0.0f, 4095.0f)); };
+        return {0, 0, w, h, static_cast<std::uint32_t>(fw), static_cast<std::uint32_t>(fh), share(w, fw) << 8 | share(h, fh) << 20};
+    }
+    const float fw = std::min(w, h * aspect), fh = fw / aspect;
+    return {(w - fw) * 0.5f, (h - fh) * 0.5f, fw, fh, static_cast<std::uint32_t>(fw), static_cast<std::uint32_t>(fh), 0};
+}
 
 std::uint32_t field_base(std::uint32_t field) { return g_copy_words + (field & 1u) * g_field_words; }
 
@@ -6895,9 +6915,8 @@ void submit(WGPUTextureView present_view = nullptr) {
         rd.colorAttachments = &color;
         WGPURenderPassEncoder rp = wgpuCommandEncoderBeginRenderPass(enc, &rd);
         const float w = static_cast<float>(g_surface_width), h = static_cast<float>(g_surface_height);
-        const float aspect = g_options.widescreen ? 16.0f / 9.0f : 4.0f / 3.0f;
-        const float vw = std::min(w, h * aspect), vh = vw / aspect;
-        wgpuRenderPassEncoderSetViewport(rp, (w - vw) * 0.5f, (h - vh) * 0.5f, vw, vh, 0.0f, 1.0f);
+        const PictureFit fit = fit_picture(w, h);
+        wgpuRenderPassEncoderSetViewport(rp, fit.x, fit.y, fit.w, fit.h, 0.0f, 1.0f);
         wgpuRenderPassEncoderSetPipeline(rp, g_blit);
         wgpuRenderPassEncoderSetBindGroup(rp, 0, g_blit_group, 0, nullptr);
         wgpuRenderPassEncoderDraw(rp, 3, 1, 0, 0);
@@ -8208,6 +8227,21 @@ bool init(Mode m) {
     }
 #endif  // !PS2_DEKO
     if (const char *scale = std::getenv("PS2_SCALE")) g_scale = std::clamp<std::uint32_t>(static_cast<std::uint32_t>(std::atoi(scale)), 1u, 4u);
+#if !defined(PS2_DEKO) && !defined(__EMSCRIPTEN__)
+    // The two largest buffers grow with the square of the scale (scratch is 2 M words at 1x), and a phone's chip often binds no more
+    // than 128 MiB at once: 4x is a little over that. A scale this chip cannot bind becomes the largest one it can, instead of a
+    // painter that draws nothing. The menu shows the scale in force (gs::gpu::scale()).
+    if (WGPULimits have = WGPU_LIMITS_INIT; wgpuDeviceGetLimits(g_device, &have) == WGPUStatus_Success) {
+        const std::uint64_t most = std::min(have.maxStorageBufferBindingSize, have.maxBufferSize);
+        const std::uint32_t asked = g_scale;
+        while (g_scale_limit > 1 && ((2ull << 20) * g_scale_limit * g_scale_limit + GS_PAIR_WORDS) * 4 > most) --g_scale_limit;
+        g_scale = std::min(g_scale, g_scale_limit);
+        if (g_scale != asked)
+            std::fprintf(stderr, "[gpu] a resolution of %ux needs larger buffers than this graphics chip binds (%llu MB): %ux it is\n", asked,
+                         static_cast<unsigned long long>(most >> 20), g_scale);
+    }
+#endif
+    std::fprintf(stderr, "[gpu] painting at %ux\n", g_scale);
     // PS2_SHARP_2D: how upscaled 2D art (text, icons, menus) is filtered, see SHARP in gs.wgsl: 0 plain bilinear, 1 sharp (the
     // default), 2 sharpest
     if (const char *sharp = std::getenv("PS2_SHARP_2D")) g_sharp_2d = std::clamp<std::uint32_t>(static_cast<std::uint32_t>(std::atoi(sharp)), 0u, 2u);
@@ -9742,9 +9776,8 @@ bool present(const DisplaySource &src) {
     const std::uint32_t param = display_params(src, current);
     push_display(src, current, param);
     const float sw = static_cast<float>(g_surface_width), sh = static_cast<float>(g_surface_height);
-    const float aspect = g_options.widescreen ? 16.0f / 9.0f : 4.0f / 3.0f;
-    const float vw = std::min(sw, sh * aspect), vh = vw / aspect;
-    const std::uint32_t blit[8] = {src.width * g_scale, src.height * g_scale, current, previous, blend ? 1u : 0u, static_cast<std::uint32_t>(vw), static_cast<std::uint32_t>(vh), ps2::video_options()};
+    const PictureFit fit = fit_picture(sw, sh);
+    const std::uint32_t blit[8] = {src.width * g_scale, src.height * g_scale, current, previous, blend ? 1u : 0u, fit.full_w, fit.full_h, ps2::video_options() | fit.lost};
     post::drain();  // the last picture is presented before this one's acquire
     std::memcpy(post::g_blit, blit, sizeof blit);  // written by the next submit (its job with the submit thread), before the frame's other writes
     post::g_blit_pending = true;
@@ -10057,9 +10090,8 @@ bool present_again() {
     // the same picture as the last present (its fields are still in the scratch buffer: the game draws nothing while it waits), with the
     // window's size and the picture look of now
     const float sw = static_cast<float>(g_surface_width), sh = static_cast<float>(g_surface_height);
-    const float aspect = g_options.widescreen ? 16.0f / 9.0f : 4.0f / 3.0f;
-    const float vw = std::min(sw, sh * aspect), vh = vw / aspect;
-    const std::uint32_t tail[3] = {static_cast<std::uint32_t>(vw), static_cast<std::uint32_t>(vh), ps2::video_options()};
+    const PictureFit fit = fit_picture(sw, sh);
+    const std::uint32_t tail[3] = {fit.full_w, fit.full_h, ps2::video_options() | fit.lost};
     wgpuQueueWriteBuffer(g_queue, g_blit_params, 20, tail, sizeof tail);
     WGPUSurfaceTexture st = WGPU_SURFACE_TEXTURE_INIT;
     wgpuSurfaceGetCurrentTexture(g_surface, &st);
@@ -10088,6 +10120,9 @@ bool present_again() {
 }
 
 #endif  // PS2_DEKO
+std::uint32_t scale() { return g_scale; }
+std::uint32_t scale_limit() { return g_scale_limit; }
+
 double busy_ms() {
     if (!g_measured) return 0.0;
     return static_cast<double>(g_measured_ns) / static_cast<double>(g_measured) * static_cast<double>(g_total_passes) / 1e6;

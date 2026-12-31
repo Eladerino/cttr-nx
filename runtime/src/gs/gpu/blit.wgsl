@@ -215,15 +215,19 @@ fn reduced_scene(uv: vec2<f32>) -> vec3<f32> {
 
 @fragment
 fn fs(in: VertexOut) -> @location(0) vec4<f32> {
+    // Picture size "cut to fill": the picture is larger than the window (out_width x out_height is all of it), and the window shows its
+    // middle. Bits 8 to 19 and 20 to 31 are the share that is lost across and down, in 4096ths; 0, the usual, shows everything.
+    let lost = vec2<f32>(f32((blit.options >> 8u) & 4095u), f32(blit.options >> 20u)) / 4096.0;
+    let uv = 0.5 + (in.uv - 0.5) * (1.0 - lost);
     var c: vec3<f32>;
     if (blit.width > blit.out_width + blit.out_width / 16u || blit.height > blit.out_height + blit.out_height / 16u) {
-        return vec4<f32>(clamp(reduced_scene(in.uv), vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
+        return vec4<f32>(clamp(reduced_scene(uv), vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
     }
     if ((blit.options & 4u) != 0u) {
-        c = sharp_scene(in.uv);
+        c = sharp_scene(uv);
     } else {
-        c = scene(in.uv);
+        c = scene(uv);
     }
-    if ((blit.options & 1u) != 0u) { c = edge_aa(in.uv, c); }
+    if ((blit.options & 1u) != 0u) { c = edge_aa(uv, c); }
     return vec4<f32>(clamp(c, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
 }

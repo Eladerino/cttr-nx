@@ -545,6 +545,9 @@ bool request_state_operation(bool loading, const char *path, void (*complete)(bo
 
 void set_video_options(std::uint32_t options) { g_video_options.store(options, std::memory_order_relaxed); }
 std::uint32_t video_options() { return g_video_options.load(std::memory_order_relaxed); }
+std::atomic<int> g_picture_fill{0};
+void set_picture_fill(int how) { g_picture_fill.store(how, std::memory_order_relaxed); }
+int picture_fill() { return g_picture_fill.load(std::memory_order_relaxed); }
 
 namespace {
 
