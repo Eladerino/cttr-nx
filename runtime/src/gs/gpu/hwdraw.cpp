@@ -510,6 +510,24 @@ struct Look {
     }
 };
 
+// As in the Switch's copy (hwdraw_deko.cpp), whose release settings turn both on:
+// PS2_GPU_HW_Z32=1: 32-bit depth buffers on the card too (depth / 2^32 as a float: the low 8 bits of large depths are rounded).
+// PS2_GPU_HW_BLEND2=1: two more blend forms, at most one level apart from the chip.
+// (Read at the first use, not when the library is loaded: on Android config.txt reaches the environment only after that.)
+bool z32_on() {
+    static const bool on = os::env("PS2_GPU_HW_Z32") == "1";
+    return on;
+}
+bool blend2_on() {
+    static const bool on = os::env("PS2_GPU_HW_BLEND2") == "1";
+    return on;
+}
+double g_zmax = 16777215.0, g_zscale = 1.0 / 16777216.0;  // the range of the depth buffer the shapes are drawn on (the painter clamps to it) and what makes it the card's 0..1
+void depth_range(std::uint32_t zpsm) {
+    g_zmax = zpsm == 0x30 ? 4294967295.0 : (zpsm == 0x32 || zpsm == 0x3A) ? 65535.0 : 16777215.0;
+    g_zscale = zpsm == 0x30 ? 1.0 / 4294967296.0 : 1.0 / 16777216.0;
+}
+
 // The chip's blend equation is ((A - B) * C >> 7) + D with A, B, D one of Cs (shape colour), Cd (colour already there), 0 and C one of As, Ad, FIX
 // (0x80 counts as 1.0). The card's is src * srcFactor (op) dst * dstFactor. These are the cases that reduce to it directly (worked out on paper
 // from the two equations): with C = c, (A,B,D) =
@@ -553,6 +571,9 @@ bool blend_of(const std::uint32_t *s, Look &l) {
     else if (a == 2 && b == 0 && d == 1) exact ? (void)(l.src = kOne, l.dst = kOne, l.op = 2, l.premul = 2) : (void)(l.src = cf, l.dst = kOne, l.op = 2);
     else if (a == 0 && b == 1 && d == 2) l.src = cf, l.dst = cf, l.op = 1;
     else if (a == 0 && b == 2 && d == 2) exact ? (void)(l.src = kOne, l.dst = kZero, l.premul = 1) : (void)(l.src = cf, l.dst = kZero);
+    else if (a == 1 && b == 2 && d == 0 && c == 2 && s[9] == 128) l.src = kOne, l.dst = kOne;  // (Cd - 0) * FIX + Cs with FIX = 1.0: Cs + Cd, exact
+    else if (blend2_on() && a == 1 && b == 0 && d == 2 && c == 2 && s[9] <= 128) l.src = cf, l.dst = cf, l.op = 2;  // (Cd - Cs) * FIX/128 + 0 (reverse subtract); exact at 128, at most one level apart elsewhere
+    else if (blend2_on() && a == 2 && b == 1 && d == 1) l.src = kZero, l.dst = ci;  // (0 - Cd) * c + Cd = Cd * (1 - c); the chip cuts down, the card rounds (at most one level apart)
     else {
         l.why = "blend equation";
         return false;
@@ -569,7 +590,7 @@ Look classify(const std::uint32_t *s, bool decodable) {
     if ((modes >> 28) & 3u) { l.why = "scan mask"; return l; }
     if (fpsm != 0 && fpsm != 1 && fpsm != 2 && fpsm != 0x0A) { l.why = "frame format"; return l; }
     const bool zte = flags & 512u;
-    if (zte && s[6] != 0x31) { l.why = "depth format"; return l; }
+    if (zte && s[6] != 0x31 && s[6] != 0x32 && s[6] != 0x3A && !(s[6] == 0x30 && z32_on())) { l.why = s[6] == 0x30 ? "depth format Z32 (PS2_GPU_HW_Z32=1 takes it)" : "depth format"; return l; }
     if ((flags & 2u) && !decodable) { l.why = "texture window or size"; return l; }
     l.mask = 0;
     if (fpsm <= 1) {
@@ -605,11 +626,19 @@ Look classify(const std::uint32_t *s, bool decodable) {
     }
     l.zwrite = zwrite;
     if (flags & 8u) {
-        if (!(flags & 2048u) && l.mask != 0) {  // the card's blend saturates; with the clamp off the chip wraps around (the game adds to one channel that way)
-            l.why = "colour wrap-around (clamp off) with blending";
-            return l;
-        }
         if (!blend_of(s, l)) return l;
+        // The card's blend saturates; with the clamp off the chip wraps around (the game adds to one channel that way). A blend that mixes the shape and the
+        // target with a factor of at most 1 (the card clamps the factor to 1) never leaves 0..255, so nothing wraps there and the card can take it: the same
+        // rule as the Switch's copy of this file (PS2_GPU_HW_WRAP there). PS2_GPU_HW_WRAP=0 refuses every blend with the clamp off.
+        if (!(flags & 2048u) && l.mask != 0) {
+            static const bool wrap_ok = os::env("PS2_GPU_HW_WRAP") != "0";
+            const std::uint32_t a = (modes >> 12) & 3u, b = (modes >> 14) & 3u, d = (modes >> 18) & 3u;
+            const bool convex = (a == 0 && b == 1 && d == 1) || (a == 1 && b == 0 && d == 0) || (a == b && d != 2);
+            if (!wrap_ok || !convex) {
+                l.why = "colour wrap-around (clamp off) with blending";
+                return l;
+            }
+        }
         if (!l.blend) l.alpha_out = false;  // a plain write (A = B = Cs...) uses no factor: the stored alpha is the raw one
     }
     if (((l.alpha_out && l.blend) || keep_alpha) && (l.mask & 8u)) {  // the blend uses the shape alpha as its factor (a/128 here, the stored alpha is a/255), or a failed test keeps the old alpha: dual-source blending or a draw of its own writes the alpha channel
@@ -1115,7 +1144,7 @@ double shape_pixels(const std::uint32_t *r) {
 void corner(std::vector<Vtx> &out, float x, float y, double z, std::uint32_t colour, float s, float t, float q, float fog, std::uint32_t si) {
     Vtx v;
     v.x = x, v.y = y;
-    v.z = static_cast<float>(std::clamp(z, 0.0, 16777215.0) / 16777216.0);
+    v.z = static_cast<float>(std::clamp(z, 0.0, g_zmax) * g_zscale);
     v.r = static_cast<float>(colour & 0xFFu), v.g = static_cast<float>((colour >> 8) & 0xFFu), v.b = static_cast<float>((colour >> 16) & 0xFFu), v.a = static_cast<float>(colour >> 24);
     v.s = s, v.t = t, v.q = q, v.fog = fog;
     v.si = si;
@@ -1301,6 +1330,7 @@ void make_plan(const Context &ctx, std::vector<Sub> &subs) {
     std::vector<BatchPlan> bp(g_batches.size());
     for (std::uint32_t bi = 0; bi < g_batches.size(); ++bi) {
         const Batch &b = g_batches[bi];
+        if (b.setups.size() >= kSetupWords) depth_range(b.setups[6]);
         const std::uint32_t nset = static_cast<std::uint32_t>(b.setups.size() / kSetupWords), base = static_cast<std::uint32_t>(P.setups.size() / kHwSetup);
         P.setups.resize(P.setups.size() + static_cast<std::size_t>(nset) * kHwSetup, 0);
         bp[bi].base = base;
@@ -3513,6 +3543,7 @@ Tgt *pick_source(const LiveBatch &b, Tgt &T, std::vector<std::uint8_t> &fed, Rec
 
 bool batch(const LiveBatch &b) {
     const std::uint32_t nset = b.setup_count;
+    depth_range(b.zpsm);
     static std::vector<Look> looks, alts;
     static std::vector<AlphaRange> rngs;
     static std::vector<std::uint8_t> has_alt;
