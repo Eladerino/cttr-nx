@@ -141,6 +141,7 @@ endif()
 # android/jni_import.cpp bridges SetupActivity to the extractor's setup core,
 # so the core's sources (the same set switch/first_run.cpp links on Switch)
 # are part of the app library too. Work item 3 adds the touch pad's seam:
+# android/android_perf.cpp tells the phone how long a refresh takes, and
 # android/android_touch.cpp holds the Java pad's state and flags, which
 # host/window.cpp merges into its pad poll (its JNI entries are
 # CttrActivity's, declared beside SetupActivity's in the shell).
@@ -148,6 +149,7 @@ add_library(main SHARED
     android/android_entry.cpp
     android/jni_import.cpp
     android/android_touch.cpp
+    android/android_perf.cpp
     extractor/src/setup_core.cpp
     extractor/src/iso9660.cpp
     extractor/src/pnach.cpp

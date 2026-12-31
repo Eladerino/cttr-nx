@@ -59,7 +59,16 @@ enum class Command {
     save_out,       // info page (Android): a copy of the memory card to a place the player picks
     save_in,        // info page (Android): a memory card file to play on with, from the next start
     // the rest of the pad's settings, in touch_settings::Id's order (host/touch_settings.hpp)
-    touch_size, touch_swap, touch_press, touch_stick, touch_stick_size, touch_follow, touch_hide, touch_swipe_speed, touch_tilt
+    touch_size, touch_swap, touch_press, touch_stick, touch_stick_size, touch_follow, touch_hide, touch_swipe_speed, touch_tilt,
+    touch_reach, touch_dead, touch_curve, touch_shake, touch_look, touch_names, touch_race, touch_gas,
+    // more of Android's own
+    touch_reset,    // every row of the touch page and the pad's layout, back to how they came (asked once, like Quit)
+    restart,        // the game ends and starts again, for the rows that wait for that (asked once); shown while one does
+    speed_log,      // PS2_FRAME_TIMER: where each refresh's time goes, written to the log from the next start
+    picture_fill,   // PS2_PICTURE_FILL: the whole picture with bars, stretched, or cut to fill the screen; applies at once
+    // which button of a controller works each of the PS2 pad's, in keymap::kPadMapKey's order
+    pad_cross, pad_circle, pad_square, pad_triangle, pad_l1, pad_r1, pad_l2, pad_r2, pad_l3, pad_r3,
+    pad_reset       // those ten back to how they came (asked once)
 };
 
 // The row's place in touch_settings::kTable, or -1 for a row that is not one of those.
@@ -67,13 +76,21 @@ constexpr int touch_more_id(Command c) {
     const int id = static_cast<int>(c) - static_cast<int>(Command::touch_size);
     return id >= 0 && id < touch_settings::kCount ? id : -1;
 }
-static_assert(touch_more_id(Command::touch_tilt) == touch_settings::kTilt);
+static_assert(touch_more_id(Command::touch_tilt) == touch_settings::kTilt && touch_more_id(Command::touch_gas) == touch_settings::kGas);
+// The row's place in keymap::kPadMapKey, or -1.
+constexpr int pad_map_id(Command c) {
+    const int id = static_cast<int>(c) - static_cast<int>(Command::pad_cross);
+    return id >= 0 && id < 10 ? id : -1;
+}
+// The rows that ask once: the first press arms them, the second goes ahead.
+constexpr bool asks_once(Command c) { return c == Command::quit || c == Command::restart || c == Command::touch_reset || c == Command::pad_reset; }
 
 // What the entries show; the window fills it in before each drawing.
 struct Values {
     std::string look;       // "Sharp + smooth edges"
     int scale_now = 1;      // the inner resolution the game runs at
     int scale_next = 1;     // the one written in keys.ini for the next start
+    int scale_most = 4;     // the largest the graphics chip can hold
     bool scale_locked = false;  // PS2_SCALE is set: keys.ini does not count
     int sharp_now = 1, sharp_next = 1;  // the 2D art filter (0 soft, 1 sharp, 2 sharpest): this run's, and keys.ini's for the next start
     bool sharp_locked = false;  // PS2_SHARP_2D is set
@@ -86,6 +103,11 @@ struct Values {
     int touch_right = 0;     // 0 swipe, 1 a right stick, 2 nothing
     int touch_opacity = 80;  // percent
     int touch_more[touch_settings::kCount] = {};  // touch_settings::Id
+    int pad_map[10] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9};  // the controller's button for each (keymap::kPadMapWord)
+    int picture_fill = 0;    // 0 the whole picture, 1 stretched, 2 cut
+    bool restart_wanted = false;  // a changed row waits for the next start
+    bool speed_log_on = false;
+    bool testing = false;    // PS2_MENU_TESTING=1: the rows for testing are shown even with all of them as they came
     // the config.txt rows (class B: the value in the file, for the next start; the window reads them per drawing)
     bool reverb_on = true;        // PS2_SPU2_REVERB: the sound's reverb
     bool widescreen_on = true;    // PS2_WIDESCREEN: the entry's --widescreen flag
@@ -138,6 +160,10 @@ struct Picture {
 // title, body and button labels at open_modal() time. Focus trap: while it is open, move/page_step/choose/side/
 // select_at do nothing and pad input must be routed to modal_move/modal_choose/modal_cancel (window.cpp).
 enum class ModalChoice { none, confirm, cancel };
+
+// The rows of a tab that can be highlighted now, in order, and how many tabs there are (tests/android/touch_menu.cpp).
+std::vector<Command> rows_of_page(int page, const Values &v);
+extern const int kTabs;
 
 class Menu {
 public:
@@ -202,11 +228,16 @@ public:
     static void draw_note(int window_width, int window_height, const std::string &text, Picture &out);
     // The frame rate counter (the Show frame rate row): a small plate in the top left corner while the game runs
     static void draw_fps(int window_width, int window_height, double fps, Picture &out);
+    // The same on Android: the new pictures a second (0: not known, left out) and the game's speed, 100 at full speed. The counter above
+    // counts screen refreshes, so a 30 picture game at full speed reads 60 there, and the first phone run took 30 for 60 because of it.
+    static void draw_speed(int window_width, int window_height, double pictures, int percent, Picture &out);
 
 private:
     bool open_ = false;
     int selected_ = 0;
     int selected_per_page_[7] = {};  // remembered focus row per tab page (game..cheats, polish #3); reset by open()
+    Command armed_ = Command::none;  // which row quit_armed_ is about (asks_once())
+    bool armed(Command c) const { return quit_armed_ && armed_ == c; }
     bool quit_armed_ = false;  // Quit was chosen once; the next Enter ends the game, anything else takes it back
     Command cheat_armed_ = Command::none;  // a progress cheat row was chosen once; the next Enter fires it (Quit-arm pattern)
 #if defined(__ANDROID__) || defined(QM_PREVIEW_ANDROID)

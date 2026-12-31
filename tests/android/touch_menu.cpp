@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <map>
 #include <set>
 #include <string>
@@ -91,6 +92,8 @@ struct Rig {
 
 static void walk(int w, int h) {
     Rig r(w, h);
+    r.v.testing = r.v.restart_wanted = true;  // every row there is
+    r.draw();
     check(r.p.x + r.p.width == w && r.p.height == h && r.p.x > w / 6, "the board is at the right, the game is in sight at the left");
     const double finger = 44.0 * h / 720;  // the least a target may measure
     std::set<Command> met;
@@ -135,10 +138,53 @@ static void walk(int w, int h) {
         r.drag(-3000);
         check(r.m.list_at_ == 0, "dragged back to the top");
     }
-    for (int c = static_cast<int>(Command::touch_size); c <= static_cast<int>(Command::touch_tilt); ++c) check(met.count(static_cast<Command>(c)) == 1, "touch row " + std::to_string(c) + " is on a tab");
+    for (int c = static_cast<int>(Command::touch_size); c <= static_cast<int>(Command::pad_reset); ++c) check(met.count(static_cast<Command>(c)) == 1, "Android row " + std::to_string(c) + " is on a tab");
     for (const Command c : {Command::resume, Command::save, Command::load, Command::quit, Command::scale, Command::pace, Command::look, Command::touch_on, Command::touch_edit, Command::touch_area,
                             Command::rumble, Command::share_logs, Command::save_out, Command::save_in, Command::cheat_tracks, Command::vu_check, Command::menu_language})
         check(met.count(c) == 1, "row " + std::to_string(static_cast<int>(c)) + " is on a tab");
+}
+
+// What a phone has no use for is not on it, and what does nothing now is out of the way.
+static void rows_shown() {
+    where = "rows";
+    const auto on = [](const Values &v) {
+        std::set<Command> all;
+        for (int page = 0; page < kTabs; ++page)
+            for (const Command c : rows_of_page(page, v)) all.insert(c);
+        return all;
+    };
+    Rig r(1280, 720);
+    std::set<Command> now = on(r.v);
+    for (const Command c : {Command::renderer, Command::decode, Command::gpu_stat, Command::raster_skip, Command::dec_stat, Command::vu_interp, Command::vu_check, Command::prompts,
+                            Command::button_layout, Command::update_check, Command::menu_style, Command::gpu_clock, Command::change_keys, Command::fullscreen, Command::restart})
+        check(now.count(c) == 0, "row " + std::to_string(static_cast<int>(c)) + " is not on a phone");
+    r.v.vu_check_on = true;
+    check(on(r.v).count(Command::vu_check) == 1, "a testing switch left on can be found and switched off");
+    r.v.vu_check_on = false, r.v.restart_wanted = true;
+    check(on(r.v).count(Command::restart) == 1, "Restart shows while a row waits for it");
+    r.v.touch_more[touch_settings::kRace] = 0;
+    check(on(r.v).count(Command::touch_gas) == 0, "no race buttons, no gas");
+    r.v.scale_most = 3;
+    r.draw();
+    r.tap(On::tab, 1), r.tap_name(1);
+    check(r.m.dropdown_open() && r.m.dropdown_.options.size() == 3, "the resolutions stop at what the chip holds");
+}
+
+// The rows that ask: one question at a time, and going elsewhere takes it back.
+static void questions() {
+    where = "questions";
+    Rig r(1280, 720);
+    r.v.restart_wanted = true;
+    r.draw();
+    int restart = -1, quit = -1;
+    const std::vector<Command> rows = rows_of_page(0, r.v);
+    for (int i = 0; i < static_cast<int>(rows.size()); ++i) {
+        if (rows[static_cast<std::size_t>(i)] == Command::restart) restart = i;
+        if (rows[static_cast<std::size_t>(i)] == Command::quit) quit = i;
+    }
+    check(r.tap_name(restart).command == Command::none && r.m.armed(Command::restart) && !r.m.armed(Command::quit), "Restart asks, for itself alone");
+    check(r.tap_name(quit).command == Command::none && r.m.armed(Command::quit) && !r.m.armed(Command::restart), "Quit asks anew");
+    check(r.tap_name(quit).command == Command::quit, "and then goes ahead");
 }
 
 static void fingers(int w, int h) {
@@ -191,15 +237,22 @@ static void fingers(int w, int h) {
     check(r.tap(On::yes).answer == 1 && r.m.modal_choose() == ModalChoice::confirm, "I understand");
 }
 
+// "part 3 10": every tenth of the screens and languages, from the fourth on, so that a script can run them side by side.
 int main(int argc, char **argv) {
+    int part = 0, parts = 1, at = 0;
+    if (std::getenv("PICTURES")) part = parts = 99;  // (the pictures alone)
+    if (argc == 4 && std::string(argv[1]) == "part") part = std::atoi(argv[2]), parts = std::atoi(argv[3]), argc = 1;
     for (const char *language : {"en", "es"}) {
         set_language(language);
         for (const auto &[w, h] : {std::pair<int, int>{2340, 1080}, {1920, 1080}, {1280, 720}, {2560, 1600}, {2176, 1812}}) {
+            if (at++ % parts != part) continue;
             where = std::string(language) + " " + std::to_string(w) + "x" + std::to_string(h);
             walk(w, h);
             fingers(w, h);
         }
     }
+    set_language("en");
+    if (part == 0) rows_shown(), questions();
     if (argc > 1) {
         const std::string to = std::string(argv[1]) + "/";
         set_language("en");

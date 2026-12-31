@@ -29,6 +29,13 @@ enum Action {
 constexpr int kMouseLeft = 1000, kMouseMiddle = 1001, kMouseRight = 1002, kMouseX1 = 1003, kMouseX2 = 1004;
 constexpr int kWheelUp = 1010, kWheelDown = 1011;
 
+// The controller's buttons on Android, one line each in keys.ini ("pad_cross = a"). A button is named by its place on an Xbox pad,
+// which is how SDL reports every pad: a is the bottom one, b the right, x the left, y the top, whatever is printed on them. The first
+// choice is the same place on both, so the n-th PS2 button starts on the n-th name.
+constexpr int kPadMapCount = 10;
+inline constexpr const char *kPadMapKey[kPadMapCount] = {"pad_cross", "pad_circle", "pad_square", "pad_triangle", "pad_l1", "pad_r1", "pad_l2", "pad_r2", "pad_l3", "pad_r3"};
+inline constexpr const char *kPadMapWord[kPadMapCount] = {"a", "b", "x", "y", "lb", "rb", "lt", "rt", "ls", "rs"};
+
 struct Config {
     std::vector<int> inputs[ActionCount];
     int mouse_stick = 0;       // 0 the mouse moves no stick, 1 it pushes the left stick, 2 the right stick
@@ -51,8 +58,12 @@ struct Config {
     int touch_right = 0;       // 'touch_right': what the screen's right side does: 0 swipe (a drag there works the right
                                // stick), 1 a right stick drawn on the screen, 2 nothing
     int touch_opacity = 80;    // 'touch_opacity': how solid the pad is drawn, 25 to 100 percent
+    int pad_map[kPadMapCount];  // 'pad_cross' ...: which button of a controller works each of the PS2 pad's (Android only; kPadMapKey, kPadMapWord)
     int touch_more[touch_settings::kCount];  // the rest of the pad's settings, by touch_settings::Id
-    Config() { for (int i = 0; i < touch_settings::kCount; ++i) touch_more[i] = touch_settings::kTable[i].start; }
+    Config() {
+        for (int i = 0; i < touch_settings::kCount; ++i) touch_more[i] = touch_settings::kTable[i].start;
+        for (int i = 0; i < kPadMapCount; ++i) pad_map[i] = i;
+    }
 };
 
 // The picture looks the F2 key goes through. The number is also the video option bits (ps2/video.hpp): bit 0 smooth edges, bit 1 soft, bit 2 sharp (look 4: cubic enlargement + light sharpening; look 5 = sharp + smooth edges).
@@ -79,6 +90,7 @@ std::string with_touch(const std::string &file_text, int on);  // 0 off, 1 on, 2
 const char *touch_right_word(int mode);  // "swipe", "stick", "off"
 std::string with_touch_right(const std::string &file_text, int mode);
 std::string with_touch_opacity(const std::string &file_text, int percent);
+std::string with_pad_map(const std::string &file_text, int which, int button);
 std::string with_touch_more(const std::string &file_text, int id, int value);  // id: touch_settings::Id
 
 const char *action_name(int action);  // the word used in keys.ini

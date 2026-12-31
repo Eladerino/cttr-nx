@@ -33,6 +33,18 @@ int main() {
             ++failed;
         }
     }
+    for (int which = 0; which < keymap::kPadMapCount; ++which)
+        for (int button = 0; button < keymap::kPadMapCount; ++button) {
+            std::vector<std::string> none;
+            keymap::Config c;
+            keymap::parse(keymap::with_pad_map("touch = on\n", which, button), c, none);
+            bool ok = none.empty();
+            for (int i = 0; i < keymap::kPadMapCount; ++i) ok = ok && c.pad_map[i] == (i == which ? button : i);
+            if (!ok) {
+                std::fprintf(stderr, "FAIL %s = %s does not read back\n", keymap::kPadMapKey[which], keymap::kPadMapWord[button]);
+                ++failed;
+            }
+        }
     std::vector<std::string> problems;
     keymap::Config c;
     keymap::parse("touch_tilt = sideways\n", c, problems);

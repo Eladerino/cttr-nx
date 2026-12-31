@@ -380,8 +380,9 @@ inline Hits paint(std::vector<std::uint32_t> &px, int W, int H, const Model &m) 
     // a list of values, or a question: over the recess, which is dimmed under it
     if (!m.picker.options.empty() || m.question.open) pen.rrect(list.x0 + 3, list.y0 + 3, list.x1 - 3, list.y1 - 3, 11, rgba(20, 6, 3, 170));
     if (!m.picker.options.empty()) {
-        const int count = static_cast<int>(m.picker.options.size());
-        const double room = list.y1 - list.y0 - 20 - 48, each = std::min(62.0, room / count), high = 48 + each * count + 8;
+        // a long list (a controller's ten buttons) stands in two columns, read down the first and then the second
+        const int count = static_cast<int>(m.picker.options.size()), columns = count > 6 ? 2 : 1, down = (count + columns - 1) / columns;
+        const double room = list.y1 - list.y0 - 20 - 48, each = std::min(62.0, room / down), high = 48 + each * down + 8;
         const Box b{list.x0 + 60, (list.y0 + list.y1 - high) / 2, list.x1 - 60, (list.y0 + list.y1 + high) / 2};
         hits.panel = out(b);
         pen.rrect(b.x0, b.y0 + 5, b.x1, b.y1 + 5, 14, rgba(10, 3, 2, 170));
@@ -389,14 +390,15 @@ inline Hits paint(std::vector<std::uint32_t> &px, int W, int H, const Model &m) 
         pen.rrect_v(b.x0 + 4, b.y0 + 4, b.x1 - 4, b.y1 - 4, 11, sb::kParch, rgba(236, 210, 156, 255));
         letters_at(pen, b.x0 + 24, b.y0 + 17, upper(m.picker.title), 2.3, rgba(176, 40, 22, 255));
         for (int i = 0; i < count; ++i) {
-            const Box o{b.x0 + 12, b.y0 + 48 + i * each, b.x1 - 12, b.y0 + 48 + (i + 1) * each - 4};
-            hits.options.push_back(out({b.x0, o.y0 - 2, b.x1, o.y1 + 2}));
+            const double wide = (b.x1 - b.x0 - 24) / columns, left = b.x0 + 12 + wide * (i / down);
+            const Box o{left, b.y0 + 48 + (i % down) * each, left + wide, b.y0 + 48 + (i % down + 1) * each - 4};
+            hits.options.push_back(out({o.x0, o.y0 - 2, o.x1, o.y1 + 2}));
             const bool on = i == m.picker.index;
             if (on) {
                 pen.rrect(o.x0, o.y0, o.x1, o.y1, 10, sb::kInk);
                 pen.rrect_v(o.x0 + 3, o.y0 + 3, o.x1 - 3, o.y1 - 3, 8, sb::kGoldT, sb::kGoldB);
             }
-            const auto [text, tp] = fitted(pen, m.picker.options[i], 2.7, 2.0, o.x1 - o.x0 - 80);
+            const auto [text, tp] = fitted(pen, m.picker.options[i], 2.7, 2.0, o.x1 - o.x0 - (columns > 1 ? 66 : 80));
             letters_at(pen, o.x0 + 20, (o.y0 + o.y1 - letters_h(pen, tp)) / 2, text, tp, sb::kInk);
             if (i == m.picker.current) {  // the one in force: a tick
                 const double cx = o.x1 - 34, cy = (o.y0 + o.y1) / 2;

@@ -919,68 +919,103 @@ constexpr Entry kCheatsPage[] = {{Command::none, "WARNINGS", "ADVERTENCIAS", "",
                                  {Command::cheat_vehicles, nullptr, nullptr, "", 0},
                                  {Command::cheat_psp, nullptr, nullptr, "", 0}};
 // Android's own pages: the same rows, sorted for a phone (the picture on one page, the screen's buttons on another, a controller on a
-// third, the testing rows at the end of INFO), and no Menu look row: the touch board is the only look there.
-[[maybe_unused]] constexpr Entry kPhoneGame[] = {{Command::none, "PLAY", "PARTIDA", "", 0},
-                                {Command::resume, nullptr, nullptr, "", 0},
-                                {Command::save, nullptr, nullptr, "", 0},
-                                {Command::load, nullptr, nullptr, "", 0},
-                                {Command::quit, nullptr, nullptr, "", 0},
-                                {Command::none, "SOUND", "SONIDO", "", 0},
-                                {Command::audio_stretch, nullptr, nullptr, "", 0},
-                                {Command::reverb, nullptr, nullptr, "", 0},
-                                {Command::none, "MENU", "MENÚ", "", 0},
-                                {Command::menu_language, nullptr, nullptr, "", 0}};
-[[maybe_unused]] constexpr Entry kPhoneVideo[] = {{Command::none, "SPEED", "VELOCIDAD", "", 0},
-                                 {Command::pace, nullptr, nullptr, "", 0},
-                                 {Command::scale, nullptr, nullptr, "", 0},
-                                 {Command::fps_overlay, nullptr, nullptr, "", 0},
-                                 {Command::none, "PICTURE", "IMAGEN", "", 0},
-                                 {Command::widescreen, nullptr, nullptr, "", 0},
-                                 {Command::look, nullptr, nullptr, "", 0},
-                                 {Command::sharp_2d, nullptr, nullptr, "", 0},
-                                 {Command::deinterlace, nullptr, nullptr, "", 0},
-                                 {Command::mipmaps, nullptr, nullptr, "", 0},
-                                 {Command::decode, nullptr, nullptr, "", 0}};
-[[maybe_unused]] constexpr Entry kPhoneTouch[] = {{Command::none, "BUTTONS", "BOTONES", "", 0},
-                                 {Command::touch_on, nullptr, nullptr, "", 0},
-                                 {Command::touch_size, nullptr, nullptr, "", 0},
-                                 {Command::touch_opacity, nullptr, nullptr, "", 0},
-                                 {Command::touch_edit, nullptr, nullptr, "", 0},
-                                 {Command::touch_swap, nullptr, nullptr, "", 0},
-                                 {Command::touch_press, nullptr, nullptr, "", 0},
-                                 {Command::none, "STEERING", "DIRECCIÓN", "", 0},
-                                 {Command::touch_stick, nullptr, nullptr, "", 0},
-                                 {Command::touch_stick_size, nullptr, nullptr, "", 0},
-                                 {Command::touch_follow, nullptr, nullptr, "", 0},
-                                 {Command::touch_hide, nullptr, nullptr, "", 0},
-                                 {Command::touch_area, nullptr, nullptr, "", 0},
-                                 {Command::touch_tilt, nullptr, nullptr, "", 0},
-                                 {Command::none, "CAMERA", "CÁMARA", "", 0},
-                                 {Command::touch_right, nullptr, nullptr, "", 0},
-                                 {Command::touch_swipe_speed, nullptr, nullptr, "", 0}};
-[[maybe_unused]] constexpr Entry kPhonePad[] = {{Command::none, "BUTTONS", "BOTONES", "", 0},
-                               {Command::button_layout, nullptr, nullptr, "", 0},
-                               {Command::prompts, nullptr, nullptr, "", 0},
-                               {Command::rumble, nullptr, nullptr, "", 0},
-                               {Command::none, "STICKS", "STICKS", "", 0},
-                               {Command::deadzone, nullptr, nullptr, "", 0},
-                               {Command::invert, nullptr, nullptr, "", 0}};
-[[maybe_unused]] constexpr Entry kPhoneInfo[] = {{Command::none, "THIS BUILD", "ESTA VERSIÓN", "", 0},
-                                {Command::session, nullptr, nullptr, "", 0},
-                                {Command::share_logs, nullptr, nullptr, "", 0},
-                                {Command::none, "YOUR SAVE", "TU PARTIDA", "", 0},
-                                {Command::save_out, nullptr, nullptr, "", 0},
-                                {Command::save_in, nullptr, nullptr, "", 0},
-                                {Command::none, "UPDATES", "ACTUALIZACIONES", "", 0},
-                                {Command::update_check, nullptr, nullptr, "", 0},
-                                {Command::update_later, nullptr, nullptr, "", 0},
-                                {Command::none, "FOR TESTING", "PARA PRUEBAS", "", 0},
-                                {Command::renderer, nullptr, nullptr, "", 0},
-                                {Command::gpu_stat, nullptr, nullptr, "", 0},
-                                {Command::raster_skip, nullptr, nullptr, "", 0},
-                                {Command::dec_stat, nullptr, nullptr, "", 0},
-                                {Command::vu_interp, nullptr, nullptr, "", 0},
-                                {Command::vu_check, nullptr, nullptr, "", 0}};
+// third), and none of what a phone has no use for: no Menu look (the touch board is the only one), no Switch button prompts, no updater.
+[[maybe_unused]] constexpr Entry kPhoneGame[] = {
+    {Command::none, "PLAY", "PARTIDA", "", 0},
+    {Command::resume, nullptr, nullptr, "", 0},
+    {Command::save, nullptr, nullptr, "", 0},
+    {Command::load, nullptr, nullptr, "", 0},
+    {Command::restart, nullptr, nullptr, "", 0},
+    {Command::quit, nullptr, nullptr, "", 0},
+    {Command::none, "SOUND", "SONIDO", "", 0},
+    {Command::audio_stretch, nullptr, nullptr, "", 0},
+    {Command::reverb, nullptr, nullptr, "", 0},
+    {Command::none, "MENU", "MENÚ", "", 0},
+    {Command::menu_language, nullptr, nullptr, "", 0},
+};
+[[maybe_unused]] constexpr Entry kPhoneVideo[] = {
+    {Command::none, "SPEED", "VELOCIDAD", "", 0},
+    {Command::pace, nullptr, nullptr, "", 0},
+    {Command::scale, nullptr, nullptr, "", 0},
+    {Command::fps_overlay, nullptr, nullptr, "", 0},
+    {Command::none, "PICTURE", "IMAGEN", "", 0},
+    {Command::widescreen, nullptr, nullptr, "", 0},
+    {Command::picture_fill, nullptr, nullptr, "", 0},
+    {Command::look, nullptr, nullptr, "", 0},
+    {Command::sharp_2d, nullptr, nullptr, "", 0},
+    {Command::deinterlace, nullptr, nullptr, "", 0},
+    {Command::mipmaps, nullptr, nullptr, "", 0},
+};
+[[maybe_unused]] constexpr Entry kPhoneTouch[] = {
+    {Command::none, "BUTTONS", "BOTONES", "", 0},
+    {Command::touch_on, nullptr, nullptr, "", 0},
+    {Command::touch_look, nullptr, nullptr, "", 0},
+    {Command::touch_names, nullptr, nullptr, "", 0},
+    {Command::touch_size, nullptr, nullptr, "", 0},
+    {Command::touch_opacity, nullptr, nullptr, "", 0},
+    {Command::touch_edit, nullptr, nullptr, "", 0},
+    {Command::touch_swap, nullptr, nullptr, "", 0},
+    {Command::touch_press, nullptr, nullptr, "", 0},
+    {Command::none, "RACING", "CARRERA", "", 0},
+    {Command::touch_race, nullptr, nullptr, "", 0},
+    {Command::touch_gas, nullptr, nullptr, "", 0},
+    {Command::none, "STICK", "STICK", "", 0},
+    {Command::touch_stick, nullptr, nullptr, "", 0},
+    {Command::touch_stick_size, nullptr, nullptr, "", 0},
+    {Command::touch_reach, nullptr, nullptr, "", 0},
+    {Command::touch_dead, nullptr, nullptr, "", 0},
+    {Command::touch_curve, nullptr, nullptr, "", 0},
+    {Command::touch_follow, nullptr, nullptr, "", 0},
+    {Command::touch_hide, nullptr, nullptr, "", 0},
+    {Command::touch_area, nullptr, nullptr, "", 0},
+    {Command::none, "MOVING THE PHONE", "MOVER EL TELÉFONO", "", 0},
+    {Command::touch_tilt, nullptr, nullptr, "", 0},
+    {Command::touch_shake, nullptr, nullptr, "", 0},
+    {Command::none, "CAMERA", "CÁMARA", "", 0},
+    {Command::touch_right, nullptr, nullptr, "", 0},
+    {Command::touch_swipe_speed, nullptr, nullptr, "", 0},
+    {Command::invert, nullptr, nullptr, "", 0},
+    {Command::invert, nullptr, nullptr, "", 0},
+    {Command::none, "START OVER", "EMPEZAR DE NUEVO", "", 0},
+    {Command::touch_reset, nullptr, nullptr, "", 0},
+};
+[[maybe_unused]] constexpr Entry kPhonePad[] = {
+    {Command::none, "CONTROLLER", "MANDO", "", 0},
+    {Command::rumble, nullptr, nullptr, "", 0},
+    {Command::deadzone, nullptr, nullptr, "", 0},
+    {Command::invert, nullptr, nullptr, "", 0},
+    {Command::none, "BUTTONS", "BOTONES", "", 0},
+    {Command::pad_cross, nullptr, nullptr, "", 0},
+    {Command::pad_circle, nullptr, nullptr, "", 0},
+    {Command::pad_square, nullptr, nullptr, "", 0},
+    {Command::pad_triangle, nullptr, nullptr, "", 0},
+    {Command::pad_l1, nullptr, nullptr, "", 0},
+    {Command::pad_r1, nullptr, nullptr, "", 0},
+    {Command::pad_l2, nullptr, nullptr, "", 0},
+    {Command::pad_r2, nullptr, nullptr, "", 0},
+    {Command::pad_l3, nullptr, nullptr, "", 0},
+    {Command::pad_r3, nullptr, nullptr, "", 0},
+    {Command::pad_reset, nullptr, nullptr, "", 0},
+};
+// The last group is the runtime's own switches. They mean nothing to a player, so they are shown only while one of them is not as it
+// came, and with PS2_MENU_TESTING=1 in config.txt (page_rows()).
+[[maybe_unused]] constexpr Entry kPhoneInfo[] = {
+    {Command::none, "THIS BUILD", "ESTA VERSIÓN", "", 0},
+    {Command::session, nullptr, nullptr, "", 0},
+    {Command::share_logs, nullptr, nullptr, "", 0},
+    {Command::speed_log, nullptr, nullptr, "", 0},
+    {Command::none, "YOUR SAVE", "TU PARTIDA", "", 0},
+    {Command::save_out, nullptr, nullptr, "", 0},
+    {Command::save_in, nullptr, nullptr, "", 0},
+    {Command::none, "FOR TESTING", "PARA PRUEBAS", "", 0},
+    {Command::renderer, nullptr, nullptr, "", 0},
+    {Command::decode, nullptr, nullptr, "", 0},
+    {Command::gpu_stat, nullptr, nullptr, "", 0},
+    {Command::raster_skip, nullptr, nullptr, "", 0},
+    {Command::dec_stat, nullptr, nullptr, "", 0},
+    {Command::vu_interp, nullptr, nullptr, "", 0},
+    {Command::vu_check, nullptr, nullptr, "", 0},
+};
 struct PageTable {
     const char *tab, *tab_es;
     const Entry *rows;
@@ -1001,6 +1036,16 @@ constexpr int kPageCount = static_cast<int>(sizeof(kPages) / sizeof(kPages[0]));
 
 const char *page_tab(int page) { return spanish() ? kPages[page].tab_es : kPages[page].tab; }
 
+bool for_testing(Command c) {
+    switch (c) {
+    case Command::renderer: case Command::decode: case Command::gpu_stat: case Command::raster_skip: case Command::dec_stat: case Command::vu_interp: case Command::vu_check: return true;
+    default: return false;
+    }
+}
+bool testing_as_it_came(const Values &v) {
+    return v.renderer_gpu && v.decode_on && !v.gpu_stat_on && !v.raster_skip_on && !v.dec_stat_on && !v.vu_interp_on && !v.vu_check_on;
+}
+
 // The rows a page shows now: the platform's own, and the update rows only while the updater has something to say.
 std::vector<Entry> page_rows(int page, const Values &v) {
     std::vector<Entry> out;
@@ -1012,6 +1057,9 @@ std::vector<Entry> page_rows(int page, const Values &v) {
         // rows that do nothing the way the pad is set now stay out of the way
         if ((e.cmd == Command::touch_follow || e.cmd == Command::touch_hide || e.cmd == Command::touch_area) && v.touch_more[touch_settings::kStick] != 0) continue;
         if (e.cmd == Command::touch_swipe_speed && v.touch_right != 0) continue;
+        if (e.cmd == Command::touch_gas && v.touch_more[touch_settings::kRace] == 0) continue;
+        if (e.cmd == Command::restart && !v.restart_wanted) continue;
+        if (kAndroid && for_testing(e.cmd) && !v.testing && testing_as_it_came(v)) continue;
         if (e.cmd == Command::update_check && v.update_label.empty()) continue;
         if (e.cmd == Command::update_later && (v.update_label.empty() || !v.update_later_on)) continue;
         out.push_back(e);
@@ -1042,11 +1090,15 @@ Kind kind_of(Command c) {
     case Command::cheat_warnings: case Command::cheat_coins_hold: case Command::cheat_movies: case Command::fps_overlay:
     case Command::rumble: case Command::prompts: case Command::audio_stretch: case Command::fullscreen:
     case Command::touch_swap: case Command::touch_press: case Command::touch_follow: case Command::touch_hide:
+    case Command::touch_names: case Command::touch_race: case Command::speed_log:
         return Kind::toggle;
     case Command::look: case Command::scale: case Command::sharp_2d: case Command::deadzone: case Command::invert:
     case Command::button_layout: case Command::pace: case Command::renderer: case Command::gpu_clock: case Command::menu_language:
     case Command::menu_style: case Command::touch_on: case Command::touch_right: case Command::touch_opacity:
     case Command::touch_size: case Command::touch_stick: case Command::touch_stick_size: case Command::touch_swipe_speed: case Command::touch_tilt:
+    case Command::touch_reach: case Command::touch_dead: case Command::touch_curve: case Command::touch_shake: case Command::touch_look: case Command::touch_gas:
+    case Command::picture_fill: case Command::pad_cross: case Command::pad_circle: case Command::pad_square: case Command::pad_triangle:
+    case Command::pad_l1: case Command::pad_r1: case Command::pad_l2: case Command::pad_r2: case Command::pad_l3: case Command::pad_r3:
         return Kind::choice;
     case Command::session: return Kind::info;
     default: return Kind::action;
@@ -1069,10 +1121,11 @@ bool toggle_on(Command c, const Values &v) {
     case Command::cheat_movies: return v.cheat_movies_on;
     case Command::fps_overlay: return v.fps_on;
     case Command::rumble: return v.rumble_on;
+    case Command::speed_log: return v.speed_log_on;
     case Command::prompts: return v.prompts_on;
     case Command::audio_stretch: return v.audio_stretch_on;
     case Command::fullscreen: return v.fullscreen;
-    case Command::touch_swap: case Command::touch_press: case Command::touch_follow: case Command::touch_hide: return v.touch_more[touch_more_id(c)] != 0;
+    case Command::touch_swap: case Command::touch_press: case Command::touch_follow: case Command::touch_hide: case Command::touch_names: case Command::touch_race: return v.touch_more[touch_more_id(c)] != 0;
     default: return false;
     }
 }
@@ -1140,10 +1193,35 @@ std::string entry_label(Command c, const Values &v, bool quit_armed) {
     case Command::update_later: return tr("Later", "Más tarde");
     case Command::keys: return tr("Show keys", "Ver teclas");
     case Command::change_keys: return tr("Change keys", "Cambiar teclas");
+    case Command::restart: return quit_armed ? tr("Restart now?", "¿Reiniciar ya?") : tr("Restart the game", "Reiniciar el juego");
+    case Command::touch_reset: return quit_armed ? tr("Reset them all?", "¿Restablecer todo?") : tr("Reset touch controls", "Restablecer táctil");
+    case Command::pad_reset: return quit_armed ? tr("Reset the buttons?", "¿Restablecer botones?") : tr("Reset buttons", "Restablecer botones");
+    case Command::speed_log: return tr("Log the speed", "Registrar la velocidad");
+    case Command::picture_fill: return tr("Picture size", "Tamaño de imagen");
+    case Command::touch_reach: return tr("Push distance", "Recorrido del stick");
+    case Command::touch_dead: return tr("Dead zone", "Zona muerta");
+    case Command::touch_curve: return tr("Stick response", "Respuesta del stick");
+    case Command::touch_shake: return tr("Shake to clash", "Agitar para chocar");
+    case Command::touch_look: return tr("Button look", "Estilo de botones");
+    case Command::touch_names: return tr("Name what they do", "Decir qué hacen");
+    case Command::touch_race: return tr("Race buttons", "Botones de carrera");
+    case Command::touch_gas: return tr("Gas", "Acelerador");
+    case Command::pad_cross: return tr("Cross", "Cruz");
+    case Command::pad_circle: return tr("Circle", "Círculo");
+    case Command::pad_square: return tr("Square", "Cuadrado");
+    case Command::pad_triangle: return tr("Triangle", "Triángulo");
+    case Command::pad_l1: return "L1";
+    case Command::pad_r1: return "R1";
+    case Command::pad_l2: return "L2";
+    case Command::pad_r2: return "R2";
+    case Command::pad_l3: return "L3";
+    case Command::pad_r3: return "R3";
     case Command::quit: return quit_armed ? tr("Quit the game?", "¿Salir del juego?") : tr("Quit the game", "Salir del juego");
     default: return "";
     }
 }
+
+std::vector<std::string> options_of(Command c, const Values &v);
 
 std::string entry_value(Command c, const Values &v) {
     switch (c) {
@@ -1168,7 +1246,9 @@ std::string entry_value(Command c, const Values &v) {
     case Command::button_layout:
         if (kAndroid) return v.button_layout == 1 ? tr("By position", "Por posición") : tr("By label", "Por letra");
         return v.button_layout == 1 ? tr("PlayStation positions", "Posiciones PlayStation") : tr("Switch labels", "Letras de Switch");
-    case Command::pace: return v.pace == "60" ? tr("Double 60", "Dobles 60") : tr("Native 30", "Nativos 30");
+    case Command::pace:
+        if (kAndroid) return v.pace == "60" ? "60" : "30";
+        return v.pace == "60" ? tr("Double 60", "Dobles 60") : tr("Native 30", "Nativos 30");
     case Command::renderer: return v.renderer_gpu ? "GPU" : tr("CPU software", "CPU por programa");
     case Command::gpu_clock: return v.gpu_mhz.empty() ? std::string(tr("System", "Sistema")) : v.gpu_mhz + " MHz";
     case Command::menu_language: return spanish() ? "Español" : "English";
@@ -1181,7 +1261,12 @@ std::string entry_value(Command c, const Values &v) {
     }
     case Command::touch_opacity: return std::to_string(v.touch_opacity) + "%";
     case Command::touch_on: return v.touch_on == 2 ? tr("Always", "Siempre") : v.touch_on ? tr("Auto", "Auto") : tr("Off", "No");
-    case Command::touch_size: case Command::touch_stick: case Command::touch_stick_size: case Command::touch_swipe_speed: case Command::touch_tilt: {
+    case Command::picture_fill: return options_of(c, v)[static_cast<std::size_t>(std::clamp(v.picture_fill, 0, 2))];
+    case Command::pad_cross: case Command::pad_circle: case Command::pad_square: case Command::pad_triangle: case Command::pad_l1:
+    case Command::pad_r1: case Command::pad_l2: case Command::pad_r2: case Command::pad_l3: case Command::pad_r3:
+        return options_of(c, v)[static_cast<std::size_t>(std::clamp(v.pad_map[pad_map_id(c)], 0, 9))];
+    case Command::touch_size: case Command::touch_stick: case Command::touch_stick_size: case Command::touch_swipe_speed: case Command::touch_tilt:
+    case Command::touch_reach: case Command::touch_dead: case Command::touch_curve: case Command::touch_shake: case Command::touch_look: case Command::touch_gas: {
         const int id = touch_more_id(c), n = touch_settings::clamped(id, v.touch_more[id]);
         return spanish() ? touch_settings::kTable[id].es[n] : touch_settings::kTable[id].en[n];
     }
@@ -1202,7 +1287,11 @@ std::vector<std::string> options_of(Command c, const Values &v) {
         return {"Crisp", "Crisp + smooth edges", "Soft", "Soft + smooth edges", "Sharp", "Sharp + smooth edges"};
     case Command::scale:
         if (v.scale_locked) return {};
-        return {"1x", "2x", "3x", "4x"};
+        {
+            std::vector<std::string> all{"1x", "2x", "3x", "4x"};
+            all.resize(static_cast<std::size_t>(std::clamp(v.scale_most, 1, 4)));  // (what this graphics chip can hold)
+            return all;
+        }
     case Command::sharp_2d: {
         if (v.sharp_locked) return {};
         static const char *const kNames[] = {"Soft", "Sharp", "Sharpest"};
@@ -1223,7 +1312,12 @@ std::vector<std::string> options_of(Command c, const Values &v) {
         return {t[0], t[1], t[2]};
     }
     case Command::touch_on: return {tr("Off", "No"), tr("Auto", "Auto"), tr("Always", "Siempre")};
-    case Command::touch_size: case Command::touch_stick_size: case Command::touch_swipe_speed: case Command::touch_tilt: {
+    case Command::picture_fill: return {tr("Whole", "Entera"), tr("Stretch", "Estirar"), tr("Cut to fill", "Recortar")};
+    case Command::pad_cross: case Command::pad_circle: case Command::pad_square: case Command::pad_triangle: case Command::pad_l1:
+    case Command::pad_r1: case Command::pad_l2: case Command::pad_r2: case Command::pad_l3: case Command::pad_r3:
+        return {"A", "B", "X", "Y", "LB", "RB", "LT", "RT", tr("Left stick", "Stick izq."), tr("Right stick", "Stick der.")};
+    case Command::touch_size: case Command::touch_stick_size: case Command::touch_swipe_speed: case Command::touch_tilt:
+    case Command::touch_reach: case Command::touch_dead: case Command::touch_curve: case Command::touch_shake: case Command::touch_look: case Command::touch_gas: {
         const touch_settings::Setting &s = touch_settings::kTable[touch_more_id(c)];
         const char *const *t = spanish() ? s.es : s.en;
         return std::vector<std::string>(t, t + s.steps);
@@ -1241,12 +1335,17 @@ int option_index(Command c, const Values &v) {
             if (all[static_cast<std::size_t>(i)] == v.look) return i;
         return -1;
     }
-    case Command::scale: return v.scale_locked ? -1 : std::clamp(v.scale_next - 1, 0, 3);
+    case Command::scale: return v.scale_locked ? -1 : std::clamp(v.scale_next - 1, 0, std::clamp(v.scale_most, 1, 4) - 1);
     case Command::sharp_2d: return v.sharp_locked ? -1 : std::clamp(v.sharp_next, 0, 2);
     case Command::invert: return std::clamp(v.invert, 0, 3);
     case Command::touch_right: return std::clamp(v.touch_right, 0, 2);
     case Command::touch_on: return std::clamp(v.touch_on, 0, 2);
+    case Command::picture_fill: return std::clamp(v.picture_fill, 0, 2);
+    case Command::pad_cross: case Command::pad_circle: case Command::pad_square: case Command::pad_triangle: case Command::pad_l1:
+    case Command::pad_r1: case Command::pad_l2: case Command::pad_r2: case Command::pad_l3: case Command::pad_r3:
+        return std::clamp(v.pad_map[pad_map_id(c)], 0, 9);
     case Command::touch_size: case Command::touch_stick_size: case Command::touch_swipe_speed: case Command::touch_tilt:
+    case Command::touch_reach: case Command::touch_dead: case Command::touch_curve: case Command::touch_shake: case Command::touch_look: case Command::touch_gas:
         return touch_settings::clamped(touch_more_id(c), v.touch_more[touch_more_id(c)]);
     default: return -1;
     }
@@ -1257,7 +1356,7 @@ int option_index(Command c, const Values &v) {
 bool has_restart_badge(Command c, const Values &v) {
     switch (c) {
     case Command::widescreen: case Command::renderer: case Command::decode: case Command::prompts:
-    case Command::gpu_stat: case Command::vu_interp: case Command::vu_check:
+    case Command::gpu_stat: case Command::vu_interp: case Command::vu_check: case Command::speed_log:
         return true;
     case Command::scale: return !v.scale_locked && v.scale_next != v.scale_now;
     case Command::sharp_2d: return !v.sharp_locked && v.sharp_next != v.sharp_now;
@@ -1272,6 +1371,22 @@ std::string help_text(Command c) {
     case Command::resume: return tr("Back to the game. Nothing is changed.", "Vuelve al juego. No se cambia nada.");
     case Command::save: return tr("Saves a snapshot of this exact moment to the one quick save slot, replacing what was there.", "Guarda una instantánea de este momento en el único hueco de guardado rápido, sustituyendo lo que había.");
     case Command::load: return tr("Goes back to the quick save. Anything since then that the game has not saved is lost.", "Vuelve al guardado rápido. Se pierde lo que el juego no haya guardado desde entonces.");
+    case Command::restart: return tr("Something you changed waits for the game to start again. This does it now: the memory card is written, and the game comes back at its title. Save in the game first.", "Algo que cambiaste espera a que el juego se inicie otra vez. Esto lo hace ahora: se escribe la tarjeta de memoria y el juego vuelve a su título. Guarda antes en el juego.");
+    case Command::touch_reset: return tr("Puts every row of this page back to how it came, and every on-screen button back in its place. It asks once more before it does.", "Devuelve cada opción de esta página a como vino, y cada botón en pantalla a su sitio. Pregunta una vez antes de hacerlo.");
+    case Command::pad_reset: return tr("Puts the ten buttons above back to how they came: each where a PlayStation pad has it.", "Devuelve los diez botones de arriba a como vinieron: cada uno donde lo tiene un mando de PlayStation.");
+    case Command::speed_log: return tr("Writes down where each moment of the game's work goes, to find what holds it back. Turn it on, restart, play for a few minutes, then Share logs. It costs next to nothing.", "Anota en qué se va cada momento del trabajo del juego, para ver qué lo frena. Actívalo, reinicia, juega unos minutos y luego Compartir registros. Apenas cuesta nada.");
+    case Command::picture_fill: return tr("Whole shows all of it, with bars where your screen is wider. Stretch pulls it to the edges. Cut to fill keeps its shape and loses a little at the top and bottom. Applies at once.", "Entera la muestra toda, con barras donde tu pantalla es más ancha. Estirar la lleva a los bordes. Recortar mantiene su forma y pierde un poco arriba y abajo. Se aplica al momento.");
+    case Command::touch_reach: return tr("How far your thumb travels for a full push. Short turns with a small move, Long is easier to steer finely with.", "Cuánto se mueve el pulgar para un empuje completo. Corto gira con poco, Largo permite girar más fino.");
+    case Command::touch_dead: return tr("How far the thumb may rest from the middle before the stick moves. Raise it if the car pulls to one side.", "Cuánto puede descansar el pulgar fuera del centro antes de que el stick se mueva. Súbela si el coche se va a un lado.");
+    case Command::touch_curve: return tr("Even: half a push steers half. Gentle: small pushes steer less, for staying in a lane. Quick: they steer more.", "Igual: medio empuje gira la mitad. Suave: los empujes pequeños giran menos, para mantener el carril. Rápida: giran más.");
+    case Command::touch_shake: return tr("A shake of the phone presses Triangle: in a race, clash with the car beside you or let go of it. Firm needs the strongest shake.", "Una sacudida del teléfono pulsa Triángulo: en carrera, choca y se une al coche de al lado, o lo suelta. Fuerte pide la sacudida mayor.");
+    case Command::touch_look: return tr("How the on-screen buttons are drawn. Applies at once.", "Cómo se dibujan los botones en pantalla. Se aplica al momento.");
+    case Command::touch_names: return tr("A small word on each button for what it does in the game: Jump, Spin, Go, Brake, Clash.", "Una palabra pequeña en cada botón con lo que hace en el juego: saltar, girar, acelerar, frenar, chocar.");
+    case Command::touch_race: return tr("A second set of buttons for driving: large pedals, and the rest around them. The small button beside Start turns from one set to the other. Edit layout moves each set on its own.", "Un segundo juego de botones para conducir: pedales grandes y el resto alrededor. El botón pequeño junto a Start cambia de un juego al otro. Editar disposición mueve cada juego por separado.");
+    case Command::touch_gas: return tr("On the race buttons. Hold: Go is held down. Lock: two quick taps keep it down until you tap it again. Automatic: it stays down by itself, and a tap stops it. Braking always lets go.", "En los botones de carrera. Mantener: hay que tenerlo pulsado. Fijar: dos toques rápidos lo dejan pulsado hasta tocarlo otra vez. Automático: se queda pulsado solo, y un toque lo para. Frenar siempre lo suelta.");
+    case Command::pad_cross: case Command::pad_circle: case Command::pad_square: case Command::pad_triangle: case Command::pad_l1:
+    case Command::pad_r1: case Command::pad_l2: case Command::pad_r2: case Command::pad_l3: case Command::pad_r3:
+        return tr("The button on your controller that works as this one. A is the bottom button, B the right, X the left, Y the top, whatever is printed on them. A button already in use trades places.", "El botón de tu mando que hace de este. A es el de abajo, B el de la derecha, X el de la izquierda, Y el de arriba, diga lo que diga el mando. Un botón ya en uso se intercambia.");
     case Command::quit:
         if (kAndroid) return tr("Writes the memory card and closes the game. It asks once more before it does.", "Escribe la tarjeta de memoria y cierra el juego. Pregunta una vez antes de hacerlo.");
         return tr("Writes the memory card and closes the game. Press A twice to confirm.", "Escribe la tarjeta de memoria y cierra el juego. Pulsa A dos veces para confirmar.");
@@ -1283,13 +1398,19 @@ std::string help_text(Command c) {
     case Command::widescreen: return tr("The 16:9 picture. Off shows the game in 4:3 with bars at the sides.", "La imagen 16:9. Sin ella el juego se ve en 4:3, con barras a los lados.");
     case Command::fullscreen: return tr("Fills the screen with the window.", "La ventana ocupa toda la pantalla.");
     case Command::look: return tr("How the picture is smoothed. Applies at once.", "Cómo se suaviza la imagen. Se aplica al momento.");
-    case Command::pace: return tr("Native 30 is the game's own speed and the safe choice. Double 60 runs the game twice as often and needs twice the work.", "Nativos 30 es la velocidad del juego y la opción segura. Dobles 60 lo ejecuta el doble de veces y necesita el doble de trabajo.");
-    case Command::fps_overlay: return tr("Shows the frame rate in the top left corner while you play. Applies at once.", "Muestra los fotogramas en la esquina superior izquierda mientras juegas. Se aplica al momento.");
+    case Command::pace:
+        if (kAndroid) return tr("30 is the game's own. 60 makes it draw twice as often, which is twice the work: turn on Show frame rate, and go back to 30 if the speed drops under 100%.", "30 es lo propio del juego. 60 lo hace dibujar el doble de veces, el doble de trabajo: activa Mostrar fotogramas y vuelve a 30 si la velocidad baja del 100%.");
+        return tr("Native 30 is the game's own speed and the safe choice. Double 60 runs the game twice as often and needs twice the work.", "Nativos 30 es la velocidad del juego y la opción segura. Dobles 60 lo ejecuta el doble de veces y necesita el doble de trabajo.");
+    case Command::fps_overlay:
+        if (kAndroid) return tr("Shows two numbers while you play: the pictures the game draws in a second, and the game's speed. 100% is full speed, at 30 pictures or at 60.", "Muestra dos números mientras juegas: las imágenes que dibuja el juego en un segundo y su velocidad. 100% es la velocidad completa, con 30 imágenes o con 60.");
+        return tr("Shows the frame rate in the top left corner while you play. Applies at once.", "Muestra los fotogramas en la esquina superior izquierda mientras juegas. Se aplica al momento.");
     case Command::deinterlace: return tr("Smooths interlaced pictures by blending their two fields.", "Suaviza las imágenes entrelazadas mezclando sus dos campos.");
     case Command::renderer:
         if (kAndroid) return tr("GPU draws with the phone's graphics chip. CPU software is the fallback for testing: complete, and far too slow to play.", "La GPU dibuja con el chip gráfico del teléfono. CPU por programa es para pruebas: completa, y demasiado lenta para jugar.");
         return tr("GPU draws with the deko3d painter. CPU software is the compatibility fallback: complete, and much slower.", "La GPU dibuja con el pintor deko3d. CPU por programa es la alternativa de compatibilidad: completa, y mucho más lenta.");
-    case Command::scale: return tr("The inner resolution. 1x is the safe value; each step costs a lot of GPU time.", "La resolución interna. 1x es el valor seguro; cada paso cuesta mucho tiempo de GPU.");
+    case Command::scale:
+        if (kAndroid) return tr("How finely the game is painted. 2x is four times the points of a PS2 picture, 3x nine times. Higher is sharper and asks more of the phone. It changes when the game starts again.", "Con cuánto detalle se pinta el juego. 2x son cuatro veces los puntos de una imagen de PS2, 3x nueve veces. Más es más nítido y pide más al teléfono. Cambia cuando el juego se inicia otra vez.");
+        return tr("The inner resolution. 1x is the safe value; each step costs a lot of GPU time.", "La resolución interna. 1x es el valor seguro; cada paso cuesta mucho tiempo de GPU.");
     case Command::mipmaps: return tr("Smaller copies of textures for things far away, which keeps distant ground from shimmering.", "Copias pequeñas de las texturas para lo lejano, para que el suelo a lo lejos no parpadee.");
     case Command::sharp_2d: return tr("How sharp text and menus look when the picture is enlarged.", "Cómo de nítidos se ven los textos y menús al ampliar la imagen.");
     case Command::decode: return tr("Decodes textures ahead of time on the GPU. Off is for testing.", "Decodifica las texturas por adelantado en la GPU. Apagado es para pruebas.");
@@ -1317,7 +1438,7 @@ std::string help_text(Command c) {
     case Command::touch_hide: return tr("The stick is drawn only while your thumb is on it.", "El stick se dibuja solo mientras el pulgar está encima.");
     case Command::touch_swipe_speed: return tr("How far the camera turns for a swipe on the right side.", "Cuánto gira la cámara al deslizar en el lado derecho.");
     case Command::touch_tilt: return tr("Turn the phone like a steering wheel to steer. Gentle needs a bigger turn, Quick a smaller one. The stick still works, and wins. On foot, hold the phone level.", "Gira el teléfono como un volante para dirigir. Suave pide un giro mayor, Rápido uno menor. El stick sigue funcionando y manda. A pie, mantén el teléfono recto.");
-    case Command::deadzone: return tr("How far a stick can drift from the middle before it counts as moved. Raise it if the car or the menu creeps on its own.", "Cuánto puede desviarse un stick antes de contar como movido. Súbelo si el coche o el menú se mueven solos.");
+    case Command::deadzone: return tr("How far a controller's stick can drift from the middle before it counts as moved. Raise it if the car or the menu creeps on its own.", "Cuánto puede desviarse un stick antes de contar como movido. Súbelo si el coche o el menú se mueven solos.");
     case Command::change_keys: return tr("Choose the keys and buttons for each of the controller's buttons.", "Elige las teclas y botones para cada botón del mando.");
     case Command::gpu_stat: return tr("Writes a census of what the GPU draws to the log every few seconds. For testing; nothing is shown on screen.", "Escribe en el registro un recuento de lo que dibuja la GPU cada pocos segundos. Para pruebas; no se muestra nada en pantalla.");
     case Command::raster_skip: return tr("Diagnostic: skips drawing, so the game turns invisible on purpose.", "Diagnóstico: salta el dibujo, así el juego se vuelve invisible a propósito.");
@@ -2118,6 +2239,14 @@ float ease_out(float t) {
 void set_language(const std::string &code) { g_spanish = code.size() >= 2 && (code[0] == 'e' || code[0] == 'E') && (code[1] == 's' || code[1] == 'S'); }
 bool spanish() { return g_spanish; }
 
+const int kTabs = kPageCount;
+std::vector<Command> rows_of_page(int page, const Values &v) {
+    std::vector<Command> out;
+    const std::vector<Entry> rows = page_rows(page, v);
+    for (const int i : selectable_rows(rows)) out.push_back(rows[static_cast<std::size_t>(i)].cmd);
+    return out;
+}
+
 int Menu::count() const {
     if (page_ == Page::keys) return key_rows_ + 2;
     return static_cast<int>(selectable_rows(page_rows(page_index(), last_values_)).size());
@@ -2254,9 +2383,13 @@ Command Menu::choose() {
         cheat_armed_ = Command::none;
         return c;
     }
-    if (c != Command::quit) return c;
-    if (quit_armed_) return c;
+    if (!asks_once(c)) return c;
+    if (armed(c)) {
+        if (c != Command::quit) quit_armed_ = false;
+        return c;
+    }
     quit_armed_ = true;  // asks once
+    armed_ = c;
     return Command::none;
 }
 
@@ -2588,7 +2721,7 @@ void Menu::draw(int window_width, int window_height, const Values &values, Pictu
         if (kind == Kind::info) {
             // a read-out, not a row: no highlight; a quiet caption over the value, set off by a hairline
             c.rrect(rx + 2 * u + row_dx, ry + 3 * u, 2 * u, hs[i] - 6 * u, u, kEdge);
-            c.text(rx + 14 * u + row_dx, ry + 12 * u, upper(entry_label(e.cmd, values, quit_armed_)), 11.5f, kMuted, 1.5f);
+            c.text(rx + 14 * u + row_dx, ry + 12 * u, upper(entry_label(e.cmd, values, armed(e.cmd))), 11.5f, kMuted, 1.5f);
             float ly = ry + 34 * u;
             for (const std::string &line : info_lines[i]) {
                 c.text(rx + 14 * u + row_dx, ly, line, 15, kHelpBody);
@@ -2599,8 +2732,8 @@ void Menu::draw(int window_width, int window_height, const Values &values, Pictu
         const bool focused = static_cast<int>(i) == focus_row;
         const int sel_index = static_cast<int>(std::find(sel.begin(), sel.end(), static_cast<int>(i)) - sel.begin());
         hits_.push_back(Hit{out.x + static_cast<int>(cx), out.y + static_cast<int>(ry), static_cast<int>(rows_w), static_cast<int>(rh), sel_index});
-        const bool armed = (e.cmd == Command::quit && quit_armed_) || (is_progress_cheat(e.cmd) && cheat_armed_ == e.cmd);
-        const std::string label = entry_label(e.cmd, values, quit_armed_);
+        const bool asked = this->armed(e.cmd) || (is_progress_cheat(e.cmd) && cheat_armed_ == e.cmd);
+        const std::string label = entry_label(e.cmd, values, armed(e.cmd));
         const float lx = rx + 14 * u + (focused ? 8 * u : 0) + row_dx;
         // the right side first, so the label knows how much room it has
         float right = rx + rw - 4 * u + row_dx;
@@ -2639,7 +2772,7 @@ void Menu::draw(int window_width, int window_height, const Values &values, Pictu
         const std::string tag = tr("RESTART", "REINICIO");
         const float tagw = badge ? c.text_w(tag, 10.5f, 1.0f) + 14 * u : 0;
         const std::string shown = c.fit(label, 17, right - lx - (badge ? tagw + 10 * u : 0));
-        const float lw = c.text(lx, rcy, shown, 17, armed ? kAmber : focused ? kTitle : kText);
+        const float lw = c.text(lx, rcy, shown, 17, asked ? kAmber : focused ? kTitle : kText);
         if (badge) {
             const float bx = lx + lw + 10 * u, bh = 18 * u;
             c.rrect_line(bx, rcy - bh * 0.5f, tagw, bh, bh * 0.5f, std::max(1.0f, u), rgba(255, 190, 80, 150));
@@ -2672,7 +2805,7 @@ void Menu::draw(int window_width, int window_height, const Values &values, Pictu
         c.clip(help_x + 1, by + 1, help_w - 2, body_h - 2);
         if (focus_row >= 0) {
             const Command cmd = rows[focus_row].cmd;
-            for (const std::string &line : c.wrap(entry_label(cmd, values, quit_armed_), 19, hw)) {
+            for (const std::string &line : c.wrap(entry_label(cmd, values, armed(cmd)), 19, hw)) {
                 c.text(hx, hy, line, 19, kHelpName, 0, true);
                 hy += 27 * u;
             }
@@ -2689,8 +2822,8 @@ void Menu::draw(int window_width, int window_height, const Values &values, Pictu
                     hy += 21 * u;
                 }
             };
-            const bool armed = (cmd == Command::quit && quit_armed_) || (is_progress_cheat(cmd) && cheat_armed_ == cmd);
-            if (armed) extra(tr("Press A again to confirm. Any other button cancels.", "Pulsa A otra vez para confirmar. Cualquier otro botón cancela."), kAmber);
+            const bool asked = this->armed(cmd) || (is_progress_cheat(cmd) && cheat_armed_ == cmd);
+            if (asked) extra(tr("Press A again to confirm. Any other button cancels.", "Pulsa A otra vez para confirmar. Cualquier otro botón cancela."), kAmber);
             if (has_restart_badge(cmd, values)) extra(tr("Takes effect when the game restarts.", "Se aplica al reiniciar el juego."), kAmber);
             if (cmd == Command::gpu_clock && !values.gpu_mhz_now.empty())
                 extra(std::string(tr("Running now: ", "Ahora: ")) + values.gpu_mhz_now + " MHz", kMuted);
@@ -2885,7 +3018,7 @@ void Menu::draw_signboard(int window_width, int window_height, const Values &val
             else fruit(pen, kRX + 32, y + 11, 9);
         }
         // the session line is read-only: its own text (renderer, scale, version) is the label, cut to the recess
-        std::string label = cmd == Command::session ? entry_value(Command::session, values) : entry_label(cmd, values, quit_armed_);
+        std::string label = cmd == Command::session ? entry_value(Command::session, values) : entry_label(cmd, values, armed(cmd));
         if (cmd == Command::session) {
             const std::vector<unsigned> ls = letters(label);
             if (ls.size() > 48) {
@@ -2963,7 +3096,7 @@ void Menu::draw_signboard(int window_width, int window_height, const Values &val
             heading = sign_caps(tr("THIS BUILD", "ESTA VERSIÓN"));
             body = entry_value(Command::session, values);
         } else {
-            heading = sign_caps(entry_label(sel_cmd, values, quit_armed_));
+            heading = sign_caps(entry_label(sel_cmd, values, armed(sel_cmd)));
             body = sel_cmd == Command::update_check && !values.update_help.empty() ? values.update_help : help_text(sel_cmd);
         }
         double y = kBY + 30;
@@ -3045,7 +3178,7 @@ void Menu::draw_touchboard(int window_width, int window_height, const Values &va
             row.label = spanish() && e.head_es ? e.head_es : e.head;
         } else {
             const Kind kind = kind_of(e.cmd);
-            row.label = e.cmd == Command::session ? entry_value(e.cmd, values) : entry_label(e.cmd, values, quit_armed_);
+            row.label = e.cmd == Command::session ? entry_value(e.cmd, values) : entry_label(e.cmd, values, armed(e.cmd));
             if (kind == Kind::info) row.kind = Row::Info;
             else if (kind == Kind::toggle) row.value = toggle_on(e.cmd, values) ? tr("On", "Sí") : tr("Off", "No");
             else if (kind == Kind::choice) row.value = entry_value(e.cmd, values);
@@ -3060,7 +3193,7 @@ void Menu::draw_touchboard(int window_width, int window_height, const Values &va
         const Command c = rows[static_cast<std::size_t>(sel_row)].cmd;
         m.help_title = upper(entry_label(c, values, false));
         m.help = c == Command::update_check && !values.update_help.empty() ? values.update_help : help_text(c);
-        if ((c == Command::quit && quit_armed_) || (cheat_armed_ != Command::none && cheat_armed_ == c)) m.warn = tr("Tap it again to go ahead.", "Tócalo otra vez para seguir.");
+        if (armed(c) || (cheat_armed_ != Command::none && cheat_armed_ == c)) m.warn = tr("Tap it again to go ahead.", "Tócalo otra vez para seguir.");
         else if (has_restart_badge(c, values)) m.warn = tr("Takes effect when the game restarts.", "Se aplica al reiniciar.");
     }
     if (!values.status.empty()) {  // the answer to the last change, for its few seconds
@@ -3289,6 +3422,27 @@ void Menu::draw_note(int window_width, int window_height, const std::string &tex
     c.rrect_line(m, m, w, h, h * 0.5f, std::max(1.0f, u), kBorderGlow);
     c.wumpa(m + 24 * u, m + h * 0.5f, 24 * u);
     c.text(m + 44 * u, m + h * 0.5f, text, 16, kTitle);
+}
+
+void Menu::draw_speed(int window_width, int window_height, double pictures, int percent, Picture &out) {
+    const float u = std::clamp(static_cast<float>(window_height) / 720.0f, 0.75f, 3.0f);
+    (void)window_width;
+    const float w = 182 * u, h = 34 * u, m = 4 * u;  // a fixed size, as below
+    out.width = static_cast<int>(w + 2 * m), out.height = static_cast<int>(h + 2 * m);
+    out.x = static_cast<int>(14 * u), out.y = static_cast<int>(14 * u);
+    out.rgba.assign(static_cast<std::size_t>(out.width) * out.height, 0u);
+    Canvas c(out, u);
+    c.rrect(m, m, w, h, 9 * u, rgba(10, 13, 17, 190));
+    // the dot is about the speed: a game at 30 pictures and full speed is as good as it was made
+    c.circle(m + 13 * u, m + h * 0.5f, 4 * u, percent >= 97 ? kGreen : percent >= 85 ? kAmber : kRed);
+    float x = m + 24 * u;
+    const float cy = m + h * 0.5f;
+    if (pictures > 0) {
+        x += c.text(x, cy, std::to_string(static_cast<int>(std::lround(std::min(pictures, 999.0)))), 19, kTitle, 0, true) + 5 * u;
+        x += c.text(x, cy + 1 * u, "FPS", 10.5f, kMuted, 1.0f) + 12 * u;
+    }
+    x += c.text(x, cy, std::to_string(std::clamp(percent, 0, 999)) + "%", 19, kTitle, 0, true) + 5 * u;
+    c.text(x, cy + 1 * u, tr("SPEED", "VELOC."), 10.5f, kMuted, 1.0f);
 }
 
 void Menu::draw_fps(int window_width, int window_height, double fps, Picture &out) {

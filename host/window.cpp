@@ -58,7 +58,7 @@ namespace ps2::gs { void set_deinterlace(bool on); void set_raster_skip(bool on)
 #if defined(PS2_GPU) || defined(__SWITCH__)
 namespace ps2::gs::gpu { void set_decode_stat(bool on); }
 #endif
-namespace ps2::kernel { void pace_setup(int every, const char *source); }
+namespace ps2::kernel { void pace_setup(int every, const char *source); std::uint64_t pictures_made(); }
 #if defined(CTTR_UPDATER)
 #include "updater_cttr.hpp"  // the self-updater's menu rows (switch/updater_cttr.cpp; builds that define CTTR_UPDATER)
 #endif
@@ -79,6 +79,7 @@ namespace ps2::kernel { void pace_setup(int every, const char *source); }
 // on every build that links gpu.cpp.
 #include "../runtime/src/gs/gpu/gpu.hpp"
 #ifdef __ANDROID__
+#include "../android/android_perf.hpp"   // the phone's performance hints
 #include "../android/android_touch.hpp"  // the touch pad's seam: the Java pad's state and flags, merged in poll_port
 #endif
 
@@ -214,6 +215,16 @@ bool g_overlay_on = false;  // g_menu_picture is laid over the game's picture (t
 // show_speed(); g_fps_now is the rate it measured last.
 bool g_fps_overlay = false;
 double g_fps_now = 0.0;
+double g_pictures_now = 0.0;  // Android's counter: new pictures a second (0 when the game never changes the shown buffer) and the speed
+int g_speed_now = 0;          // in percent, 100 at the console's own
+#ifdef __ANDROID__
+// Picture size (PS2_PICTURE_FILL: whole, stretch or cut). A phone's screen is wider than 16:9, so the whole picture has bars.
+int picture_fill() {
+    const std::string word = ps2::os::env("PS2_PICTURE_FILL");
+    return word == "stretch" ? 1 : word == "cut" ? 2 : 0;
+}
+void apply_picture_fill() { ps2::set_picture_fill(picture_fill()); }
+#endif
 // Vibration (PS2_RUMBLE, on unless "0"): rumble() sends nothing while it is off.
 bool g_rumble_on = true;
 // A phone put the app in the background: the game stands still until it is back, and that is no hang (the watchdog asks).
@@ -950,6 +961,7 @@ void poll_port(int port) {
     std::uint8_t l2 = 0xFF, r2 = 0xFF;
     std::uint8_t lx = 0x80, ly = 0x80, rx = 0x80, ry = 0x80;
     if (port == 0) read_keyboard(pressed, lx, ly, rx, ry);
+    [[maybe_unused]] const std::uint16_t from_keyboard = pressed;
     if (pad) {
         // button_layout 1 (by position): the bottom button (B) is Cross, the right one (A) Circle, the left one (Y) Square, the top one (X) Triangle
         const auto by_layout = [](std::uint16_t mask) -> std::uint16_t {
@@ -981,6 +993,34 @@ void poll_port(int port) {
         for (const PadBinding &b : kPadButtons)
             if (b.button != SDL_CONTROLLER_BUTTON_BACK && SDL_GameControllerGetButton(pad, b.button)) pressed |= by_layout(b.mask);
 #endif
+#ifdef __ANDROID__
+        // Android's own way: the ten rows of the Pad page say which button works each of the PS2 pad's (keymap::kPadMapKey). They start
+        // at the same places on both pads: the bottom button is Cross. button_layout is the Switch's (its bottom button is SDL's B) and
+        // had Cross on the right button of every Xbox pad here.
+        (void)by_layout;
+        {
+            static constexpr std::uint16_t kBits[keymap::kPadMapCount] = {kCross, kCircle, kSquare, kTriangle, kL1, kR1, kL2, kR2, kL3, kR3};
+            static constexpr SDL_GameControllerButton kPhysical[keymap::kPadMapCount] = {
+                SDL_CONTROLLER_BUTTON_A, SDL_CONTROLLER_BUTTON_B, SDL_CONTROLLER_BUTTON_X, SDL_CONTROLLER_BUTTON_Y,
+                SDL_CONTROLLER_BUTTON_LEFTSHOULDER, SDL_CONTROLLER_BUTTON_RIGHTSHOULDER, SDL_CONTROLLER_BUTTON_INVALID, SDL_CONTROLLER_BUTTON_INVALID,
+                SDL_CONTROLLER_BUTTON_LEFTSTICK, SDL_CONTROLLER_BUTTON_RIGHTSTICK};
+            for (const std::uint16_t bit : kBits) pressed &= static_cast<std::uint16_t>(~(port == 0 ? bit & ~from_keyboard : bit));
+            for (int i = 0; i < keymap::kPadMapCount; ++i) {
+                const int from = g_keys.pad_map[i];
+                int push = 0;  // 0 to 255
+                if (from == 6 || from == 7) {
+                    const int v = SDL_GameControllerGetAxis(pad, from == 6 ? SDL_CONTROLLER_AXIS_TRIGGERLEFT : SDL_CONTROLLER_AXIS_TRIGGERRIGHT);
+                    push = v <= 2000 ? 0 : std::max(1, v * 255 / 32767);
+                } else if (SDL_GameControllerGetButton(pad, kPhysical[from])) {
+                    push = 255;
+                }
+                if (!push) continue;
+                pressed |= kBits[i];
+                if (kBits[i] == kL2) l2 = static_cast<std::uint8_t>(push);
+                if (kBits[i] == kR2) r2 = static_cast<std::uint8_t>(push);
+            }
+        }
+#endif
         // Select, then Start opens the quick menu, and the game must get neither. So the game gets this Select late: once it has been
         // held for 300 ms without Start, or as a short press when it is let go without Start. (Start first and then Select would
         // already have reached the game: the way is Select first.) A Select of the keyboard (Tab) is not held back.
@@ -1006,8 +1046,12 @@ void poll_port(int port) {
             pressed |= bit;
             pressure = static_cast<std::uint8_t>(std::max(1, v * 255 / 32767));
         };
+#ifdef __ANDROID__
+        (void)trigger;  // (the triggers are two of the ten above)
+#else
         trigger(SDL_CONTROLLER_AXIS_TRIGGERLEFT, kL2, l2);
         trigger(SDL_CONTROLLER_AXIS_TRIGGERRIGHT, kR2, r2);
+#endif
         // the sticks: the dead zone (keys.ini stick_deadzone, round: the stick's distance from the middle) and the right stick turned
         // round (right_invert); the rest of the travel is spread over the whole range, so the edge is still the edge
         const auto stick = [&](SDL_GameControllerAxis ax, SDL_GameControllerAxis ay, bool right, std::uint8_t &ox, std::uint8_t &oy) {
@@ -1043,20 +1087,22 @@ void poll_port(int port) {
         // are already this function's PS2 mask (the pad's glyphs are the PS2 buttons), so they join pressed
         // directly, and its Select reaches the game at once: the holdback above exists for the physical
         // Select + Start menu chord, and the touch pad opens the menu with its own MENU button instead.
-        // The sticks take the same dead zone and right-stick turning-round the controller's get, and a
+        // The sticks take a dead zone of their own and the right-stick turning-round the controller's gets, and a
         // stick already pushed (keyboard, mouse, controller) is not overridden, as with the mouse below.
         const android_touch::State t = android_touch::snapshot();
         pressed |= static_cast<std::uint16_t>(t.buttons);
         const auto tstick = [&](float fx, float fy, bool right, std::uint8_t &ox, std::uint8_t &oy) {
             double x = fx, y = fy;
-            const double dz = g_keys.stick_deadzone / 100.0, len = std::sqrt(x * x + y * y);
-            if (dz > 0.0) {
-                if (len <= dz) x = y = 0.0;
-                else {
-                    const double k = std::min(1.0, (len - dz) / (1.0 - dz)) / len;
-                    x *= k;
-                    y *= k;
-                }
+            // The touch page's own dead zone and response, not the controller's: a thumb on glass rests less exactly than one on a
+            // stick with a spring, and a worn controller's drift is no reason to dull the screen.
+            static constexpr double kDead[3] = {0.0, 0.08, 0.18}, kPower[3] = {1.6, 1.0, 0.65};
+            const auto more = [](int id) { return touch_settings::clamped(id, g_keys.touch_more[id]); };
+            const double dz = kDead[more(touch_settings::kDead)], len = std::sqrt(x * x + y * y);
+            if (len <= dz) x = y = 0.0;
+            else {
+                const double k = std::pow(std::min(1.0, (len - dz) / (1.0 - dz)), kPower[more(touch_settings::kCurve)]) / len;
+                x *= k;
+                y *= k;
             }
             if (right && (g_keys.right_invert & 1)) x = -x;
             if (right && (g_keys.right_invert & 2)) y = -y;
@@ -1206,6 +1252,13 @@ void menu_paint(bool show_again = true) {
         v.look = keymap::look_name(g_look);
         v.scale_now = g_scale_now;
         v.scale_next = g_scale_next;
+#ifdef __ANDROID__
+        if (ps2::gs::gpu::mode() != ps2::gs::gpu::Mode::off) {  // what the painter really runs at, and what the chip could hold
+            v.scale_now = g_scale_now = static_cast<int>(ps2::gs::gpu::scale());
+            v.scale_most = static_cast<int>(ps2::gs::gpu::scale_limit());
+            v.scale_next = g_scale_next = std::min(g_scale_next, v.scale_most);
+        }
+#endif
         v.scale_locked = g_scale_locked;
         v.sharp_now = g_sharp_now;
         v.sharp_next = g_sharp_next;
@@ -1219,6 +1272,8 @@ void menu_paint(bool show_again = true) {
         v.touch_right = g_keys.touch_right;
         v.touch_opacity = g_keys.touch_opacity;
         for (int i = 0; i < touch_settings::kCount; ++i) v.touch_more[i] = g_keys.touch_more[i];
+        for (int i = 0; i < keymap::kPadMapCount; ++i) v.pad_map[i] = g_keys.pad_map[i];
+        v.picture_fill = picture_fill();
 #endif
         // The config.txt rows (class B: they take effect at the next start). The values are the store's, read
         // through the config layer on Switch and the process environment elsewhere — the same reads the
@@ -1267,6 +1322,18 @@ void menu_paint(bool show_again = true) {
                                                                                   : "CPU software";
         v.session = std::string(quickmenu::tr("Renderer in force: ", "Renderizador: ")) + renderer_name + quickmenu::tr(", scale ", ", escala ") + std::to_string(g_scale_now) + "x";
         v.version = "0.1.0";
+#ifdef __ANDROID__
+        v.session = std::string(quickmenu::tr("Painted at ", "Pintado a ")) + std::to_string(g_scale_now) + "x" +
+                    (renderer_mode == ps2::gs::gpu::Mode::primary ? "" : std::string(", ") + renderer_name);
+        v.testing = ps2::os::env("PS2_MENU_TESTING") == "1";
+        const std::string timer = ps2::os::env("PS2_FRAME_TIMER");
+        v.speed_log_on = !timer.empty() && timer != "0";
+        // The rows that wait for the next start, against how this run started (the first drawing of the menu is before any change).
+        const std::string waits = std::string(v.widescreen_on ? "w" : "-") + (v.renderer_gpu ? "g" : "-") + (v.decode_on ? "d" : "-") + (v.gpu_stat_on ? "s" : "-") +
+                                  (v.vu_interp_on ? "i" : "-") + (v.vu_check_on ? "c" : "-") + (v.speed_log_on ? "t" : "-");
+        static const std::string started = waits;
+        v.restart_wanted = waits != started || g_scale_next != g_scale_now || g_sharp_next != g_sharp_now;
+#endif
         if (const char *app = std::getenv("CTTR_VERSION"); app && *app) v.version = app;  // Android: the installed app's own (CttrActivity)
         v.fps_on = g_fps_overlay;
 #ifdef __ANDROID__
@@ -1310,7 +1377,11 @@ void menu_paint(bool show_again = true) {
     } else if (!g_note_text.empty()) {
         quickmenu::Menu::draw_note(w, h, g_note_text, g_menu_picture);
     } else {
+#ifdef __ANDROID__
+        quickmenu::Menu::draw_speed(w, h, g_pictures_now, g_speed_now, g_menu_picture);
+#else
         quickmenu::Menu::draw_fps(w, h, g_fps_now, g_menu_picture);
+#endif
     }
     const quickmenu::Picture &p = g_menu_picture;
 #if defined(PS2_GPU) || defined(__SWITCH__)  // Switch: the deko3d native present takes the panel too
@@ -1386,6 +1457,7 @@ void open_menu(const char *why) {
 // leaves the rest of the hand-maintained file byte for byte. On builds without the config file the same rows
 // set the process environment and nothing is flushed.
 std::vector<std::string> g_menu_config_changed;
+
 
 void menu_set_config(const char *key, const std::string &value) {
     ps2::os::set_env(key, value);
@@ -1520,6 +1592,23 @@ bool capture_event(const SDL_Event &e) {
 
 // what an entry does; step is -1 or 1 for left and right (Enter and a click go forward)
 void apply_frame_rate();  // below, with the menu's input
+
+#ifdef __ANDROID__
+void write_pad_map() {
+    rewrite_keys_file([](std::string t) {
+        for (int i = 0; i < keymap::kPadMapCount; ++i) t = keymap::with_pad_map(t, i, g_keys.pad_map[i]);
+        return t;
+    }, "controller's buttons");
+}
+// PS2 button `which` on the controller's `button`; the one that had it takes the old one, so no button is ever lost or doubled.
+void set_pad_button(int which, int button) {
+    for (int i = 0; i < keymap::kPadMapCount; ++i)
+        if (i != which && g_keys.pad_map[i] == button) g_keys.pad_map[i] = g_keys.pad_map[which];
+    g_keys.pad_map[which] = button;
+    write_pad_map();
+}
+#endif
+
 void menu_command(quickmenu::Command c, int step) {
     using quickmenu::Command;
     switch (c) {
@@ -1624,13 +1713,53 @@ void menu_command(quickmenu::Command c, int step) {
         close_menu("the stick area editor");
         return;
     case Command::touch_size: case Command::touch_swap: case Command::touch_press: case Command::touch_stick: case Command::touch_stick_size:
-    case Command::touch_follow: case Command::touch_hide: case Command::touch_swipe_speed: case Command::touch_tilt: {
+    case Command::touch_follow: case Command::touch_hide: case Command::touch_swipe_speed: case Command::touch_tilt:
+    case Command::touch_reach: case Command::touch_dead: case Command::touch_curve: case Command::touch_shake: case Command::touch_look:
+    case Command::touch_names: case Command::touch_race: case Command::touch_gas: {
         const int id = quickmenu::touch_more_id(c), steps = touch_settings::kTable[id].steps;
         g_keys.touch_more[id] = (g_keys.touch_more[id] + (step < 0 ? steps - 1 : 1)) % steps;
         rewrite_keys_file([id](const std::string &t) { return keymap::with_touch_more(t, id, g_keys.touch_more[id]); }, touch_settings::kTable[id].key);
         android_touch::publish_settings(g_keys.touch_on != 0, g_keys.touch_right, g_keys.touch_opacity, g_pads[0] != nullptr && g_keys.touch_on != 2, g_keys.touch_more);
         break;
     }
+    case Command::touch_reset: {
+        const keymap::Config fresh;
+        g_keys.touch_on = fresh.touch_on, g_keys.touch_right = fresh.touch_right, g_keys.touch_opacity = fresh.touch_opacity;
+        for (int i = 0; i < touch_settings::kCount; ++i) g_keys.touch_more[i] = fresh.touch_more[i];
+        rewrite_keys_file([](std::string t) {
+            t = keymap::with_touch_opacity(keymap::with_touch_right(keymap::with_touch(t, g_keys.touch_on), g_keys.touch_right), g_keys.touch_opacity);
+            for (int i = 0; i < touch_settings::kCount; ++i) t = keymap::with_touch_more(t, i, g_keys.touch_more[i]);
+            return t;
+        }, "touch controls");
+        android_touch::ask(android_touch::kResetLayout);  // the places of the buttons are the app's
+        android_touch::publish_settings(g_keys.touch_on != 0, g_keys.touch_right, g_keys.touch_opacity, g_pads[0] != nullptr && g_keys.touch_on != 2, g_keys.touch_more);
+        break;
+    }
+    case Command::pad_cross: case Command::pad_circle: case Command::pad_square: case Command::pad_triangle: case Command::pad_l1:
+    case Command::pad_r1: case Command::pad_l2: case Command::pad_r2: case Command::pad_l3: case Command::pad_r3: {
+        const int id = quickmenu::pad_map_id(c);
+        set_pad_button(id, (g_keys.pad_map[id] + (step < 0 ? keymap::kPadMapCount - 1 : 1)) % keymap::kPadMapCount);
+        break;
+    }
+    case Command::pad_reset:
+        for (int i = 0; i < keymap::kPadMapCount; ++i) g_keys.pad_map[i] = i;
+        write_pad_map();
+        break;
+    case Command::picture_fill: {
+        static const char *const kWords[] = {"whole", "stretch", "cut"};
+        menu_set_config("PS2_PICTURE_FILL", kWords[(picture_fill() + (step < 0 ? 2 : 1)) % 3]);
+        apply_picture_fill();
+        break;
+    }
+    case Command::speed_log: menu_flip_config("PS2_FRAME_TIMER", 1); break;
+    case Command::restart:
+        std::fprintf(stderr, "[menu] Restart the game: the memory card is written, the game ends and the app starts it again\n");
+        android_touch::ask(android_touch::kRestart);
+        cheat::reset_all();
+        ps2::flush_memory_card();
+        close_menu("Restart the game");  // config.txt is written here, before the game can end
+        ps2::halt("restart from the quick menu");
+        return;
 #endif
     case Command::button_layout:
         g_keys.button_layout = g_keys.button_layout == 1 ? 0 : 1;
@@ -2142,12 +2271,18 @@ void menu_dropdown_apply(quickmenu::Command c, int target) {
     int cur = -1, count = 0;
     switch (c) {
     case Command::look: cur = g_look; count = keymap::kLookCount; break;
-    case Command::scale: cur = g_scale_next - 1; count = 4; break;
+    case Command::scale: cur = g_scale_next - 1; count = 4; break;  // (the list stops at what the chip holds, so the steps never pass it)
     case Command::sharp_2d: cur = g_sharp_next; count = 3; break;
     case Command::invert: cur = g_keys.right_invert; count = 4; break;
     case Command::touch_right: cur = g_keys.touch_right; count = 3; break;
     case Command::touch_on: cur = g_keys.touch_on; count = 3; break;
+    case Command::picture_fill: cur = picture_fill(); count = 3; break;
     default:
+        if (const int id = quickmenu::pad_map_id(c); id >= 0) {  // straight there: stepping would trade places with every button on the way
+            if (target >= 0 && target < keymap::kPadMapCount) set_pad_button(id, target);
+            menu_paint();
+            return;
+        }
         if (const int id = quickmenu::touch_more_id(c); id >= 0) {
             cur = g_keys.touch_more[id];
             count = touch_settings::kTable[id].steps;
@@ -2608,6 +2743,17 @@ void show_speed() {
     char stretched[40] = "";  // "audio 62 ms" is the game's sound waiting; when it is played slower, by how much
     if (g_pipe && g_pipe->tempo() < 0.995) std::snprintf(stretched, sizeof stretched, ", stretched x%.1f", 1.0 / g_pipe->tempo());
     g_fps_now = static_cast<double>(frames) / seconds;
+#ifdef __ANDROID__
+    static std::uint64_t pictures_before = 0;
+    const std::uint64_t pictures = ps2::kernel::pictures_made();
+    g_pictures_now = static_cast<double>(pictures - pictures_before) / seconds;
+    pictures_before = pictures;
+    g_speed_now = static_cast<int>(std::lround(g_fps_now / (ps2::g_options.pal ? 50.0 : 60.0) * 100.0));
+    // Two seconds of pictures at a raised resolution: this phone can start with it, so the entry's count of failed starts ends.
+    static int seconds_shown = 0;
+    if (seconds_shown < 2 && ++seconds_shown == 2)
+        if (const char *trying = std::getenv("PS2_SCALE_TRYING")) std::remove(trying);
+#endif
     if (g_fps_overlay && !g_menu.is_open() && g_note_text.empty()) menu_paint(false);  // the counter, with its new number
     std::snprintf(title, sizeof title, "ps2-native-recomp  %.1f fps  CPU %.0f%%  GPU %.0f%%  RAM %.0f MB  audio %.0f ms%s", static_cast<double>(frames) / seconds,
                   (cpu - cpu_start) / seconds * 100.0, (gpu - gpu_start) / (seconds * 10.0), resident_mb(), queued, stretched);
@@ -3023,7 +3169,15 @@ bool open_window(bool fullscreen) {
         ps2::os::set_env("PS2_PACE", g_keys.pace);
         ps2::os::set_env("PS2_PACE_FROM", g_keys_path);
     }
+#ifdef __ANDROID__
+    // The menu speaks the phone's language until the player picks one (CttrActivity hands it over).
+    if (ps2::os::env("PS2_MENU_LANG").empty()) quickmenu::set_language(std::getenv("CTTR_LANGUAGE") ? std::getenv("CTTR_LANGUAGE") : "");
+    else
+#endif
     quickmenu::set_language(ps2::os::env("PS2_MENU_LANG"));
+#ifdef __ANDROID__
+    apply_picture_fill();
+#endif
     g_fps_overlay = ps2::os::env("PS2_FPS_OVERLAY") == "1";
     g_rumble_on = ps2::os::env("PS2_RUMBLE") != "0";
     apply_frame_rate();
@@ -3269,8 +3423,17 @@ int run_window(const std::function<int()> &emulate) {
         const auto t0 = WaitLog::Clock::now();
         ps2::post_present();
         const auto t1 = WaitLog::Clock::now();
+#ifdef __ANDROID__
+        static WaitLog::Clock::time_point work_from = t1;  // the end of the last refresh's waits
+        static const bool joined = (android_perf::join(), true);
+        (void)joined;
+        android_perf::refresh(std::chrono::duration<double, std::milli>(t1 - work_from).count());
+#endif
         pace();
         hold_for_menu();
+#ifdef __ANDROID__
+        work_from = WaitLog::Clock::now();
+#endif
         if (ps2::hitch::on()) {  // PS2_HITCH_LOG=<ms>: a frame of the emulation thread that took long, and what it waited for (docs/hitches.md)
             static auto last = WaitLog::Clock::now();
             static double last_cpu = ps2::hitch::thread_cpu_ms();
@@ -3301,11 +3464,21 @@ int run_window(const std::function<int()> &emulate) {
         // on exactly that, uncaught, with the VU thread itself running
         // fine. Nobody joins this thread; leaking the object is the
         // correct lifetime.
+#ifdef __ANDROID__
+        static std::thread *vu_thread = new std::thread([] {
+            android_perf::join();
+            ps2::run_vu_thread();
+        });
+#else
         static std::thread *vu_thread = new std::thread(ps2::run_vu_thread);
+#endif
         (void)vu_thread;
     }
 #ifdef __linux__
     if (!std::getenv("PS2_NO_WATCHDOG")) std::thread(watchdog).detach();
+#endif
+#ifdef __ANDROID__
+    android_perf::join();  // (this one draws)
 #endif
     std::atomic<bool> done{false};
     int result = 0;

@@ -206,6 +206,11 @@ std::string with_touch_opacity(const std::string &file_text, int percent) {
     return with_line(file_text, "touchopacity", "touch_opacity = " + std::to_string(percent));
 }
 
+std::string with_pad_map(const std::string &file_text, int which, int button) {
+    if (which < 0 || which >= kPadMapCount || button < 0 || button >= kPadMapCount) return file_text;
+    return with_line(file_text, squash(kPadMapKey[which]), std::string(kPadMapKey[which]) + " = " + kPadMapWord[button]);
+}
+
 std::string with_touch_more(const std::string &file_text, int id, int value) {
     if (id < 0 || id >= touch_settings::kCount) return file_text;
     const touch_settings::Setting &s = touch_settings::kTable[id];
@@ -382,6 +387,18 @@ void parse(const std::string &text, Config &config, std::vector<std::string> &pr
             else config.touch_opacity = static_cast<int>(v);
             continue;
         }
+        if (name.rfind("pad", 0) == 0) {
+            int which = -1, button = -1;
+            for (int i = 0; i < kPadMapCount; ++i) {
+                if (name == squash(kPadMapKey[i])) which = i;
+                if (squash(value) == kPadMapWord[i]) button = i;
+            }
+            if (which >= 0) {
+                if (button < 0) bad(std::string(kPadMapKey[which]) + " is a, b, x, y, lb, rb, lt, rt, ls or rs, ignored");
+                else config.pad_map[which] = button;
+                continue;
+            }
+        }
         if (name.rfind("touch", 0) == 0) {  // the rest of the pad's lines, all of them a word from the table
             int id = -1;
             for (int i = 0; i < touch_settings::kCount; ++i)
@@ -523,6 +540,9 @@ std::string default_file_text() {
         for (int i = 0; i < s.steps; ++i) t += std::string(i ? ", " : " ") + s.word[i];
         t += std::string(")\n# ") + s.key + " = " + s.word[s.start] + "\n";
     }
+    t += "\n# A controller's buttons on Android: the button (a the bottom one, b the right, x the left, y the top, lb, rb, lt, rt, ls and rs\n"
+         "# the sticks pressed in) that works each of the PS2 pad's. The quick menu's Pad page writes these.\n";
+    for (int i = 0; i < kPadMapCount; ++i) t += std::string("# ") + kPadMapKey[i] + " = " + kPadMapWord[i] + "\n";
     return t;
 }
 
