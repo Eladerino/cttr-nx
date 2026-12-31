@@ -223,6 +223,9 @@ WGPUComputePipeline g_raster_mip = nullptr;
 std::thread *g_raster_mip_thread = nullptr;  // never destroyed: a running thread's destructor at exit would end the program
 std::atomic<bool> g_raster_mip_ready{false};
 std::mutex g_raster_mip_lock;
+WGPUComputePipeline g_raster_once = nullptr, g_raster_lite = nullptr;  // the cut-down draw programs (ONCE, and ONCE with LITE, in gs.wgsl)
+std::atomic<bool> g_raster_cut_ready{false};
+std::thread *g_raster_cut_thread = nullptr;  // never destroyed either
 #endif  // !PS2_DEKO
 
 struct Command {
@@ -232,6 +235,7 @@ struct Command {
     bool mip = false;  // kRaster only: the batch carries a mipmap table, so it needs the draw program built with HAS_MIP (g_raster_mip)
     bool lite = false;  // kRaster only: every setup is a PSMCT32 frame without DATE/DATM/ATE/PABE/FBA/AEM (raster_lite can draw it)
     bool tc = false;    // kRaster only: lite, and the depth buffer is one 32-bit word per pixel (or untested): raster_tc can draw it
+    bool once = false;  // kRaster only: a PSMCT32 frame whose depth buffer is one 32-bit word per pixel (or untested), whatever the flags (ONCE in gs.wgsl)
     bool packed = false;  // kUpload only: most of its texels are 4- or 8-bit, so it runs the program that writes those a word at a time (upload_packed in gs.wgsl)
 };
 
@@ -260,7 +264,15 @@ DkShader *pipeline_of(const Command &c) {
 #else
 WGPUComputePipeline pipeline_of(const Command &c) {
     if (c.packed && g_upload_packed) return g_upload_packed;
-    if (!c.mip || c.pipeline != kRaster) return g_pipelines[c.pipeline];
+    if (c.pipeline != kRaster) return g_pipelines[c.pipeline];
+    if (!c.mip) {
+        // PS2_RASTER_LITE: 0 the plain program for every batch, else the most cut-down one that fits (the Switch's setting of the same name).
+        // They are built in the background; until then the plain one draws the same picture.
+        if (!g_raster_cut_ready.load(std::memory_order_acquire)) return g_pipelines[kRaster];
+        if (c.tc && g_raster_lite) return g_raster_lite;
+        if (c.once && g_raster_once) return g_raster_once;
+        return g_pipelines[kRaster];
+    }
     if (!g_raster_mip_ready.load(std::memory_order_acquire)) {
         std::lock_guard<std::mutex> lock(g_raster_mip_lock);
         if (!g_raster_mip_ready.load(std::memory_order_acquire)) {
@@ -2047,8 +2059,13 @@ void flush_batch() {
     }
     bool lite = b.fpsm == 0u && mip_offset == 0xFFFFFFFFu;
     for (std::size_t si = 0; lite && si < b.setups.size() / kSetupWords; ++si) lite = (b.setups[si * kSetupWords] & 0x95C0u) == 0u;
-    const bool tc = lite && (!b.zte || b.zpsm == 0x30u || b.zpsm == 0x31u);
-    g_commands.push_back({kRaster, std::min(lists.tiles, 1024u), (lists.tiles + 1023) / 1024, param, mip_offset != 0xFFFFFFFFu, lite, tc});
+    bool once = b.fpsm == 0u && mip_offset == 0xFFFFFFFFu && (!b.zte || b.zpsm == 0x30u || b.zpsm == 0x31u);
+    if (once && b.zte) {  // the frame and the depth buffer lie on one another: one thread's depth is another's colour, so nothing is kept
+        const Range c = region(b.fbp, b.fbw, b.fpsm, b.minx, b.miny, b.maxx, b.maxy), z = region(b.zbp, b.fbw, b.zpsm, b.minx, b.miny, b.maxx, b.maxy);
+        once = !c.overlaps(z.lo, z.hi);
+    }
+    const bool tc = lite && once;
+    g_commands.push_back({kRaster, std::min(lists.tiles, 1024u), (lists.tiles + 1023) / 1024, param, mip_offset != 0xFFFFFFFFu, lite, tc, once});
     g_shape_params.push_back(param);
     // D4 S7 T-0: the per-setup suffix of this batch's census line, built here where the records are final (plan_decodes has run, so
     // the dec words are assigned; the mipmap words are the draw's) and stashed or printed with the line below. Empty with the census
@@ -6861,8 +6878,7 @@ void submit(WGPUTextureView present_view = nullptr) {
         wt::Scope s(wt::kBeginPass);
         pass = wgpuCommandEncoderBeginComputePass(enc, &cd);
     }
-    Pipeline current = kPipelines;
-    bool current_mip = false;
+    WGPUComputePipeline current = nullptr;  // the program itself, not its kind: a kind can have several (pipeline_of)
     ++g_submits;
     ++g_total_passes;
     static const unsigned skip = [] {  // PS2_GPU_SKIP=raster,snapshot: leave these kinds of work out (the picture is wrong; only to see what they cost)
@@ -6877,16 +6893,15 @@ void submit(WGPUTextureView present_view = nullptr) {
         if (card_work && hw::live_before(command_index)) {  // the card's work that goes before this command (the order of the command stream)
             pass = hw::live_encode(enc, command_index, pass);  // may go on in this compute pass or end it
             if (!pass) pass = wgpuCommandEncoderBeginComputePass(enc, &cd);
-            current = kPipelines;
+            current = nullptr;
         }
         ++command_index;
         ++g_dispatches[c.pipeline];
         if (skip & (1u << c.pipeline)) continue;
-        if (c.pipeline != current || c.mip != current_mip) {
+        if (WGPUComputePipeline program = pipeline_of(c); program != current) {
             wt::Scope s(wt::kSetPipeline);
-            wgpuComputePassEncoderSetPipeline(pass, pipeline_of(c));
-            current = c.pipeline;
-            current_mip = c.mip;
+            wgpuComputePassEncoderSetPipeline(pass, program);
+            current = program;
         }
         const std::uint32_t offset = c.param * kParamStride;
         {
@@ -7259,17 +7274,15 @@ double bench_time(const std::vector<BenchBuffers> &bufs, unsigned skip, unsigned
         if (restore) wgpuCommandEncoderCopyBufferToBuffer(enc, g_bench.vram_copy, 0, g_vram, 0, bytes);
         for (std::size_t i = 0; i < g_bench.subs.size(); ++i) {
             WGPUComputePassEncoder pass = wgpuCommandEncoderBeginComputePass(enc, nullptr);
-            Pipeline current = kPipelines;
-            bool current_mip = false;
+            WGPUComputePipeline current = nullptr;
             for (std::size_t n = 0; n < g_bench.subs[i].commands.size(); ++n) {
                 const Command &c = g_bench.subs[i].commands[n];
                 if (skip & (1u << c.pipeline)) continue;
                 if (size_filter && size_filter <= 2 && c.pipeline == kRaster && ((c.x * c.y <= 8u) == (size_filter == 1))) continue;  // 1: leave out the small runs (8 tiles or fewer), 2: leave out the big ones
                 if (size_filter >= 3 && c.pipeline == kRaster && (g_bench_glow[i][n] != 0) == (size_filter == 3)) continue;  // 3: leave out the full-screen sprite passes (lane glow), 4: leave out all the others
-                if (c.pipeline != current || c.mip != current_mip) {
-                    wgpuComputePassEncoderSetPipeline(pass, pipeline_of(c));
-                    current = c.pipeline;
-                    current_mip = c.mip;
+                if (WGPUComputePipeline program = pipeline_of(c); program != current) {
+                    wgpuComputePassEncoderSetPipeline(pass, program);
+                    current = program;
                 }
                 const std::uint32_t offset = c.param * kParamStride;
                 wgpuComputePassEncoderSetBindGroup(pass, 0, bufs[i].group, 1, &offset);
@@ -8384,13 +8397,15 @@ bool init(Mode m) {
     const int scale = static_cast<int>(g_scale), tile = g_tile;
     const std::uint32_t sharp = g_sharp_2d;
     // `mip`: the draw program that reads mipmap levels (HAS_MIP in gs.wgsl); without it the program is the plain one
-    auto make_pipeline = [=](const char *name, bool mip) {
+    // `cut`: 0 the program as it is, 1 with ONCE, 2 with ONCE and LITE
+    const bool has_cut = shader_text.empty() || shader_text.find("override ONCE") != std::string::npos;
+    auto make_pipeline = [=](const char *name, bool mip, int cut = 0) {
         WGPUComputePipelineDescriptor cd = WGPU_COMPUTE_PIPELINE_DESCRIPTOR_INIT;
         cd.layout = g_pipeline_layout;
         cd.compute.module = module;
         cd.compute.entryPoint = view(name);
         // a shader loaded with PS2_GS_SHADER may lack the later constants; each is listed only when the shader declares it
-        WGPUConstantEntry constants[5];
+        WGPUConstantEntry constants[7];
         std::size_t count = 0;
         const auto set = [&](bool declared, const char *key, double value) {
             if (!declared) return;
@@ -8404,6 +8419,8 @@ bool init(Mode m) {
         set(has_fma, "EXPLICIT_FMA", explicit_fma ? 1.0 : 0.0);
         set(has_sharp, "SHARP", static_cast<double>(sharp));
         set(has_mip, "HAS_MIP", mip ? 1.0 : 0.0);
+        set(has_cut, "ONCE", cut >= 1 ? 1.0 : 0.0);
+        set(has_cut, "LITE", cut >= 2 ? 1.0 : 0.0);
         cd.compute.constantCount = count;
         cd.compute.constants = constants;
         return wgpuDeviceCreateComputePipeline(g_device, &cd);
@@ -8411,15 +8428,23 @@ bool init(Mode m) {
     // The mipmap variant of the draw program: most games never use it, and on FXC it would double the start. Built in a thread beside the
     // plain programs and the game's own start (the browser build has none and does it after them); a batch with a mipmap table waits for
     // it (pipeline_of).
+    if (g_raster_cut_thread) {
+        if (g_raster_cut_thread->joinable()) g_raster_cut_thread->join();
+        delete g_raster_cut_thread;
+        g_raster_cut_thread = nullptr;
+    }
     if (g_raster_mip_thread) {
         if (g_raster_mip_thread->joinable()) g_raster_mip_thread->join();
         delete g_raster_mip_thread;
         g_raster_mip_thread = nullptr;
     }
     g_raster_mip = nullptr;
+    g_raster_once = g_raster_lite = nullptr;
+    g_raster_cut_ready.store(false, std::memory_order_release);
+    const bool want_cut = has_cut && os::env("PS2_RASTER_LITE") != "0";
     g_raster_mip_ready.store(true, std::memory_order_release);  // nothing to wait for unless the thread below starts
     // the module is released by whoever finishes last: this function after the plain programs, the thread after its one
-    auto users = std::make_shared<std::atomic<int>>(has_mip ? 2 : 1);
+    auto users = std::make_shared<std::atomic<int>>(1 + (has_mip ? 1 : 0) + (want_cut ? 1 : 0));
     const auto release_module = [users, module]() {
         if (users->fetch_sub(1) == 1) wgpuShaderModuleRelease(module);
     };
@@ -8429,7 +8454,16 @@ bool init(Mode m) {
         std::fprintf(stderr, "[gpu] mipmap draw program %s in %.0f ms\n", g_raster_mip ? "compiled" : "FAILED (levels are ignored)", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
         release_module();
     };
+    const auto build_cut = [make_pipeline, release_module]() {
+        const auto start = std::chrono::steady_clock::now();
+        g_raster_once = make_pipeline(kEntryPoints[kRaster], false, 1);
+        g_raster_lite = make_pipeline(kEntryPoints[kRaster], false, 2);
+        std::fprintf(stderr, "[gpu] cut-down draw programs %s in %.0f ms\n", g_raster_once && g_raster_lite ? "compiled" : "FAILED (the plain one serves)", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
+        g_raster_cut_ready.store(true, std::memory_order_release);
+        release_module();
+    };
 #ifndef __EMSCRIPTEN__
+    if (want_cut) g_raster_cut_thread = new std::thread(build_cut);
     if (has_mip) {
         g_raster_mip_ready.store(false, std::memory_order_release);
         g_raster_mip_thread = new std::thread(build_mip);
@@ -8442,9 +8476,17 @@ bool init(Mode m) {
     // upload_packed (gs.wgsl): the upload program that writes 4- and 8-bit texels a word at a time. Built only when the
     // shader declares it: a file loaded with PS2_GS_SHADER may predate it, and the plain program then serves every upload.
     if (shader_text.empty() || shader_text.find("fn upload_packed(") != std::string::npos) g_upload_packed = make_pipeline("upload_packed", false);
+#ifndef __EMSCRIPTEN__
+    // PS2_RASTER_LITE=wait: from the first shape on (a test that compares pictures or times wants no plain program at the start); =once: ONCE alone, no LITE
+    if (const std::string v = os::env("PS2_RASTER_LITE"); want_cut && (v == "wait" || v == "once")) {
+        g_raster_cut_thread->join();
+        if (v == "once") g_raster_lite = nullptr;
+    }
+#endif
     std::fprintf(stderr, "[gpu] %d shaders compiled in %.0f ms\n", kPipelines, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - compile_start).count());
 #ifdef __EMSCRIPTEN__
     if (has_mip) build_mip();  // the browser build has no threads
+    if (want_cut) build_cut();
 #endif
     release_module();
 #endif  // PS2_DEKO

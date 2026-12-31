@@ -19,6 +19,13 @@ override EXPLICIT_FMA: bool = false;
 // the host builds the draw program twice: HAS_MIP = false (plain, the one every draw without mipmap words uses, built at start) and
 // HAS_MIP = true (built in the background, used by the batches that carry a mipmap table). With false every use below folds away.
 override HAS_MIP: bool = false;
+// Two cut-down draw programs, what the Switch has as raster_tc and raster_lite; the host picks one per batch (pipeline_of), and with both
+// false every use below folds away.
+// ONCE: the batch draws on a 32-bit colour frame with a 32- or 24-bit depth buffer (or none), so a thread's pixel is one word of each: they
+// are read at most once, kept while the shapes go by, and written once at the end, instead of up to four trips to memory per shape.
+// LITE: no setup of the batch has any of the rare flags (RARE), so what they ask for is left out of the program.
+override ONCE: bool = false;
+override LITE: bool = false;
 
 // Where a*b+c is fused into one rounding differs between shader compilers: FXC and the graphics drivers fuse their own way and
 // Microsoft's DXC another, which moved a colour or a texel position by the last bit on a few pixels (docs/speed.md, section DXC).
@@ -707,7 +714,12 @@ fn load_setup(at: u32) -> Setup {
     return s;
 }
 
+const RARE: u32 = 0x95C0u;  // AEM, FBA, PABE, DATM, DATE, ATE; gpu.cpp tests the same bits
+
 fn has(s: Setup, f: u32) -> bool {
+    if (LITE && (f & RARE) != 0u) {
+        return false;
+    }
     return (s.flags & f) != 0u;
 }
 
@@ -1054,7 +1066,48 @@ fn blend4(c00: u32, c10: u32, c01: u32, c11: u32, fx: f32, fy: f32) -> u32 {
     return o.x | (o.y << 8u) | (o.z << 16u) | (o.w << 24u);
 }
 
+// ONCE: this thread's pixel, its colour and its depth.
+var<private> once_col: u32;
+var<private> once_col_have: bool = false;
+var<private> once_col_new: bool = false;
+var<private> once_dep: u32;
+var<private> once_dep_have: bool = false;
+var<private> once_dep_new: bool = false;
+
+fn once_colour(l: Loc, k: u32) -> u32 {
+    if (!once_col_have) {
+        once_col = load_at(l, k);
+        once_col_have = true;
+    }
+    return once_col;
+}
+
+fn once_depth(l: Loc, k: u32) -> u32 {
+    if (!once_dep_have) {
+        once_dep = load_at(l, k);
+        once_dep_have = true;
+    }
+    return once_dep;
+}
+
+// Writes what changed; the next shape reads memory again.
+fn once_flush(k: u32) {
+    if (once_col_new) {
+        store(pix_fl, k, once_col);
+    }
+    if (once_dep_new) {
+        store(pix_zl, k, once_dep);
+    }
+    once_col_have = false;
+    once_col_new = false;
+    once_dep_have = false;
+    once_dep_new = false;
+}
+
 fn read_frame(s: Setup, l: Loc, k: u32) -> u32 {
+    if (ONCE) {
+        return once_colour(l, k);
+    }
     let raw = load_at(l, k);
     switch s.fpsm {
         case 0x01u {
@@ -1082,6 +1135,16 @@ fn pack16(v: u32) -> u32 {
 }
 
 fn write_frame(s: Setup, l: Loc, k: u32, c: u32, mask: u32) {
+    if (ONCE) {
+        var v = c;
+        if (mask != 0u) {
+            v = (c & ~mask) | (once_colour(l, k) & mask);
+        }
+        once_col = v;
+        once_col_have = true;
+        once_col_new = true;
+        return;
+    }
     switch s.fpsm {
         case 0x02u, 0x0Au {
             let old = load_at(l, k);
@@ -1165,7 +1228,12 @@ fn plot(s: Setup, x: i32, y: i32, k: u32, at: Attr) {
         }
         zl = pix_zl;
         if (ztst != 1u) {
-            let old = load_at(zl, k) & s.zmax;
+            var old = 0u;
+            if (ONCE) {
+                old = once_depth(zl, k) & s.zmax;
+            } else {
+                old = load_at(zl, k) & s.zmax;
+            }
             if ((ztst == 2u && z < old) || (ztst == 3u && z <= old)) {
                 return;
             }
@@ -1393,7 +1461,13 @@ fn plot(s: Setup, x: i32, y: i32, k: u32, at: Attr) {
         write_frame(s, fl, k, u32(r) | (u32(g) << 8u) | (u32(b) << 16u) | (out_a << 24u), mask);
     }
     if (write_z && zte) {
-        store(zl, k, z);
+        if (ONCE) {
+            once_dep = z;
+            once_dep_have = true;
+            once_dep_new = true;
+        } else {
+            store(zl, k, z);
+        }
     }
 }
 
@@ -1701,5 +1775,11 @@ fn raster(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id) l
             continue;
         }
         shade_at(p, s, x, y, k, px, py);
+        if (ONCE && pix_fl.word == pix_zl.word) {  // the frame and the depth buffer lie on one another (a clear of one through the other): no keeping
+            once_flush(k);
+        }
+    }
+    if (ONCE) {
+        once_flush(k);
     }
 }
