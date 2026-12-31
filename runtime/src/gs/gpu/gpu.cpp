@@ -6840,6 +6840,9 @@ void submit(WGPUTextureView present_view = nullptr) {
     }
     const bool measure = g_timestamps && !g_query_pending
         && !card_work
+#ifdef PS2_WGPU_DAWN
+        && ps2::frame_timer::g_on  // Dawn turns the chip's ticks into time with a pass of its own in every submit that asks: only for the log that shows it
+#endif
         ;
     if (wt::g_on) ++wt::g_submits;
     WGPUCommandEncoder enc;
@@ -8103,6 +8106,15 @@ static bool open_backend([[maybe_unused]] std::uint32_t backends, const char *na
     if (hw::enabled() && wgpuAdapterHasFeature(adapter, WGPUFeatureName_DualSourceBlending)) features[dd.requiredFeatureCount++] = WGPUFeatureName_DualSourceBlending;  // stored alpha in one draw; asked for only when the card path is on and the adapter offers it
     dd.requiredFeatures = features;
     dd.uncapturedErrorCallbackInfo.callback = on_error;
+#ifdef PS2_WGPU_DAWN
+    const DawnSwitches switches = dawn_switches(os::env("PS2_GPU_TRUSTED"), os::env("PS2_GPU_VALIDATE"));
+    WGPUDawnTogglesDescriptor toggles = {};
+    toggles.chain.sType = WGPUSType_DawnTogglesDescriptor;
+    toggles.enabledToggleCount = switches.count;
+    toggles.enabledToggles = switches.on;
+    if (switches.count) dd.nextInChain = &toggles.chain;
+    std::fprintf(stderr, "[gpu] Dawn switches:%s%s%s\n", switches.count > 0 ? " " : " none", switches.count > 0 ? switches.on[0] : "", switches.count > 1 ? (std::string(" ") + switches.on[1]).c_str() : "");
+#endif
     bool device_done = false;
     WGPURequestDeviceCallbackInfo dcb = WGPU_REQUEST_DEVICE_CALLBACK_INFO_INIT;
     dcb.mode = WGPUCallbackMode_AllowSpontaneous;
@@ -8358,7 +8370,7 @@ bool init(Mode m) {
                          trusted_shader(g_vendor_id, is_windows, os::env("PS2_GPU_TRUSTED"), &trusted_why);
     if (trusted) std::fprintf(stderr, "[gpu] draw program without wgpu's run-time checks (%s)\n", trusted_why);
 #ifdef PS2_WGPU_DAWN
-    // Dawn has no trusted shader call (it is a wgpu.h extra): the standard call, run-time checks and all.
+    // Dawn has no trusted shader call (it is a wgpu.h extra): whether its shaders carry the checks was settled when the device was made (dawn_switches)
     WGPUShaderModule module = wgpuDeviceCreateShaderModule(g_device, &md);
 #else
     WGPUShaderModule module = trusted ? wgpuDeviceCreateShaderModuleTrusted(g_device, &md, WGPUShaderRuntimeChecks_None) : wgpuDeviceCreateShaderModule(g_device, &md);

@@ -10,7 +10,8 @@
 // enough because no caller waits inside the poll itself: pump() is only ever called in a loop
 // over the caller's own flag (wait_until and the adapter/device requests in gpu.cpp), and the
 // map waits in hwdraw.cpp and hwcache.cpp loop on their callback's flag the same way. The loop,
-// not the poll, is what waits; the sleep keeps the loop from spinning while it does.
+// not the poll, is what waits; the sleep keeps the loop from spinning while it does. It is a short one: the chip is done at any
+// moment, and a millisecond's sleep, which Android stretches, would add up to that much to every wait.
 #include <webgpu/webgpu.h>
 #if defined(PS2_WGPU_DAWN)
 #include <dawn/webgpu.h>  // wgpuDeviceTick
@@ -21,7 +22,7 @@
 
 inline void wgpuDevicePoll(WGPUDevice device, bool wait, const void *) {
     if (device) wgpuDeviceTick(device);
-    if (wait) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    if (wait) std::this_thread::sleep_for(std::chrono::microseconds(100));
 }
 
 // wgpu-native's hub report, which the card path's memory log reads for its wgpu counts

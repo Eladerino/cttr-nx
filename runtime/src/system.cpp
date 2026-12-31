@@ -28,6 +28,7 @@
 #include "ps2/system.hpp"
 #include "ps2/video.hpp"
 #if defined(__linux__)
+#include <sys/resource.h>  // setpriority
 #include <sched.h>  // sched_getcpu: the core-number stand-in for PS2_CORES below
 #endif
 #if defined(__ANDROID__)
@@ -970,11 +971,25 @@ void thread_tune(Who who) {
     } else {
         std::call_once(noted, [&] { std::fprintf(stderr, "[runtime] fast cores pin failed: %s\n", cores.note.c_str()); });
     }
+    // Android's own number for threads a picture waits for (URGENT_DISPLAY). An app may set it for its own threads.
+    setpriority(PRIO_PROCESS, 0, -8);
     (void)who;
 #else
     (void)who;
 #endif
 }
+
+}  // namespace
+
+void (*helper_started)() = nullptr;
+void tune_helper_thread() {
+#ifdef __ANDROID__
+    thread_tune(Who::Render);
+    if (helper_started) helper_started();
+#endif
+}
+
+namespace {
 
 // Called once per frame (emulation thread), per work item (vector-unit thread) or per loop (window thread); cheap.
 void core_sample(Who who) {

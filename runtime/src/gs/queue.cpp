@@ -76,6 +76,32 @@ void futex_wait(std::atomic<std::uint32_t> &word, std::uint32_t seen, int timeou
 void futex_wake(std::atomic<std::uint32_t> &word) { WakeByAddressAll(&word); }
 #endif
 
+// Looking for new work for a few microseconds before going to sleep: a sleep and the wake-up of the other thread are two system calls
+// (several microseconds each, 6000 to 15000 times a second between the vector-unit thread and the window thread in a fight), and the
+// next message is usually less than 20 microseconds away. PS2_SPIN_US=<n> sets how long. Measured on the laptop (docs/speed.md, lane cpu):
+// it does not make the game faster (60 fps is reached without it) and costs 3 to 5 % more processor time, so the default is 0 (off).
+// A phone is not a laptop: a core whose thread sleeps thousands of times a second looks idle, is clocked down for it and wakes slowly, so
+// three threads that wait for each other hold each other back. There the default is 50.
+int spin_us() {
+    static const int us = [] {
+        const char *text = std::getenv("PS2_SPIN_US");
+#ifdef __ANDROID__
+        return text ? std::clamp(std::atoi(text), 0, 2000) : 50;
+#else
+        return text ? std::atoi(text) : 0;
+#endif
+    }();
+    return us;
+}
+
+inline void breathe() {
+#if defined(__x86_64__) || defined(_M_X64)
+    __builtin_ia32_pause();
+#elif defined(__aarch64__)
+    __asm__ volatile("yield");
+#endif
+}
+
 }
 
 #ifdef __EMSCRIPTEN__
@@ -89,6 +115,15 @@ void wait(std::atomic<std::uint32_t> &value, std::uint32_t seen) {
 #ifdef __EMSCRIPTEN__
     emscripten_futex_wait(&value, seen, INFINITY);
 #elif defined(__linux__) || defined(_WIN32)
+#ifdef __ANDROID__
+    if (const int us = spin_us(); us > 0) {  // the other thread is often done within the time a sleep and a wake-up take
+        const auto until = std::chrono::steady_clock::now() + std::chrono::microseconds(us);
+        do {
+            if (value.load(std::memory_order_acquire) != seen) return;
+            for (int i = 0; i < 16; ++i) breathe();
+        } while (std::chrono::steady_clock::now() < until);
+    }
+#endif
     futex_wait(value, seen, -1);
 #else
     value.wait(seen);
@@ -265,17 +300,6 @@ void Ring::wake() {
     if (consumer_waiting_.exchange(0)) notify(posted_);
 }
 
-// Looking for new work for a few microseconds before going to sleep: a sleep and the wake-up of the other thread are two system calls
-// (several microseconds each, 6000 to 15000 times a second between the vector-unit thread and the window thread in a fight), and the
-// next message is usually less than 20 microseconds away. PS2_SPIN_US=<n> sets how long. Measured on the laptop (docs/speed.md, lane cpu):
-// it does not make the game faster (60 fps is reached without it) and costs 3 to 5 % more processor time, so the default is 0 (off).
-static int spin_us() {
-    static const int us = [] {
-        const char *text = std::getenv("PS2_SPIN_US");
-        return text ? std::atoi(text) : 0;
-    }();
-    return us;
-}
 
 // r102: one ring's QStats counters, divided by the ACTUAL interval since
 // that ring's last print (not a fixed 2 s — sparse prints inflated the
@@ -300,11 +324,7 @@ void Ring::wait_for_work(int timeout_ms) {
         const auto until = std::chrono::steady_clock::now() + std::chrono::microseconds(us);
         do {
             if (head_.load(std::memory_order_acquire) != read_) return;
-            for (int i = 0; i < 16; ++i) {
-#if defined(__x86_64__) || defined(_M_X64)
-                __builtin_ia32_pause();
-#endif
-            }
+            for (int i = 0; i < 16; ++i) breathe();
         } while (std::chrono::steady_clock::now() < until);
     }
 #endif

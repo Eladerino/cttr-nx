@@ -3391,6 +3391,9 @@ int run_window(const std::function<int()> &emulate) {
     g_waits.on = std::getenv("PS2_PRESENT_LOG") != nullptr;
     if (const char *split = std::getenv("PS2_FRAME_SPLIT")) g_split.on = *split && std::string(split) != "0";
     ps2::frame_timer::start();
+#ifdef __ANDROID__
+    ps2::helper_started = android_perf::join;
+#endif
     ps2::init_graphics();
     g_gpu_present = attach_gpu();
     std::fprintf(stderr, "[window] %s\n", g_gpu_present ? "presenting through WebGPU" : "presenting through SDL");
@@ -3484,8 +3487,19 @@ int run_window(const std::function<int()> &emulate) {
             const double p_ms = WaitLog::ms(p0);
             if (p_ms > ps2::hitch::threshold_ms() / 3) std::fprintf(stderr, "[hitch] window event polling took %.1f ms (around frame %llu)\n", p_ms, static_cast<unsigned long long>(ps2::frames_run()));
         } else {
-            const ps2::frame_timer::Span span(ps2::frame_timer::kEvents);
-            poll();
+#ifdef __ANDROID__
+            // This loop turns once for every few pieces of drawing, thousands of times a second in a busy place, and each look asks SDL,
+            // the pads and the menu again: 500 looks a second are plenty for a game that reads its pad 30 or 60 times.
+            static WaitLog::Clock::time_point next_look{};
+            const auto look = WaitLog::Clock::now();
+            if (look >= next_look) {
+                next_look = look + std::chrono::milliseconds(2);
+#else
+            {
+#endif
+                const ps2::frame_timer::Span span(ps2::frame_timer::kEvents);
+                poll();
+            }
         }
         window_stage("drawing the pictures of the emulation (render_pending)");
         if (!g_waits.on && !g_split.on) {

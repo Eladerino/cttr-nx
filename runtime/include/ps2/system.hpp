@@ -168,6 +168,10 @@ bool parse_press(const std::string &spec, Press &press);
 bool parse_axis(const std::string &spec, AxisPress &press);
 bool load_patches(const std::string &path);
 double gpu_busy_ms();
+// Android: a thread that helps the three (the tile helper of the drawing) starts with this, on itself: the fast cores and the priority
+// they run at, and helper_started (the host's, set before the threads exist), which puts it into the phone's performance hint with them.
+extern void (*helper_started)();
+void tune_helper_thread();
 void browser_yield();
 std::uint64_t frames_run();
 std::uint64_t primitives_drawn();
