@@ -9,6 +9,7 @@ import java.util.List;
 import java.util.Map;
 
 public final class TouchPadTest {
+    private static final long NOW = 1000;
     private static int checks, failed;
     private static String where = "";
 
@@ -55,6 +56,12 @@ public final class TouchPadTest {
             else kept.put(key, value);
         }
 
+        /** The race set, or back on foot. */
+        Rig race() {
+            tap(9, pad.x(PadModel.FLIP), pad.y(PadModel.FLIP));
+            return this;
+        }
+
         void down(int id, float x, float y) { pad.down(id, x, y, 1000); }
         void on(int id, int c) { down(id, pad.x(c), pad.y(c)); }
         void to(int id, float x, float y) { pad.move(id, x, y, 1000); }
@@ -83,9 +90,12 @@ public final class TouchPadTest {
             menu(s);
             editor(s);
             areaEditor(s);
+            raceSet(s);
+            gas(s);
         }
         where = "";
         tilt();
+        shake();
         settings();
         System.out.println("touch pad: " + checks + " checks, " + failed + " failed");
         System.exit(failed == 0 ? 0 : 1);
@@ -95,12 +105,14 @@ public final class TouchPadTest {
     private static void layout(float[] s) {
         for (int size = 0; size < 4; ++size)
             for (int swap = 0; swap < 2; ++swap)
-                for (int right = 0; right < 2; ++right) {
+                for (int right = 0; right < 2; ++right) for (int race = 0; race < 2; ++race) {
                     final Rig r = new Rig(s).with(TouchSettings.SIZE, size).with(TouchSettings.SWAP, swap);
+                    if (race == 1) r.race();
+                    check(r.pad.race() == (race == 1), "the set");
                     r.pad.setRightMode(right);
                     for (int c = 0; c < PadModel.COUNT; ++c) {
                         if (c == PadModel.RSTICK && right != PadModel.RIGHT_STICK) continue;
-                        final String what = PadModel.ID[c] + " size " + size + " swap " + swap + " right " + right;
+                        final String what = PadModel.ID[c] + " size " + size + " swap " + swap + " right " + right + " race " + race;
                         check(r.pad.x(c) - r.pad.halfW(c) >= 0 && r.pad.x(c) + r.pad.halfW(c) <= s[0]
                                 && r.pad.y(c) - r.pad.halfH(c) >= 0 && r.pad.y(c) + r.pad.halfH(c) <= s[1], what + " on the screen");
                         for (int d = 0; d < c; ++d) {
@@ -111,7 +123,7 @@ public final class TouchPadTest {
                                     - r.pad.halfW(c) - r.pad.halfW(d);
                             check(gapX >= 0 || gapY >= 0 || round >= 0, what + " clear of " + PadModel.ID[d]);
                         }
-                        if (c == PadModel.STICK || c == PadModel.DPAD) continue;
+                        if (c == PadModel.STICK || c == PadModel.DPAD || r.pad.hidden(c)) continue;
                         r.on(1, c);
                         check(r.pad.held(c), what + " is hit at its middle");
                         r.up(1);
@@ -122,16 +134,16 @@ public final class TouchPadTest {
     private static void buttons(float[] s) {
         final Rig r = new Rig(s);
         r.on(1, PadModel.CROSSB);
-        check(r.pad.buttons() == PadModel.CROSS, "Cross");
+        check(r.pad.buttons(NOW) == PadModel.CROSS, "Cross");
         r.on(2, PadModel.R1B);
-        check(r.pad.buttons() == (PadModel.CROSS | PadModel.R1), "Cross and R1");
+        check(r.pad.buttons(NOW) == (PadModel.CROSS | PadModel.R1), "Cross and R1");
         r.to(1, r.pad.x(PadModel.SQUAREB), r.pad.y(PadModel.SQUAREB));
-        check(r.pad.buttons() == (PadModel.SQUARE | PadModel.R1), "a slide from Cross to Square");
+        check(r.pad.buttons(NOW) == (PadModel.SQUARE | PadModel.R1), "a slide from Cross to Square");
         r.up(1);
         r.up(2);
-        check(r.pad.buttons() == 0, "let go");
+        check(r.pad.buttons(NOW) == 0, "let go");
         r.down(1, r.pad.x(PadModel.DPAD), r.pad.y(PadModel.DPAD) - r.pad.halfH(PadModel.DPAD) * 0.7f);
-        check(r.pad.buttons() == PadModel.UP, "D-pad up");
+        check(r.pad.buttons(NOW) == PadModel.UP, "D-pad up");
         r.up(1);
         r.pad.showControls(false);
         for (int c = 0; c < PadModel.COUNT; ++c) check(r.pad.shown(c) == (c == PadModel.MENU), "away: only the menu button");
@@ -193,7 +205,7 @@ public final class TouchPadTest {
     private static void camera(float[] s) {
         final Rig r = new Rig(s);
         r.down(1, s[0] * 0.55f, s[1] * 0.45f);
-        check(r.pad.swipeHeld() && r.pad.buttons() == 0, "a swipe on the right");
+        check(r.pad.swipeHeld() && r.pad.buttons(NOW) == 0, "a swipe on the right");
         r.to(1, s[0] * 0.6f, s[1] * 0.45f);
         check(Math.abs(r.pad.swipePosX() - 0.6f) < 0.001f, "reports where the finger is");
         r.up(1);
@@ -212,7 +224,7 @@ public final class TouchPadTest {
         final Rig r = new Rig(s);
         r.on(1, PadModel.CROSSB);
         r.pad.setMenu(true);
-        check(r.pad.buttons() == 0, "the menu coming up lets go of the pad");
+        check(r.pad.buttons(NOW) == 0, "the menu coming up lets go of the pad");
         r.up(1);
         check(r.did.isEmpty(), "and the finger that was on it is spent");
         r.on(1, PadModel.CROSSB);
@@ -222,13 +234,13 @@ public final class TouchPadTest {
         r.to(1, s[0] / 2, s[1] / 2);
         r.up(2);
         r.up(1);
-        check(r.pad.buttons() == 0 && r.did.equals(java.util.Arrays.asList("menu0", "menu1", "menu2")), "the first finger is the menu's, wherever it lands");
+        check(r.pad.buttons(NOW) == 0 && r.did.equals(java.util.Arrays.asList("menu0", "menu1", "menu2")), "the first finger is the menu's, wherever it lands");
         r.did.clear();
         r.on(1, PadModel.CROSSB);
         r.pad.setMenu(false);
         check(r.did.equals(java.util.Arrays.asList("menu0", "menu3")), "the menu going away takes its finger back");
         r.on(2, PadModel.CROSSB);
-        check(r.pad.buttons() == PadModel.CROSS, "and the pad is back");
+        check(r.pad.buttons(NOW) == PadModel.CROSS, "and the pad is back");
     }
 
     private static void editor(float[] s) {
@@ -296,12 +308,120 @@ public final class TouchPadTest {
         check(new TiltSense().feel(0.5f, 0.5f, 1, 3) == 0, "a phone lying flat does nothing");
     }
 
+    /** Two sets of buttons, each with its own places. */
+    private static void raceSet(float[] s) {
+        final Rig r = new Rig(s);
+        check(!r.pad.shown(PadModel.L3B) && !r.pad.shown(PadModel.R3B) && r.pad.shown(PadModel.L1B), "on foot: what the game never asks for is away");
+        final float foot = r.pad.x(PadModel.CROSSB), menu = r.pad.x(PadModel.MENU);
+        r.race();
+        check(r.pad.race() && !r.pad.shown(PadModel.DPAD) && r.pad.shown(PadModel.R1B) && r.pad.x(PadModel.MENU) == menu, "the race set");
+        check(r.pad.halfW(PadModel.CROSSB) > r.pad.halfW(PadModel.CIRCLEB) * 1.3f, "its gas is a pedal");
+        r.pad.edit(PadModel.EDIT_LAYOUT);
+        r.on(1, PadModel.CROSSB);
+        r.to(1, r.pad.x(PadModel.CROSSB) - 50, r.pad.y(PadModel.CROSSB));
+        r.up(1);
+        r.on(1, PadModel.DPAD);
+        r.up(1);
+        r.tool(PadModel.T_HIDE);
+        final float moved = r.pad.x(PadModel.CROSSB);
+        r.tool(PadModel.T_OTHER);
+        check(!r.pad.race() && Math.abs(r.pad.x(PadModel.CROSSB) - foot) < 1, "moving one set leaves the other");
+        r.tool(PadModel.T_DONE);
+        r.start();
+        r.race();
+        check(Math.abs(r.pad.x(PadModel.CROSSB) - moved) < 1 && r.pad.shown(PadModel.DPAD), "a move and a button brought back are kept");
+        r.pad.resetLayouts();
+        check(r.kept.isEmpty() && r.pad.race() && !r.pad.shown(PadModel.DPAD), "Reset touch controls forgets both");
+        r.with(TouchSettings.RACE, 0);
+        check(!r.pad.race() && !r.pad.shown(PadModel.FLIP), "Race buttons off: one set");
+        r.tap(1, r.pad.x(PadModel.FLIP), r.pad.y(PadModel.FLIP));
+        check(!r.pad.race(), "and no way to the other");
+    }
+
+    /** What the race set's gas does by itself. */
+    private static void gas(float[] s) {
+        final Rig r = new Rig(s).race();
+        final float gx = r.pad.x(PadModel.CROSSB), gy = r.pad.y(PadModel.CROSSB);
+        r.pad.down(1, gx, gy, 1000);
+        r.to(1, r.pad.x(PadModel.CIRCLEB), r.pad.y(PadModel.CIRCLEB));
+        check(r.pad.buttons(NOW) == (PadModel.CROSS | PadModel.CIRCLE), "a thumb that rolls from the gas to the item keeps driving");
+        r.to(1, r.pad.x(PadModel.SQUAREB), r.pad.y(PadModel.SQUAREB));
+        check(r.pad.buttons(NOW) == PadModel.SQUARE, "to the brake, it brakes");
+        r.up(1);
+        check(r.pad.buttons(NOW) == 0, "Hold: let go");
+
+        r.with(TouchSettings.GAS, TouchSettings.LOCK);
+        r.pad.down(1, gx, gy, 3000);
+        r.pad.up(1, gx, gy, false, 3080);
+        check(r.pad.buttons(NOW) == 0, "Lock: one tap is a tap");
+        r.pad.down(1, gx, gy, 3200);
+        r.pad.up(1, gx, gy, false, 3290);
+        check(r.pad.buttons(NOW) == PadModel.CROSS, "two leave it down");
+        r.on(2, PadModel.SQUAREB);
+        check(r.pad.buttons(NOW) == PadModel.SQUARE, "but not against the brake");
+        r.up(2);
+        check(r.pad.buttons(NOW) == PadModel.CROSS, "and on again after it");
+        r.pad.down(1, gx, gy, 5000);
+        r.pad.up(1, gx, gy, false, 5080);
+        check(r.pad.buttons(NOW) == 0, "a tap lets it go");
+
+        r.with(TouchSettings.GAS, TouchSettings.AUTOMATIC);
+        check(r.pad.buttons(NOW) == PadModel.CROSS && r.pad.gasOn(), "Automatic: it drives");
+        r.pad.setMenu(true);
+        check(r.pad.buttons(NOW) == 0, "not in the menu");
+        r.pad.setMenu(false);
+        check(r.pad.buttons(NOW) == PadModel.CROSS, "and on after it");
+        r.pad.down(1, gx, gy, 9000);
+        r.pad.up(1, gx, gy, false, 9050);
+        check(r.pad.buttons(NOW) == 0, "a tap stops it");
+        r.race();
+        check(r.pad.buttons(NOW) == 0, "on foot nothing is held");
+        r.race();
+        check(r.pad.buttons(NOW) == PadModel.CROSS, "back in the car it drives");
+        r.pad.showControls(false);
+        check(r.pad.buttons(NOW) == 0, "with a controller in use the screen drives nothing");
+        r.pad.showControls(true);
+        r.race();
+
+        r.pad.shaken(20000);
+        check(r.pad.buttons(20050) == PadModel.TRIANGLE && r.pad.buttons(20000 + PadModel.SHAKE_MS) == 0, "a shake is a short Triangle");
+        for (int reach = 0; reach < 3; ++reach) {
+            r.with(TouchSettings.REACH, reach);
+            r.down(1, s[0] * 0.3f, s[1] * 0.62f);
+            r.to(1, s[0] * 0.3f + r.pad.halfW(PadModel.STICK) * 0.325f, s[1] * 0.62f);
+            check(Math.abs(r.pad.stickX() - (reach == 0 ? 0.5f : reach == 1 ? 0.325f : 0.232f)) < 0.02f, "Push distance " + reach);
+            r.up(1);
+        }
+    }
+
+    private static void shake() {
+        final ShakeSense sense = new ShakeSense();
+        int times = 0;
+        long now = 0;
+        for (; now < 1000; now += 20) if (sense.feel(0, 9.8f, 0, now, 2)) ++times;
+        check(times == 0, "a still phone is not shaken");
+        for (; now < 1600; now += 20) if (sense.feel((now / 60) % 2 == 0 ? 22 : -22, 9.8f, 0, now, 2)) ++times;
+        check(times == 1, "one shake is one, however long");
+        for (; now < 3000; now += 20) if (sense.feel(0, 9.8f, 0, now, 2)) ++times;
+        for (; now < 3300; now += 20) if (sense.feel((now / 60) % 2 == 0 ? 22 : -22, 9.8f, 0, now, 2)) ++times;
+        check(times == 2, "and the next is another");
+        final ShakeSense firm = new ShakeSense(), off = new ShakeSense();
+        times = 0;
+        for (now = 0; now < 1000; now += 20) {
+            final float x = now < 200 ? 0 : (now / 60) % 2 == 0 ? 12 : -12;
+            if (firm.feel(x, 9.8f, 0, now, 3)) ++times;
+            if (off.feel(x * 9, 9.8f, 0, now, 0)) ++times;
+        }
+        check(times == 0, "Firm lets a light one pass, Off all of them");
+    }
+
     private static void settings() {
         final TouchSettings t = new TouchSettings();
-        final int[] from = {1, 0, 80, 0, 3, 1, 0, 1, 2, 0, 1, 3, 9, 77};
+        final int[] from = {1, 0, 80, 0, 3, 1, 0, 1, 2, 0, 1, 3, 9, 0, 1, 2, 3, 1, 0, 1, 2, 77};
         check(t.load(from, 4), "values read");
         check(t.get(TouchSettings.SIZE) == 3 && t.on(TouchSettings.SWAP) && t.get(TouchSettings.SWIPE_SPEED) == 3, "in their places");
         check(t.get(TouchSettings.TILT) == TouchSettings.START[TouchSettings.TILT], "one that is not a value is the first value");
+        check(t.get(TouchSettings.GAS) == TouchSettings.AUTOMATIC && t.get(TouchSettings.SHAKE) == 3, "and the last ones");
         check(!t.load(from, 4), "the same again changes nothing");
     }
 }

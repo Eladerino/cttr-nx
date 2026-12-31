@@ -8,12 +8,14 @@
 package org.cttrnx.test;
 
 import android.content.Context;
+import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.RectF;
 import android.os.Build;
+import android.os.SystemClock;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
 import android.view.MotionEvent;
@@ -34,8 +36,13 @@ final class TouchPadView extends View implements PadModel.Out {
     }
 
     private static final String[] NAMES = {"Left stick", "D-pad", "Cross", "Circle", "Square", "Triangle",
-            "L1", "R1", "L2", "R2", "L3", "R3", "Right stick", "Select", "Start", "Menu"};
-    private static final String[] TOOLS = {"Smaller", "Bigger", "Hide", "Reset all", "Done"};
+            "L1", "R1", "L2", "R2", "L3", "R3", "Right stick", "Select", "Start", "Menu", "Walk or race"};
+    /* What a button does in the game, on foot and in a race (the menu's Name what they do row); null where there is nothing to say. */
+    private static final String[] ON_FOOT = {null, null, "JUMP", "FLOP", "SPIN", "TALK", "LOOK", null,
+            null, null, null, null, null, null, null, null, null};
+    private static final String[] IN_RACE = {null, null, "GO", "ITEM", "BRAKE", "CLASH", null, "SEATS",
+            null, null, null, null, null, null, null, null, null};
+    private static final String[] TOOLS = {"Smaller", "Bigger", "Hide", "Race set", "Reset", "Done"};
 
     private final PadModel model;
     private final Out out;
@@ -46,7 +53,16 @@ final class TouchPadView extends View implements PadModel.Out {
     private float dp = 1;
     private int opacity = 80;  // (the native menu's Touch opacity row, published by the activity)
     private boolean toolsMeasured;
-    private boolean pressBuzz = true;
+    private boolean pressBuzz = true, names = true;
+    private int look = PadLook.PLAIN;
+    private final PadLook painter = new PadLook();
+    private final Paint lay = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+    /* The styled buttons, painted when first shown: by what is in key(), dropped when a size or the look changes. */
+    private final java.util.HashMap<Integer, Bitmap> painted = new java.util.HashMap<>();
+    private final Runnable shakeOver = new Runnable() {
+        @Override
+        public void run() { changed(); }
+    };
 
     TouchPadView(Context context, PadModel.Store store, Out out) {
         super(context);
@@ -87,6 +103,9 @@ final class TouchPadView extends View implements PadModel.Out {
     /** The menu's other rows for the pad (sizes, sides, the left stick). */
     void settings(TouchSettings s) {
         pressBuzz = s.on(TouchSettings.PRESS);
+        names = s.on(TouchSettings.NAMES);
+        look = s.get(TouchSettings.LOOK);
+        painted.clear();
         model.settings(s);
         changed();
         invalidate();
@@ -97,6 +116,21 @@ final class TouchPadView extends View implements PadModel.Out {
         model.edit(mode);
         changed();
         invalidate();
+    }
+
+    /** Both sets of buttons as they came (the menu's Reset touch controls). */
+    void resetLayouts() {
+        model.resetLayouts();
+        painted.clear();
+        changed();
+        invalidate();
+    }
+
+    /** The phone was shaken (PhoneFeel): Triangle for a moment. */
+    void shaken() {
+        model.shaken(SystemClock.uptimeMillis());
+        changed();
+        postDelayed(shakeOver, PadModel.SHAKE_MS + 10);
     }
 
     /** Lets go of everything and reports it (the app lost the screen). */
@@ -116,6 +150,7 @@ final class TouchPadView extends View implements PadModel.Out {
             inR = getRootWindowInsets().getDisplayCutout().getSafeInsetRight();
         }
         model.resize(w, h, dp, inL, inR);
+        painted.clear();
         invalidate();
     }
 
@@ -148,7 +183,7 @@ final class TouchPadView extends View implements PadModel.Out {
     }
 
     private void changed() {
-        out.changed(model.buttons(), model.stickX(), model.stickY(), model.rStickX(), model.rStickY(),
+        out.changed(model.buttons(SystemClock.uptimeMillis()), model.stickX(), model.stickY(), model.rStickX(), model.rStickY(),
                 model.swipePosX(), model.swipePosY(), model.swipeHeld());
     }
 
@@ -191,7 +226,9 @@ final class TouchPadView extends View implements PadModel.Out {
         if (mode == PadModel.PLAY && model.menuUp()) return;
         if (mode == PadModel.EDIT_AREA) drawArea(cv);
         else for (int c = 0; c < PadModel.COUNT; ++c) drawControl(cv, c, mode);
-        if (mode == PadModel.PLAY && model.swipeHeld()) drawStick(cv, model.swipeCentreX(), model.swipeCentreY(),
+        if (mode == PadModel.PLAY && model.swipeHeld() && look != PadLook.PLAIN) styledStick(cv, PadModel.STICK, model.swipeCentreX(), model.swipeCentreY(),
+                model.halfW(PadModel.STICK), model.swipeX(), model.swipeY(), true, 0.7f);
+        else if (mode == PadModel.PLAY && model.swipeHeld()) drawStick(cv, model.swipeCentreX(), model.swipeCentreY(),
                 model.halfW(PadModel.STICK), model.swipeX(), model.swipeY(), true);
         if (mode != PadModel.PLAY) drawTools(cv, mode);
     }
@@ -218,7 +255,7 @@ final class TouchPadView extends View implements PadModel.Out {
             if (r[0] < 0) continue;
             final boolean held = model.toolHeld() == t;
             final String label = t == PadModel.T_HIDE && model.picked() >= 0 && model.hidden(model.picked()) ? "Show"
-                    : t == PadModel.T_RESET && mode == PadModel.EDIT_AREA ? "Reset" : TOOLS[t];
+                    : t == PadModel.T_OTHER && model.race() ? "Walk set" : TOOLS[t];
             fill.setStyle(Paint.Style.FILL);
             fill.setColor(held ? Color.argb(235, 255, 190, 90) : Color.argb(225, 40, 42, 52));
             rect.set(r[0], r[1], r[2], r[3]);
@@ -236,9 +273,11 @@ final class TouchPadView extends View implements PadModel.Out {
         final float x = c == PadModel.STICK ? model.stickCentreX() : model.x(c),
                 y = c == PadModel.STICK ? model.stickCentreY() : model.y(c),
                 hw = model.halfW(c), hh = model.halfH(c);
-        final boolean held = model.held(c);
+        final boolean held = model.held(c) || (c == PadModel.CROSSB && model.gasOn());
         final float dim = editing && model.hidden(c) ? 0.35f : 1f;
-        switch (c) {
+        final String does = names ? (model.race() ? IN_RACE : ON_FOOT)[c] : null;
+        if (look != PadLook.PLAIN) drawStyled(cv, c, x, y, hw, hh, held, dim, does);
+        else switch (c) {
             case PadModel.STICK:
                 drawStick(cv, x, y, hw, model.stickX(), model.stickY(), held);
                 break;
@@ -252,7 +291,8 @@ final class TouchPadView extends View implements PadModel.Out {
             case PadModel.CIRCLEB:
             case PadModel.SQUAREB:
             case PadModel.TRIANGLEB:
-                drawFace(cv, x, y, hw, c, held, dim);
+                if (model.race() && PadLook.pedal(c)) drawPedal(cv, x, y, hw, hh, c, held, dim);
+                else drawFace(cv, x, y, hw, c, held, dim);
                 break;
             case PadModel.L1B:
             case PadModel.R1B:
@@ -270,6 +310,9 @@ final class TouchPadView extends View implements PadModel.Out {
             case PadModel.STARTB:
                 drawPill(cv, x, y, hw, hh, "START", held, dim);
                 break;
+            case PadModel.FLIP:
+                drawPill(cv, x, y, hw, hh, model.race() ? "WALK" : "RACE", held, dim);
+                break;
             default:  // MENU: a pill with three lines, the siblings' way in
                 drawPill(cv, x, y, hw, hh, null, held, dim);
                 line.setStyle(Paint.Style.STROKE);
@@ -278,6 +321,14 @@ final class TouchPadView extends View implements PadModel.Out {
                 for (int i = -1; i <= 1; ++i)
                     cv.drawLine(x - hw * 0.7f, y + i * hh * 0.38f, x + hw * 0.7f, y + i * hh * 0.38f, line);
                 break;
+        }
+        if (does != null && look == PadLook.PLAIN) {
+            word.setTextAlign(Paint.Align.CENTER);
+            word.setTextSize(Math.min(hw, hh * 2f) * 0.3f);
+            word.setColor(Color.argb(alpha(0.95f * dim), 240, 240, 245));
+            word.setShadowLayer(2 * dp, 0, 0, Color.argb(alpha(0.9f * dim), 0, 0, 0));
+            cv.drawText(does, x, y + hh + Math.min(hw, hh * 2f) * 0.3f, word);
+            word.clearShadowLayer();
         }
         if (editing) {
             if (model.picked() == c) {
@@ -291,6 +342,67 @@ final class TouchPadView extends View implements PadModel.Out {
             word.setColor(Color.argb(230, 255, 255, 255));
             cv.drawText(NAMES[c], x, y + Math.max(hw, hh) + 18 * dp, word);
         }
+    }
+
+    /** A button of the look the player picked: its picture, painted once and laid over the game as solid as the Pad opacity row says. */
+    private void drawStyled(Canvas cv, int c, float x, float y, float hw, float hh, boolean held, float dim, String does) {
+        if (c == PadModel.STICK || c == PadModel.RSTICK) {
+            final float px = c == PadModel.STICK ? model.stickX() : model.rStickX(), py = c == PadModel.STICK ? model.stickY() : model.rStickY();
+            styledStick(cv, c, x, y, hw, px, py, held, dim);
+            return;
+        }
+        final String label = c == PadModel.MENU ? null : c == PadModel.FLIP ? (model.race() ? "WALK" : "RACE") : c == PadModel.SELECTB ? "SELECT"
+                : c == PadModel.STARTB ? "START" : PadModel.ID[c].toUpperCase(java.util.Locale.ROOT);
+        final boolean flat = held && c != PadModel.DPAD;
+        lay(cv, picture(c, false, flat, hw, hh, label, does), x, y, dim);
+        if (c != PadModel.DPAD || !held) return;
+        // the ways held, lit
+        final float o = hw * 0.65f;
+        glyph.setStyle(Paint.Style.FILL);
+        glyph.setColor(Color.argb(alpha(0.55f), 255, 240, 170));
+        final int ways = model.dpadHeld();
+        if ((ways & PadModel.UP) != 0) cv.drawCircle(x, y - o, hw * 0.3f, glyph);
+        if ((ways & PadModel.DOWN) != 0) cv.drawCircle(x, y + o, hw * 0.3f, glyph);
+        if ((ways & PadModel.LEFT) != 0) cv.drawCircle(x - o, y, hw * 0.3f, glyph);
+        if ((ways & PadModel.RIGHT) != 0) cv.drawCircle(x + o, y, hw * 0.3f, glyph);
+    }
+
+    private void styledStick(Canvas cv, int c, float x, float y, float r, float pushX, float pushY, boolean held, float dim) {
+        lay(cv, picture(c, false, false, r, r, null, null), x, y, dim * (held ? 0.9f : 0.7f));
+        cv.save();
+        cv.translate(x + pushX * r * 0.45f, y + pushY * r * 0.45f);
+        if (look != PadLook.BOARD) cv.rotate(pushX * 70f);  // (the wheel turns with the car)
+        lay(cv, picture(c, true, held, r, r, null, null), 0, 0, dim);
+        cv.restore();
+    }
+
+    private void lay(Canvas cv, Bitmap b, float x, float y, float dim) {
+        lay.setAlpha(alpha(dim));
+        cv.drawBitmap(b, x - b.getWidth() / 2f, y - b.getHeight() / 2f, lay);
+    }
+
+    private Bitmap picture(int c, boolean knob, boolean held, float hw, float hh, String label, String does) {
+        final int key = c | (knob ? 32 : 0) | (held ? 64 : 0) | (model.race() ? 128 : 0);
+        Bitmap b = painted.get(key);
+        // (sized in the editor: painted again at the new size)
+        if (b == null || Math.abs(b.getWidth() - (float) Math.ceil(hw * 2 * PadLook.ROOM)) > 1.5f) {
+            b = painter.paint(look, c, model.race(), knob, held, hw, hh, label, does);
+            painted.put(key, b);
+        }
+        return b;
+    }
+
+    private void drawPedal(Canvas cv, float x, float y, float hw, float hh, int c, boolean held, float dim) {
+        final float corner = Math.min(hw, hh) * 0.28f;
+        fill.setStyle(Paint.Style.FILL);
+        fill.setColor(Color.argb(alpha((held ? 0.75f : 0.5f) * dim), 22, 24, 32));
+        rect.set(x - hw, y - hh, x + hw, y + hh);
+        cv.drawRoundRect(rect, corner, corner, fill);
+        line.setStyle(Paint.Style.STROKE);
+        line.setStrokeWidth(2 * dp);
+        line.setColor(Color.argb(alpha(0.8f * dim), 235, 235, 242));
+        cv.drawRoundRect(rect, corner, corner, line);
+        drawGlyph(cv, x, y, Math.min(hw, hh) * 0.46f, c, dim);
     }
 
     private void drawStick(Canvas cv, float x, float y, float r, float pushX, float pushY, boolean held) {
@@ -359,9 +471,12 @@ final class TouchPadView extends View implements PadModel.Out {
         line.setStrokeWidth(2 * dp);
         line.setColor(Color.argb(alpha(0.8f * dim), 235, 235, 242));
         cv.drawCircle(x, y, r, line);
-        final float s = r * 0.52f;
+        drawGlyph(cv, x, y, r * 0.52f, c, dim);
+    }
+
+    private void drawGlyph(Canvas cv, float x, float y, float s, int c, float dim) {
         glyph.setStyle(Paint.Style.STROKE);
-        glyph.setStrokeWidth(Math.max(2f, r * 0.11f));
+        glyph.setStrokeWidth(Math.max(2f, s * 0.21f));
         glyph.setStrokeJoin(Paint.Join.ROUND);
         switch (c) {
             case PadModel.TRIANGLEB:

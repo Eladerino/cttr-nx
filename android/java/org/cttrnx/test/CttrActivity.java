@@ -6,6 +6,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.Process;
 import android.system.Os;
 import android.view.KeyEvent;
 import android.view.Surface;
@@ -62,7 +63,7 @@ public class CttrActivity extends SDLActivity implements TouchPadView.Out {
     static native String nativeCardProblem(String path);
 
     private static final int REQ_EDIT_LAYOUT = 1, REQ_EDIT_AREA = 2, REQ_SHARE_LOGS = 3, REQ_SAVE_OUT = 4,
-        REQ_SAVE_IN = 5;
+        REQ_SAVE_IN = 5, REQ_RESET_LAYOUT = 6, REQ_RESTART = 7;
     private static final int PICK_SAVE_OUT = 41, PICK_SAVE_IN = 42;  // activity results
     private static final int FIRST_MORE = 4;  // where TouchSettings starts in nativeTouchSettings
 
@@ -75,6 +76,8 @@ public class CttrActivity extends SDLActivity implements TouchPadView.Out {
     private final TouchSettings mSet = new TouchSettings();
     private PhoneFeel mFeel;             // the phone's own shake and tilt
     private boolean mFront = false;      // the app has the screen
+    private boolean mStarted = false;    // the game was started here (not the setup page sent for)
+    private boolean mRestart = false;    // the menu's Restart: start again once the game has ended
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -91,7 +94,10 @@ public class CttrActivity extends SDLActivity implements TouchPadView.Out {
         try {
             Os.setenv("CTTR_VERSION",
                 getPackageManager().getPackageInfo(getPackageName(), 0).versionName, true);
+            // The menu speaks the phone's language until the player picks one.
+            Os.setenv("CTTR_LANGUAGE", java.util.Locale.getDefault().getLanguage(), true);
         } catch (Throwable ignored) {}
+        mStarted = true;
         super.onCreate(savedInstanceState);
         askForSixtyHertz();
 
@@ -119,6 +125,16 @@ public class CttrActivity extends SDLActivity implements TouchPadView.Out {
                     nativeSetTilt(turn);
                 } catch (Throwable ignored) {}
             }
+
+            @Override
+            public void shaken() {
+                mUi.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (mPad != null) mPad.shaken();
+                    }
+                });
+            }
         });
         mUi.post(mPoll);
     }
@@ -131,11 +147,11 @@ public class CttrActivity extends SDLActivity implements TouchPadView.Out {
         if (feel != null && (mFront || strength == 0)) feel.rumble(strength, ms);
     }
 
-    /** Tilt is read only while it has something to steer. */
+    /** Tilt and shakes are read only while they have something to do. */
     private void feelTilt() {
-        if (mFeel != null) {
-            mFeel.listen(mFront && mTouchOn && !mController && !mMenuOpen ? mSet.get(TouchSettings.TILT) : 0);
-        }
+        if (mFeel == null) return;
+        final boolean playing = mFront && mTouchOn && !mController && !mMenuOpen;
+        mFeel.listen(playing ? mSet.get(TouchSettings.TILT) : 0, playing ? mSet.get(TouchSettings.SHAKE) : 0);
     }
 
     /** The settings bridge, in SPM's GameActivity shape: what the
@@ -174,6 +190,8 @@ public class CttrActivity extends SDLActivity implements TouchPadView.Out {
                     else if (ask == REQ_SHARE_LOGS) LogShare.share(CttrActivity.this);
                     else if (ask == REQ_SAVE_OUT) SaveFile.pickPlace(CttrActivity.this, PICK_SAVE_OUT);
                     else if (ask == REQ_SAVE_IN) SaveFile.pickCard(CttrActivity.this, PICK_SAVE_IN);
+                    else if (ask == REQ_RESET_LAYOUT) mPad.resetLayouts();
+                    else if (ask == REQ_RESTART) mRestart = true;
                 } catch (Throwable ignored) {
                     // The library is loaded by SDL before the pad exists;
                     // a missed poll is retried by the next one.
@@ -250,6 +268,26 @@ public class CttrActivity extends SDLActivity implements TouchPadView.Out {
         mUi.removeCallbacks(mPoll);
         if (mFeel != null) mFeel.close();
         super.onDestroy();
+        // The runtime is made for one run: its threads and its picture memory are never taken apart. Android would keep this process
+        // for the next start, which would then find them half there, so it ends with the game.
+        if (mStarted && isFinishing()) Process.killProcess(Process.myPid());
+    }
+
+    /**
+     * SDL calls this (from its own thread) when the game has ended. For a restart another process is asked first, while this app is still
+     * in front and may open one: it waits for this one to be gone and starts the game anew.
+     */
+    @Override
+    public void finish() {
+        try {
+            if (mStarted && !mRestart) mRestart = nativeTakeTouchRequest() == REQ_RESTART;  // (asked a moment ago, not picked up yet)
+        } catch (Throwable ignored) {}
+        if (mStarted && mRestart) {
+            mRestart = false;
+            startActivity(new Intent(this, RestartActivity.class).putExtra(RestartActivity.PID, Process.myPid())
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_NO_ANIMATION));
+        }
+        super.finish();
     }
 
     /**

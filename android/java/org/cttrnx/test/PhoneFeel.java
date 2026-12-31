@@ -20,6 +20,8 @@ import android.view.Display;
 final class PhoneFeel implements SensorEventListener {
     interface Tilted {
         void tilt(float turn);
+        /** The phone was shaken: once for every shake. On this object's own thread. */
+        void shaken();
     }
 
     private static final AudioAttributes GAME = new AudioAttributes.Builder()
@@ -36,7 +38,8 @@ final class PhoneFeel implements SensorEventListener {
     private final SensorManager sensors;
     private final Sensor accelerometer;
     private final TiltSense sense = new TiltSense();
-    private volatile int mode;
+    private final ShakeSense shake = new ShakeSense();
+    private volatile int mode, shakeMode;
     private boolean listening;
     private float last;
 
@@ -68,10 +71,21 @@ final class PhoneFeel implements SensorEventListener {
         });
     }
 
-    /** The Tilt to steer row's value, 0 while tilt has nothing to do (a menu, a controller, the app away). */
-    void listen(int tiltMode) {
+    /** The Tilt to steer and Shake to clash rows' values, 0 while they have nothing to do (a menu, a controller, the app away). */
+    void listen(int tiltMode, int shakes) {
+        final boolean level = mode > 0 && tiltMode <= 0;
         mode = tiltMode;
-        final boolean want = tiltMode > 0 && accelerometer != null;
+        shakeMode = shakes;
+        final boolean want = (tiltMode > 0 || shakes > 0) && accelerometer != null;
+        if (level && want) {  // (the sensor stays on for shakes: the last turn must not)
+            work.post(new Runnable() {
+                @Override
+                public void run() {
+                    sense.reset();
+                    report(0f);
+                }
+            });
+        }
         if (want == listening) return;
         listening = want;
         if (want) {
@@ -82,6 +96,7 @@ final class PhoneFeel implements SensorEventListener {
                 @Override
                 public void run() {
                     sense.reset();
+                    shake.reset();
                     report(0f);
                 }
             });
@@ -89,14 +104,15 @@ final class PhoneFeel implements SensorEventListener {
     }
 
     void close() {
-        listen(0);
+        listen(0, 0);
         rumble(0, 0);
         thread.quitSafely();
     }
 
     @Override
     public void onSensorChanged(SensorEvent e) {
-        final int now = mode;
+        final int now = mode, shakes = shakeMode;
+        if (shakes > 0 && shake.feel(e.values[0], e.values[1], e.values[2], e.timestamp / 1000000L, shakes)) out.shaken();
         if (now <= 0) return;  // (a reading that was on its way when it was switched off)
         final Display display = activity.getWindowManager().getDefaultDisplay();
         report(sense.feel(e.values[0], e.values[1], display.getRotation(), now));

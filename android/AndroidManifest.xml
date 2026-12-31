@@ -78,6 +78,17 @@
             android:screenOrientation="portrait"
             android:exported="false" />
 
+        <!-- The menu's Restart: a moment with nothing on the screen, in a
+             process of its own, because the game's has to end before it
+             can start again (RestartActivity.java). -->
+        <activity
+            android:name="org.cttrnx.test.RestartActivity"
+            android:process=":restart"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar.Fullscreen"
+            android:excludeFromRecents="true"
+            android:taskAffinity=""
+            android:exported="false" />
+
         <!-- Share logs: one zip of the last runs' logs, readable only by
              the app the player hands it to (LogShare.java). The authority
              carries the package id, so a trainer beside the game has its

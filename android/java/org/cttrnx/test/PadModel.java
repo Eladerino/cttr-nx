@@ -22,6 +22,9 @@ package org.cttrnx.test;
  * nowhere; while the game's menu is up the whole pad stands aside and the first finger down is the menu's
  * ({@link Out#pointer}).
  *
+ * <p>There are two sets of buttons, one for going on foot and one for driving, each with places of its own; a small button beside
+ * Start turns from one to the other (the menu's Race buttons row). On the race set Cross is a pedal that can stay down by itself.
+ *
  * <p>Buttons are reported in the host's own mask (host/window.cpp's Button bits), because the
  * pad's glyphs are the PS2 buttons themselves: the native seam merges this mask into the pad
  * poll unchanged, so the touch pad resolves through the normal pad path like SPM's does.
@@ -51,10 +54,10 @@ final class PadModel {
 
     static final int STICK = 0, DPAD = 1, CROSSB = 2, CIRCLEB = 3, SQUAREB = 4, TRIANGLEB = 5,
             L1B = 6, R1B = 7, L2B = 8, R2B = 9, L3B = 10, R3B = 11, RSTICK = 12,
-            SELECTB = 13, STARTB = 14, MENU = 15, COUNT = 16;
+            SELECTB = 13, STARTB = 14, MENU = 15, FLIP = 16, COUNT = 17;
     static final String[] ID = {"stick", "dpad", "cross", "circle", "square", "triangle", "l1", "r1",
-            "l2", "r2", "l3", "r3", "rstick", "select", "start", "menu"};
-    private static final int[] BITS = {0, 0, CROSS, CIRCLE, SQUARE, TRIANGLE, L1, R1, L2, R2, L3, R3, 0, SELECT, START, 0};
+            "l2", "r2", "l3", "r3", "rstick", "select", "start", "menu", "flip"};
+    private static final int[] BITS = {0, 0, CROSS, CIRCLE, SQUARE, TRIANGLE, L1, R1, L2, R2, L3, R3, 0, SELECT, START, 0, 0};
 
     /* What the Right side row says (host/keymap.hpp's touch_right, published by the native side). */
     static final int RIGHT_SWIPE = 0, RIGHT_STICK = 1, RIGHT_OFF = 2;
@@ -76,12 +79,34 @@ final class PadModel {
         {0, .150f, .905f, .095f, .048f},  // L2
         {1, .150f, .905f, .095f, .048f},  // R2
         {0, .505f, .170f, .052f, .052f},  // L3
-        {1, .440f, .150f, .052f, .052f},  // R3
+        {1, .440f, .175f, .052f, .052f},  // R3
         {1, .600f, .240f, .120f, .120f},  // right stick (Stick mode only)
         {3, -.135f, .070f, .062f, .036f}, // select
         {3, .135f, .070f, .062f, .036f},  // start
         {3, 0f, .070f, .055f, .036f},     // menu
+        {3, .270f, .070f, .062f, .036f},  // from one set of buttons to the other
     };
+    /*
+     * The race set: Cross and Square are the gas and the brake, as large as pedals, under the right thumb, and what a driver
+     * reaches for now and then stands round them. The rest keeps its foot place, for a player who brings it back in the editor.
+     */
+    private static final float[][] RACE_HOME = HOME.clone();
+    static {
+        RACE_HOME[CROSSB] = new float[] {1, .150f, .260f, .130f, .145f};
+        RACE_HOME[SQUAREB] = new float[] {1, .395f, .225f, .100f, .105f};
+        RACE_HOME[CIRCLEB] = new float[] {1, .150f, .505f, .088f, .088f};
+        RACE_HOME[TRIANGLEB] = new float[] {1, .350f, .440f, .088f, .088f};
+        RACE_HOME[R1B] = new float[] {1, .150f, .662f, .095f, .055f};
+        RACE_HOME[R3B] = new float[] {1, .600f, .560f, .052f, .052f};
+        RACE_HOME[RSTICK] = new float[] {1, .625f, .300f, .120f, .120f};
+    }
+    /* What the game never asks for on that set stays off the screen until the player brings it back in the editor. */
+    private static final int AWAY_ON_FOOT = 1 << L3B | 1 << R3B,
+            AWAY_IN_RACE = 1 << DPAD | 1 << L1B | 1 << L2B | 1 << R2B | 1 << L3B | 1 << R3B;
+    /* Two presses of the gas this close are the Gas row's two quick taps; a press no longer than TAP_MS is a tap. */
+    private static final long TWICE_MS = 320, TAP_MS = 260;
+    /* How long a shake of the phone holds Triangle: several of the game's looks at the pad. */
+    static final long SHAKE_MS = 130;
     static final float UNIT_MAX_DP = 440f;
 
     /* A thumb lands off-centre: what it can hit is larger than what is drawn, and never under 24 dp. */
@@ -89,12 +114,15 @@ final class PadModel {
     /* The stick's area until the player sets one: this much of the width, below this share of the height. */
     static final float AREA_WIDE = 0.42f, AREA_TOP = 0.3f;
 
+    /* The Push distance row: Short, Normal, Long, of the drawn stick's half width. */
+    static final float[] REACH = {0.65f, 1f, 1.4f};
+
     /* The Button size and Stick size rows: Small, Normal, Large, Largest. */
     static final float[] SIZE = {0.85f, 1f, 1.1f, 1.2f};
     static final float[] STICK_SIZE = {0.8f, 1f, 1.2f, 1.4f};
 
     /* The editors' buttons. */
-    static final int T_SMALLER = 0, T_BIGGER = 1, T_HIDE = 2, T_RESET = 3, T_DONE = 4;
+    static final int T_SMALLER = 0, T_BIGGER = 1, T_HIDE = 2, T_OTHER = 3, T_RESET = 4, T_DONE = 5, TOOLS = 6;
     /* What the menu's finger did (android_touch::Pointer::Phase). */
     static final int PRESS = 0, MOVE = 1, LIFT = 2, CANCEL = 3;
     static final int PLAY = 0, EDIT_LAYOUT = 1, EDIT_AREA = 2;
@@ -115,7 +143,12 @@ final class PadModel {
     private final float[] cx = new float[COUNT], cy = new float[COUNT], scale = new float[COUNT];
     private final boolean[] hidden = new boolean[COUNT];
 
+    private boolean race;        // the race set is up
+    private boolean gasOn;       // the gas stays down by itself (the Gas row)
+    private long gasDownAt, shakenAt = Long.MIN_VALUE / 2;
+
     private final int[] finger = new int[MAX_FINGERS], on = new int[MAX_FINGERS];
+    private final boolean[] onGas = new boolean[MAX_FINGERS];  // the finger came down on the race set's gas
     private float menuX, menuY;  // where the menu's finger was last reported
     private final TouchStick stick = new TouchStick(), rStick = new TouchStick(), swipe = new TouchStick();
     private int dpadBits;
@@ -125,7 +158,7 @@ final class PadModel {
      * second finger pinching it, the toolbar's button held, the area's edge held. */
     private int picked = -1, dragFinger = -1, pinchFinger = -1, toolHeld = -1, edge;
     private float grabX, grabY, dragX, dragY, pinchX, pinchY, pinchD0, pinchS0;
-    private final float[][] tool = new float[5][4];  // left, top, right, bottom; the area editor has the last two
+    private final float[][] tool = new float[TOOLS][4];  // left, top, right, bottom; the area editor has the last two
 
     PadModel(Out out, Store store) {
         this.out = out;
@@ -149,11 +182,34 @@ final class PadModel {
 
     /** The menu's rows for the pad changed. */
     void settings(TouchSettings s) {
-        set = s;
+        final int gas = set.get(TouchSettings.GAS);
+        set = s.copy();
         stick.follow(s.on(TouchSettings.FOLLOW));
         release();
+        if (!s.on(TouchSettings.RACE)) race = false;
+        if (gas != set.get(TouchSettings.GAS)) gasOn = race && automatic();
         place();
     }
+
+    private boolean automatic() { return set.get(TouchSettings.GAS) == TouchSettings.AUTOMATIC; }
+
+    /** Whether the race set is up (else the one for going on foot). */
+    boolean race() { return race; }
+
+    /** Turns to the other set. */
+    void flip() {
+        release();
+        race = !race && set.on(TouchSettings.RACE);
+        gasOn = race && automatic();
+        picked = -1;
+        place();
+    }
+
+    /** The gas is down without a finger on it. */
+    boolean gasOn() { return race && gasOn; }
+
+    /** The phone was shaken: Triangle for SHAKE_MS. */
+    void shaken(long now) { if (controls && !menuUp && mode == PLAY) shakenAt = now; }
 
     boolean floating() { return set.get(TouchSettings.STICK) == TouchSettings.FLOATING; }
     private boolean swapped() { return set.on(TouchSettings.SWAP); }
@@ -186,27 +242,35 @@ final class PadModel {
 
     private String key(String what, String id) { return what + "_" + TouchLayout.orientation(w, h) + "_" + id; }
 
+    /* The menu button and the one that turns the sets are in the same place on both. */
+    private String key(String what, int c) { return key(race && c != MENU && c != FLIP ? what + "_race" : what, ID[c]); }
+
+    private boolean startsAway(int c) { return ((race ? AWAY_IN_RACE : AWAY_ON_FOOT) >> c & 1) != 0; }
+
+    private float[] home(int c) { return (race ? RACE_HOME : HOME)[c]; }
+
     private void place() {
         for (int c = 0; c < COUNT; ++c) {
-            final float[] spot = TouchLayout.parse(store.get(key("lay", ID[c])));
+            final float[] spot = TouchLayout.parse(store.get(key("lay", c)));
             final float[] p = spot != null ? TouchLayout.pointOf(spot, w, h) : startOf(c);
             cx[c] = p[0];
             cy[c] = p[1];
             scale[c] = spot != null ? spot[3] : 1f;
-            hidden[c] = c != MENU && store.get(key("hide", ID[c])) != null;
+            final String away = store.get(key("hide", c));  // "1" put away, "0" brought back, none as it came
+            hidden[c] = c != MENU && c != FLIP && (away != null ? !away.equals("0") : startsAway(c));
         }
         area.load(store.get(key("stick", "area")));
         area.suit(0f, AREA_WIDE);
     }
 
     private float[] startOf(int c) {
-        final float[] s = HOME[c];
+        final float[] s = home(c);
         final float grow = SIZE[set.get(TouchSettings.SIZE)], dx = s[1] * unit * grow;
         float y = h - s[2] * unit * grow;
         // Larger buttons need more height than a phone on its side has: the shoulders stop at the top edge, one above the other.
         final float top = (s[4] * grow + .015f) * unit;
         if (c == L2B || c == R2B) y = Math.max(y, top);
-        if (c == L1B || c == R1B) y = Math.max(y, top + (2f * s[4] * grow + .008f) * unit);
+        if (c == L1B || (c == R1B && !race)) y = Math.max(y, top + (2f * s[4] * grow + .008f) * unit);
         if (s[0] >= 2) return new float[] {w / 2f + dx, y};
         final boolean right = (s[0] == 1) != swapped();
         return new float[] {right ? w - inR - dx : inL + dx, y};
@@ -215,8 +279,11 @@ final class PadModel {
     float x(int c) { return cx[c]; }
     float y(int c) { return cy[c]; }
     /** Half the drawn width and height. */
-    float halfW(int c) { return HOME[c][3] * unit * grow(c); }
-    float halfH(int c) { return HOME[c][4] * unit * grow(c); }
+    float halfW(int c) { return home(c)[3] * unit * grow(c); }
+    float halfH(int c) { return home(c)[4] * unit * grow(c); }
+
+    /** How far a thumb travels for a full push. */
+    private float reach(int c) { return halfW(c) * REACH[set.get(TouchSettings.REACH)]; }
 
     private float grow(int c) {
         final float own = c == STICK || c == RSTICK ? STICK_SIZE[set.get(TouchSettings.STICK_SIZE)] : 1f;
@@ -229,6 +296,7 @@ final class PadModel {
     boolean shown(int c) {
         if (c == MENU) return true;
         if (!controls || hidden[c]) return false;
+        if (c == FLIP) return set.on(TouchSettings.RACE);
         if (c == RSTICK) return rightMode == RIGHT_STICK;
         // The left stick is drawn at its centre: where it floats, or at home at rest, if at all then.
         return c != STICK || !floating() || !set.on(TouchSettings.HIDE) || stick.held();
@@ -236,9 +304,19 @@ final class PadModel {
 
     // ---- what is held ------------------------------------------------------------------------
 
-    int buttons() {
+    int buttons(long now) {
         int bits = dpadBits;
-        for (int i = 0; i < MAX_FINGERS; ++i) if (finger[i] != FREE && on[i] >= 0) bits |= BITS[on[i]];
+        for (int i = 0; i < MAX_FINGERS; ++i) {
+            if (finger[i] == FREE) continue;
+            if (on[i] >= 0) bits |= BITS[on[i]];
+        }
+        // A thumb that rolls off the gas to throw something keeps driving, as does a gas that stays down by itself: only the brake
+        // takes the foot off either. (A finger on each pedal is both of them, as on a pad.)
+        if (race && controls && !menuUp && mode == PLAY && (bits & SQUARE) == 0) {
+            if (gasOn) bits |= CROSS;
+            for (int i = 0; i < MAX_FINGERS; ++i) if (finger[i] != FREE && onGas[i]) bits |= CROSS;
+        }
+        if (now - shakenAt >= 0 && now - shakenAt < SHAKE_MS) bits |= TRIANGLE;
         return bits;
     }
 
@@ -278,6 +356,8 @@ final class PadModel {
         rStick.up();
         swipe.up();
         dpadBits = 0;
+        java.util.Arrays.fill(onGas, false);
+        if (!automatic()) gasOn = false;
         dragFinger = pinchFinger = toolHeld = -1;
     }
 
@@ -296,6 +376,7 @@ final class PadModel {
         float bestD = Float.MAX_VALUE;
         for (int c = 0; c < COUNT; ++c) {
             if (!editing && (hidden[c] || (!controls && c != MENU))) continue;
+            if (c == FLIP && !set.on(TouchSettings.RACE)) continue;
             if (!editing && c == RSTICK && rightMode != RIGHT_STICK) continue;
             if (c == STICK && !editing && floating()) continue;  // (its area is the control, as in the siblings)
             final float rx = Math.max(halfW(c) * HIT_GROW, HIT_LEAST_DP * dp),
@@ -336,17 +417,17 @@ final class PadModel {
         } else if (c == STICK && stick.held()) {
             c = SLID;
         } else if (c == STICK) {
-            stick.down(cx[STICK], cy[STICK], x, y, halfW(STICK), false, w, h);
+            stick.down(cx[STICK], cy[STICK], x, y, reach(STICK), false, w, h);
             c = ON_STICK;
         } else if (c == RSTICK && rStick.held()) {
             c = SLID;
         } else if (c == RSTICK) {
-            rStick.down(cx[RSTICK], cy[RSTICK], x, y, halfW(RSTICK), false, w, h);
+            rStick.down(cx[RSTICK], cy[RSTICK], x, y, reach(RSTICK), false, w, h);
             c = ON_RSTICK;
         } else if (c >= 0) {
             out.buzz();
         } else if (controls && !hidden[STICK] && floating() && !stick.held() && inArea(x, y)) {
-            stick.down(cx[STICK], cy[STICK], x, y, halfW(STICK), true, w, h);
+            stick.down(cx[STICK], cy[STICK], x, y, reach(STICK), true, w, h);
             c = ON_STICK;
         } else if (controls && rightMode == RIGHT_SWIPE && cameraSide(x) && !swipe.held()) {
             // The right side's drag: a floating stick anchored where the drag starts, drawn only
@@ -363,6 +444,12 @@ final class PadModel {
         }
         finger[slot] = id;
         on[slot] = c;
+        onGas[slot] = race && c == CROSSB;
+        if (onGas[slot]) {
+            // Lock: the second of two quick taps leaves the gas down, and the next one lets it go.
+            if (set.get(TouchSettings.GAS) == TouchSettings.LOCK) gasOn = !gasOn && now - gasDownAt < TWICE_MS;
+            gasDownAt = now;
+        }
         if (c == ON_DPAD) dpadBits = dpadAt(x, y);
     }
 
@@ -425,6 +512,8 @@ final class PadModel {
         if (i < 0) return;
         final int was = on[i];
         finger[i] = FREE;
+        if (onGas[i] && automatic() && !cancelled && now - gasDownAt < TAP_MS) gasOn = !gasOn;
+        onGas[i] = false;
         if (was == ON_STICK) {
             stick.up();
         } else if (was == ON_RSTICK) {
@@ -435,6 +524,9 @@ final class PadModel {
             dpadBits = 0;
         } else if (was == MENU && !cancelled && controlAt(x, y, false) == MENU) {
             out.menu();
+        } else if (was == FLIP && !cancelled && controlAt(x, y, false) == FLIP) {
+            out.buzz();
+            flip();
         }
     }
 
@@ -456,7 +548,7 @@ final class PadModel {
     }
 
     /** The view measured its words: how wide each button is, and how tall they all are. */
-    private final float[] toolW = {90, 90, 110, 100, 80};
+    private final float[] toolW = {90, 90, 110, 110, 100, 80};
     private float toolH = 48;
     void toolSizes(float[] widths, float height) {
         System.arraycopy(widths, 0, toolW, 0, toolW.length);
@@ -469,12 +561,12 @@ final class PadModel {
         final int first = mode == EDIT_AREA ? T_RESET : 0;
         final float gap = 8 * dp;
         float total = -gap;
-        for (int t = first; t < tool.length; ++t) total += toolW[t] + gap;
+        for (int t = first; t < tool.length; ++t) if (has(t)) total += toolW[t] + gap;
         final float fit = Math.min(1f, (w - inL - inR - 24 * dp) / total);
         float x = (w - total * fit) / 2f;
         final float top = 0.15f * h;
         for (int t = 0; t < tool.length; ++t) {
-            if (t < first) {
+            if (t < first || !has(t)) {
                 java.util.Arrays.fill(tool[t], -1f);
                 continue;
             }
@@ -486,9 +578,12 @@ final class PadModel {
         }
     }
 
+    private boolean has(int t) { return t != T_OTHER || set.on(TouchSettings.RACE); }
+
     private int toolAt(float x, float y, float slack) {
         for (int t = mode == EDIT_AREA ? T_RESET : 0; t < tool.length; ++t) {
             final float[] r = tool[t];
+            if (r[0] < 0) continue;
             if (x >= r[0] - slack && x <= r[2] + slack && y >= r[1] - slack && y <= r[3] + slack) return t;
         }
         return -1;
@@ -570,7 +665,30 @@ final class PadModel {
     }
 
     private void save(int c) {
-        store.put(key("lay", ID[c]), TouchLayout.format(TouchLayout.spotOf(cx[c], cy[c], w, h, scale[c])));
+        store.put(key("lay", c), TouchLayout.format(TouchLayout.spotOf(cx[c], cy[c], w, h, scale[c])));
+    }
+
+    /** This set as it came. */
+    private void forget() {
+        for (int c = 0; c < COUNT; ++c) {
+            store.put(key("lay", c), null);
+            store.put(key("hide", c), null);
+        }
+        store.put(key("stick", "area"), null);
+        picked = -1;
+        place();
+    }
+
+    /** Both sets as they came (the menu's Reset touch controls). */
+    void resetLayouts() {
+        release();
+        final boolean was = race;
+        race = true;
+        forget();
+        race = false;
+        forget();
+        race = was;
+        place();
     }
 
     private void useTool(int t) {
@@ -583,18 +701,15 @@ final class PadModel {
                 save(picked);
                 return;
             case T_HIDE:
-                if (picked < 0 || picked == MENU) return;
+                if (picked < 0 || picked == MENU || picked == FLIP) return;
                 hidden[picked] = !hidden[picked];
-                store.put(key("hide", ID[picked]), hidden[picked] ? "1" : null);
+                store.put(key("hide", picked), hidden[picked] == startsAway(picked) ? null : hidden[picked] ? "1" : "0");
+                return;
+            case T_OTHER:
+                flip();
                 return;
             case T_RESET:
-                for (String id : ID) {
-                    store.put(key("lay", id), null);
-                    store.put(key("hide", id), null);
-                }
-                store.put(key("stick", "area"), null);
-                picked = -1;
-                place();
+                forget();
                 return;
             default:
                 edit(PLAY);
