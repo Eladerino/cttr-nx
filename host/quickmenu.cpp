@@ -937,6 +937,7 @@ constexpr Entry kCheatsPage[] = {{Command::none, "WARNINGS", "ADVERTENCIAS", "",
     {Command::none, "SPEED", "VELOCIDAD", "", 0},
     {Command::pace, nullptr, nullptr, "", 0},
     {Command::scale, nullptr, nullptr, "", 0},
+    {Command::chip_draw, nullptr, nullptr, "", 0},
     {Command::fps_overlay, nullptr, nullptr, "", 0},
     {Command::none, "PICTURE", "IMAGEN", "", 0},
     {Command::widescreen, nullptr, nullptr, "", 0},
@@ -974,7 +975,6 @@ constexpr Entry kCheatsPage[] = {{Command::none, "WARNINGS", "ADVERTENCIAS", "",
     {Command::none, "CAMERA", "CÁMARA", "", 0},
     {Command::touch_right, nullptr, nullptr, "", 0},
     {Command::touch_swipe_speed, nullptr, nullptr, "", 0},
-    {Command::invert, nullptr, nullptr, "", 0},
     {Command::invert, nullptr, nullptr, "", 0},
     {Command::none, "START OVER", "EMPEZAR DE NUEVO", "", 0},
     {Command::touch_reset, nullptr, nullptr, "", 0},
@@ -1090,7 +1090,7 @@ Kind kind_of(Command c) {
     case Command::cheat_warnings: case Command::cheat_coins_hold: case Command::cheat_movies: case Command::fps_overlay:
     case Command::rumble: case Command::prompts: case Command::audio_stretch: case Command::fullscreen:
     case Command::touch_swap: case Command::touch_press: case Command::touch_follow: case Command::touch_hide:
-    case Command::touch_names: case Command::touch_race: case Command::speed_log:
+    case Command::touch_names: case Command::touch_race: case Command::speed_log: case Command::chip_draw:
         return Kind::toggle;
     case Command::look: case Command::scale: case Command::sharp_2d: case Command::deadzone: case Command::invert:
     case Command::button_layout: case Command::pace: case Command::renderer: case Command::gpu_clock: case Command::menu_language:
@@ -1122,6 +1122,7 @@ bool toggle_on(Command c, const Values &v) {
     case Command::fps_overlay: return v.fps_on;
     case Command::rumble: return v.rumble_on;
     case Command::speed_log: return v.speed_log_on;
+    case Command::chip_draw: return v.chip_draw_on;
     case Command::prompts: return v.prompts_on;
     case Command::audio_stretch: return v.audio_stretch_on;
     case Command::fullscreen: return v.fullscreen;
@@ -1197,6 +1198,7 @@ std::string entry_label(Command c, const Values &v, bool quit_armed) {
     case Command::touch_reset: return quit_armed ? tr("Reset them all?", "¿Restablecer todo?") : tr("Reset touch controls", "Restablecer táctil");
     case Command::pad_reset: return quit_armed ? tr("Reset the buttons?", "¿Restablecer botones?") : tr("Reset buttons", "Restablecer botones");
     case Command::speed_log: return tr("Log the speed", "Registrar la velocidad");
+    case Command::chip_draw: return tr("Fast drawing", "Dibujo rápido");
     case Command::picture_fill: return tr("Picture size", "Tamaño de imagen");
     case Command::touch_reach: return tr("Push distance", "Recorrido del stick");
     case Command::touch_dead: return tr("Dead zone", "Zona muerta");
@@ -1356,7 +1358,7 @@ int option_index(Command c, const Values &v) {
 bool has_restart_badge(Command c, const Values &v) {
     switch (c) {
     case Command::widescreen: case Command::renderer: case Command::decode: case Command::prompts:
-    case Command::gpu_stat: case Command::vu_interp: case Command::vu_check: case Command::speed_log:
+    case Command::gpu_stat: case Command::vu_interp: case Command::vu_check: case Command::speed_log: case Command::chip_draw:
         return true;
     case Command::scale: return !v.scale_locked && v.scale_next != v.scale_now;
     case Command::sharp_2d: return !v.sharp_locked && v.sharp_next != v.sharp_now;
@@ -1375,6 +1377,7 @@ std::string help_text(Command c) {
     case Command::touch_reset: return tr("Puts every row of this page back to how it came, and every on-screen button back in its place. It asks once more before it does.", "Devuelve cada opción de esta página a como vino, y cada botón en pantalla a su sitio. Pregunta una vez antes de hacerlo.");
     case Command::pad_reset: return tr("Puts the ten buttons above back to how they came: each where a PlayStation pad has it.", "Devuelve los diez botones de arriba a como vinieron: cada uno donde lo tiene un mando de PlayStation.");
     case Command::speed_log: return tr("Writes down where each moment of the game's work goes, to find what holds it back. Turn it on, restart, play for a few minutes, then Share logs. It costs next to nothing.", "Anota en qué se va cada momento del trabajo del juego, para ver qué lo frena. Actívalo, reinicia, juega unos minutos y luego Compartir registros. Apenas cuesta nada.");
+    case Command::chip_draw: return tr("The graphics chip draws the game's shapes with its own hardware, as the Switch version does, and a program paints only what that can't. New here, and at 1x only: at a higher resolution it stays out. It changes when the game starts again.", "El chip gráfico dibuja las formas del juego con su propio hardware, como la versión de Switch, y un programa pinta solo lo que eso no puede. Es nuevo aquí y solo a 1x: con más resolución no actúa. Cambia cuando el juego se inicia otra vez.");
     case Command::picture_fill: return tr("Whole shows all of it, with bars where your screen is wider. Stretch pulls it to the edges. Cut to fill keeps its shape and loses a little at the top and bottom. Applies at once.", "Entera la muestra toda, con barras donde tu pantalla es más ancha. Estirar la lleva a los bordes. Recortar mantiene su forma y pierde un poco arriba y abajo. Se aplica al momento.");
     case Command::touch_reach: return tr("How far your thumb travels for a full push. Short turns with a small move, Long is easier to steer finely with.", "Cuánto se mueve el pulgar para un empuje completo. Corto gira con poco, Largo permite girar más fino.");
     case Command::touch_dead: return tr("How far the thumb may rest from the middle before the stick moves. Raise it if the car pulls to one side.", "Cuánto puede descansar el pulgar fuera del centro antes de que el stick se mueva. Súbela si el coche se va a un lado.");

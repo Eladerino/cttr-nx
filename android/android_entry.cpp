@@ -30,6 +30,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <utility>
 #include <sys/stat.h>
 #include <vector>
 
@@ -211,25 +212,36 @@ extern "C" int SDL_main(int, char **) {
         if (ps2::os::env(name) == "0") leave_out.emplace_back(name);
     for (const std::string &line : ps2::os::config_to_environment(leave_out)) std::fprintf(stderr, "[cttr-android] %s (from config.txt)\n", line.c_str());
 
-    // A resolution the phone cannot start with must not lock the player out, because the row that sets it is inside the game. The
-    // file below counts the starts at a raised resolution that have not shown two seconds of pictures yet (window.cpp removes it
+    // Fast drawing (the menu's row writes PS2_GPU_HW alone): the rest of what the Switch's release/config.txt sets with it. A line of
+    // the player's own in config.txt wins.
+    const bool chip_draw = ps2::os::env("PS2_GPU_HW") == "1";
+    if (chip_draw)
+        for (const auto &[name, value] : {std::pair{"PS2_GPU_HW_SWITCH_MIN", "0"}, {"PS2_GPU_HW_Z32", "1"}, {"PS2_GPU_HW_BLEND2", "1"}})
+            if (ps2::os::env(name).empty()) setenv(name, value, 1);
+
+    // A resolution (or a way of drawing) the phone cannot start with must not lock the player out, because the row that sets it is inside the game. The
+    // file below counts the starts at a raised resolution or with fast drawing that have not shown two seconds of pictures yet (window.cpp removes it
     // then); after two of them the game goes back to 1x, in config.txt too. Two and not one: the first start at a new resolution
     // builds its shaders, and a player may well close the app during that.
     const std::string trying = base + "/resolution.trying";
-    if (const int scale = std::atoi(ps2::os::env("PS2_SCALE").c_str()); scale > 1) {
+    const int scale = std::atoi(ps2::os::env("PS2_SCALE").c_str());
+    if (scale > 1 || chip_draw) {
+        const int asked = scale + (chip_draw ? 100 : 0);
         int failed = 0, at = 0;
         if (FILE *f = std::fopen(trying.c_str(), "r")) {
-            if (std::fscanf(f, "%d %d", &failed, &at) != 2 || at != scale) failed = 0;
+            if (std::fscanf(f, "%d %d", &failed, &at) != 2 || at != asked) failed = 0;
             std::fclose(f);
         }
         if (failed >= 2) {
-            std::fprintf(stderr, "[cttr-android] two starts at %dx showed no game; back to 1x\n", scale);
-            ps2::os::set_env("PS2_SCALE", "1");
-            ps2::os::config_flush({"PS2_SCALE"});
-            setenv("PS2_SCALE", "1", 1);
+            std::fprintf(stderr, "[cttr-android] two starts at %dx%s showed no game; back to 1x and the painter\n", scale, chip_draw ? " with fast drawing" : "");
+            for (const auto &[name, value] : {std::pair{"PS2_SCALE", "1"}, {"PS2_GPU_HW", "0"}}) {
+                ps2::os::set_env(name, value);
+                setenv(name, value, 1);
+            }
+            ps2::os::config_flush({"PS2_SCALE", "PS2_GPU_HW"});
             std::remove(trying.c_str());
         } else if (FILE *f = std::fopen(trying.c_str(), "w")) {
-            std::fprintf(f, "%d %d\n", failed + 1, scale);
+            std::fprintf(f, "%d %d\n", failed + 1, asked);
             std::fclose(f);
             setenv("PS2_SCALE_TRYING", trying.c_str(), 1);
         }

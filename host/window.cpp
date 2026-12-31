@@ -1317,9 +1317,10 @@ void menu_paint(bool show_again = true) {
         v.testing = ps2::os::env("PS2_MENU_TESTING") == "1";
         const std::string timer = ps2::os::env("PS2_FRAME_TIMER");
         v.speed_log_on = !timer.empty() && timer != "0";
+        v.chip_draw_on = ps2::os::env("PS2_GPU_HW") == "1";
         // The rows that wait for the next start, against how this run started (the first drawing of the menu is before any change).
         const std::string waits = std::string(v.widescreen_on ? "w" : "-") + (v.renderer_gpu ? "g" : "-") + (v.decode_on ? "d" : "-") + (v.gpu_stat_on ? "s" : "-") +
-                                  (v.vu_interp_on ? "i" : "-") + (v.vu_check_on ? "c" : "-") + (v.speed_log_on ? "t" : "-");
+                                  (v.vu_interp_on ? "i" : "-") + (v.vu_check_on ? "c" : "-") + (v.speed_log_on ? "t" : "-") + (v.chip_draw_on ? "h" : "-");
         static const std::string started = waits;
         v.restart_wanted = waits != started || g_scale_next != g_scale_now || g_sharp_next != g_sharp_now;
 #endif
@@ -1741,6 +1742,7 @@ void menu_command(quickmenu::Command c, int step) {
         break;
     }
     case Command::speed_log: menu_flip_config("PS2_FRAME_TIMER", 1); break;
+    case Command::chip_draw: menu_flip_config("PS2_GPU_HW", 1); break;
     case Command::restart:
         std::fprintf(stderr, "[menu] Restart the game: the memory card is written, the game ends and the app starts it again\n");
         android_touch::ask(android_touch::kRestart);
@@ -2738,7 +2740,7 @@ void show_speed() {
     g_pictures_now = static_cast<double>(pictures - pictures_before) / seconds;
     pictures_before = pictures;
     g_speed_now = static_cast<int>(std::lround(g_fps_now / (ps2::g_options.pal ? 50.0 : 60.0) * 100.0));
-    // Two seconds of pictures at a raised resolution: this phone can start with it, so the entry's count of failed starts ends.
+    // Two seconds of pictures at a raised resolution or with fast drawing: this phone can start with it, so the entry's count of failed starts ends.
     static int seconds_shown = 0;
     if (seconds_shown < 2 && ++seconds_shown == 2)
         if (const char *trying = std::getenv("PS2_SCALE_TRYING")) std::remove(trying);

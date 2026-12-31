@@ -6856,7 +6856,6 @@ void submit(WGPUTextureView present_view = nullptr) {
         g_query_ready = g_query_pending = false;
     }
     const bool measure = g_timestamps && !g_query_pending
-        && !card_work
 #ifdef PS2_WGPU_DAWN
         && ps2::frame_timer::g_on  // Dawn turns the chip's ticks into time with a pass of its own in every submit that asks: only for the log that shows it
 #endif
@@ -6873,6 +6872,9 @@ void submit(WGPUTextureView present_view = nullptr) {
     writes.endOfPassWriteIndex = 1;
     WGPUComputePassDescriptor cd = WGPU_COMPUTE_PASS_DESCRIPTOR_INIT;
     if (measure) cd.timestampWrites = &writes;
+    // With the card's work in between the submit is several passes: the first notes the start, and an empty one after the last the end.
+    if (measure && card_work) writes.endOfPassWriteIndex = WGPU_QUERY_SET_INDEX_UNDEFINED;
+    const WGPUComputePassDescriptor plain = WGPU_COMPUTE_PASS_DESCRIPTOR_INIT;
     WGPUComputePassEncoder pass;
     {
         wt::Scope s(wt::kBeginPass);
@@ -6892,7 +6894,7 @@ void submit(WGPUTextureView present_view = nullptr) {
     for (const Command &c : g_commands) {
         if (card_work && hw::live_before(command_index)) {  // the card's work that goes before this command (the order of the command stream)
             pass = hw::live_encode(enc, command_index, pass);  // may go on in this compute pass or end it
-            if (!pass) pass = wgpuCommandEncoderBeginComputePass(enc, &cd);
+            if (!pass) pass = wgpuCommandEncoderBeginComputePass(enc, &plain);
             current = nullptr;
         }
         ++command_index;
@@ -6916,6 +6918,13 @@ void submit(WGPUTextureView present_view = nullptr) {
         wt::Scope s(wt::kEndPass);
         wgpuComputePassEncoderEnd(pass);
         wgpuComputePassEncoderRelease(pass);
+    }
+    if (measure && card_work) {
+        writes.beginningOfPassWriteIndex = WGPU_QUERY_SET_INDEX_UNDEFINED;
+        writes.endOfPassWriteIndex = 1;
+        WGPUComputePassEncoder last = wgpuCommandEncoderBeginComputePass(enc, &cd);
+        wgpuComputePassEncoderEnd(last);
+        wgpuComputePassEncoderRelease(last);
     }
     if (measure) {
         wgpuCommandEncoderResolveQuerySet(enc, g_queries, 0, 2, g_query_resolve, 0);
