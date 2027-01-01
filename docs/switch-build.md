@@ -70,6 +70,11 @@ The game library is generated from your disc and is never committed, but the ste
 
 1. Record the VU1 and VU0 microprograms the game runs (`PS2_VU_RECORD` / `PS2_VU0_RECORD` on a play session).
 2. `vurecomp <vu1 recordings> <out> --vu0-dir <vu0 recordings>` (`recomp/vurecomp_gen.cpp`) turns them into C++.
+   A program the library lacks runs in the interpreter, many times slower, so the recordings have to come from every kind of
+   place: menus, the open park, each race. `python3 scripts/vu/library.py <vurecomp> <out> --vu1 <folder> ... --vu0 <folder> ...`
+   puts any number of recording folders together, runs the line above and says which programs are still left out. With
+   `--log <stderr.log>` it also checks the programs a speed log (`PS2_FRAME_TIMER=1`) names as not in the library.
+   The Android app always records, into `games/cttr_us/vu1` and `vu0` of its files folder.
 3. `python3 scripts/vu/localdisp.py <out> <out-ld>` lets generated VU1 code jump to its own labels directly instead of going
    back through the interpreter.
 4. Compile the result into the game library with `runtime/include/ps2/vu_ops.hpp` (its AArch64 path sets FPCR.FZ for the VU's

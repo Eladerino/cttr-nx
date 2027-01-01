@@ -156,6 +156,7 @@ void drain_vu_thread();
 void run_vu_thread();
 double vu_thread_idle_ms();
 std::uint64_t vu1_interpreted_calls();
+std::string vu1_miss_report(double refreshes);  // which VU1 programs the game library lacks (the speed log)
 void post_present();
 std::uint32_t picture_frame();  // the emulation frame of the picture render_pending is presenting now
 enum class Rendered { idle, presented, busy };

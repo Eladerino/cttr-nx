@@ -598,9 +598,18 @@ int main(int argc, char **argv) {
     std::fprintf(stderr, "%u of %u random programs reading the low status bits work out their flags late\n", late_low, static_cast<unsigned>(RANDOM_PROGRAMS));
     native << late_table << "};\n" << eager_table << "};\n";
     native << R"(
+// The program as VU1 holds it: a compiled program reads its LOI immediates from there.
+static std::uint8_t kProgramCode[16384];
+static const std::uint8_t *code_of(const std::vector<tc::Pair> &pairs) {
+    std::memset(kProgramCode, 0, sizeof kProgramCode);
+    for (std::size_t i = 0; i < pairs.size(); ++i) std::memcpy(kProgramCode + i * 8, pairs[i].data(), 8);
+    return kProgramCode;
+}
 static int run_late_flags() {
     int failures = 0, runs = 0;
-    for (unsigned p = 0; p < sizeof kLateFns / sizeof kLateFns[0]; ++p)
+    for (unsigned p = 0; p < sizeof kLateFns / sizeof kLateFns[0]; ++p) {
+        constexpr unsigned half = sizeof kLateFns / sizeof kLateFns[0] / 2;
+        const std::uint8_t *code = code_of(p < half ? tc::mac_only(tc::random_program(p)) : tc::status_low_only(tc::random_program(p - half)));
         for (unsigned k = 0; k < tc::kInits; ++k) {
             const unsigned i = p + k * tc::kRunStep;
             Vu0Regs a, b;
@@ -609,6 +618,7 @@ static int run_late_flags() {
             std::memset(mb, 0, sizeof mb);
             tc::random_init(a, ma, i);
             tc::random_init(b, mb, i);
+            a.code = b.code = code;
             kLateFns[p](a, ma);
             kEagerFns[p](b, mb);
             ++runs;
@@ -616,6 +626,7 @@ static int run_late_flags() {
                 if (++failures <= 5) std::printf("FAIL MAC-only random run %u: late flags mac %04X status %03X vi13 %04X, at every site mac %04X status %03X vi13 %04X\n", i, a.mac, a.status, a.vi[13], b.mac, b.status, b.vi[13]);
             }
         }
+    }
     std::printf("%d of %d MAC-only random runs leave the same state with the flags worked out late and at every site\n", runs - failures, runs);
     return failures;
 }
@@ -629,6 +640,7 @@ static int run_cases() {
         Vu0Regs r;
         std::uint8_t mem[16384] = {};
         tc::init(r, cases[i].vi1);
+        r.code = code_of(cases[i].pairs);
         kCaseFns[i](r, mem);
         const bool ok = r.vi[cases[i].check] == cases[i].want && (cases[i].mac == tc::kAny || r.mac == cases[i].mac) && (cases[i].status == tc::kAny || r.status == cases[i].status);
         if (!ok) ++failures;
@@ -643,7 +655,8 @@ static void bench() {
     constexpr unsigned N = sizeof kRandFns / sizeof kRandFns[0];
     static Vu0Regs init[N];
     static std::uint8_t mem[N][16384];
-    for (unsigned i = 0; i < N; ++i) tc::random_init(init[i], mem[i], i);
+    static std::array<std::uint8_t, 16384> codes[N];
+    for (unsigned i = 0; i < N; ++i) tc::random_init(init[i], mem[i], i), std::memcpy(codes[i].data(), code_of(tc::random_program(i)), 16384);
     // the classic programs (ordinary numbers) and the wide ones (numbers on the edges of the clean-up), each on its own
     for (int part = 0; part < 2; ++part) {
         const unsigned first = part ? tc::kClassic : 0u, last = part ? N : std::min<unsigned>(N, tc::kClassic);
@@ -652,6 +665,7 @@ static void bench() {
         for (int round = 0; round < 4000; ++round)
             for (unsigned i = first; i < last; ++i) {
                 Vu0Regs r = init[i];
+                r.code = codes[i].data();
                 kRandFns[i](r, mem[i]);
                 sink += r.vi[7] + r.mac;
             }
@@ -665,7 +679,7 @@ static void bench() {
               "    if (argc > 2) {\n"
               "        const unsigned i = std::atoi(argv[2]);\n"
               "        Vu0Regs r; std::uint8_t mem[16384] = {};\n"
-              "        tc::random_init(r, mem, i); kRandFns[i % tc::kRunStep](r, mem);\n"
+              "        tc::random_init(r, mem, i); r.code = code_of(tc::random_program(i % tc::kRunStep)); kRandFns[i % tc::kRunStep](r, mem);\n"
               "        std::fputs(tc::describe(r, mem).c_str(), stdout);\n"
               "        return 0;\n"
               "    }\n"
@@ -674,7 +688,7 @@ static void bench() {
               "        for (unsigned k = 0; k < tc::run_inits(p); ++k) {\n"
               "            const unsigned i = p + k * tc::kRunStep;\n"
               "            Vu0Regs r; std::uint8_t mem[16384] = {};\n"
-              "            tc::random_init(r, mem, i); kRandFns[p](r, mem);\n"
+              "            tc::random_init(r, mem, i); if (!k) code_of(tc::random_program(p)); r.code = kProgramCode; kRandFns[p](r, mem);\n"
               "            std::printf(\"%u %s\\n\", i, tc::digests(tc::describe(r, mem)).c_str());\n"
               "        }\n"
               "        return 0;\n"
@@ -682,7 +696,7 @@ static void bench() {
               "    if (run_cases()) return 1;\n"
               "    if (run_late_flags()) return 1;\n";
     for (int test = 0; test < 8; ++test) {
-        native << "{ Vu0Regs r{}; std::uint8_t mem[16384]{}; r.vi[1]=2; r.vi[3]=2; r.clip=1;"
+        native << "{ Vu0Regs r{}; std::uint8_t mem[16384]{}; r.vi[1]=2; r.vi[3]=2; r.clip=1; r.code=code_of({});"
                   "for (int i=0;i<4;++i) r.vf[1].w[i]=0xBF800000; r.vf[0].w[3]=0x3F800000;\n";
         if (test == 5) native << "r.vi[1]=0xFFFF;\n";
         native << std::format("vu1_{:016X}(r, mem);\n", test);
@@ -704,14 +718,16 @@ INTERP = r'''
 #include "gs/queue.hpp"
 #include "ps2/system.hpp"
 #include "vu_micro.hpp"
+#include "ps2/frame_timer.hpp"
 #include <chrono>
 #include <cstdlib>
 
 namespace ps2 {
+namespace frame_timer { bool g_on = false; void add(Count, std::uint64_t) {} }
 alignas(64) std::uint8_t g_vu0_code[4096], g_vu0_mem[4096], g_vu1_code[16384], g_vu1_mem[16384];
 Cpu g_cpu;
 Options g_options;
-namespace gif { void transfer(int, const std::uint8_t *, std::uint32_t) {} void end_runaway_kick(std::uint32_t) {} }
+namespace gif { std::atomic<std::uint64_t> g_vu_gif_ns{0}; void transfer(int, const std::uint8_t *, std::uint32_t) {} void end_runaway_kick(std::uint32_t) {} }
 namespace gs::queue {
 Ring &vu() { static Ring ring; return ring; }
 Role &role() { static Role r = Role::Emulation; return r; }

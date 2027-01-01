@@ -239,6 +239,7 @@ void refresh() {
     std::fprintf(stderr, "[timer]   per refresh: %.0f KB to the vector side, %.0f KB to the graphics side, %.1f vector programs (%.1f interpreted), %.1f small ones interpreted, %.1f lone yields, %.1f graphics reads%s\n",
                  static_cast<double>(counts[kVif1Quadwords]) / 64.0 / n, static_cast<double>(counts[kGifQuadwords]) / 64.0 / n, static_cast<double>(counts[kVectorRuns]) / n,
                  static_cast<double>(slow_programs) / n, static_cast<double>(counts[kSmallSlow]) / n, static_cast<double>(counts[kLoneYields]) / n, static_cast<double>(counts[kReadBacks]) / n, chip);
+    if (const std::string missing = vu1_miss_report(n); !missing.empty()) std::fprintf(stderr, "[timer]   %s\n", missing.c_str());
     for (int i = 0; i < kThreads; ++i) {
         const Row &r = rows[i];
         if (!g_threads[i].since.load(std::memory_order_relaxed)) continue;

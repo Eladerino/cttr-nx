@@ -242,17 +242,16 @@ Upper upper(std::uint32_t hi, bool flags_live, bool exact = false, bool late_fla
         }
     }
     if (vector) {
-        // (vurecomp 15) MAX/MINI/ABS/FTOI read their operands as shadows now (r.vf is no longer current); ITOF keeps the raw
-        // register (its source is bit-live, so r.vf is current there).
-        const bool raw_operands = kind == Itof;
+        // MAX, MINI, ABS, FTOI and ITOF take the bits of the register itself wherever it is current.
+        const auto raw = [&](unsigned reg) { return kind == Itof || live(static_cast<int>(reg)); };
         std::string vb;
         switch (src) {
-        case Vec: vb = raw_operands ? vreg(ft) : vshreg(ft); break;
-        case Bc: vb = (raw_operands || !ft) ? std::format("vsplat({})", vf(ft, static_cast<int>(bc))) : std::format("vsplat({}[{}])", vshreg(ft), static_cast<int>(bc)); break;
+        case Vec: vb = raw(ft) ? vreg(ft) : vshreg(ft); break;
+        case Bc: vb = (raw(ft) || !ft) ? std::format("vsplat({})", vf(ft, static_cast<int>(bc))) : std::format("vsplat({}[{}])", vshreg(ft), static_cast<int>(bc)); break;
         case Q: vb = "vsplat(r.q)"; break;
         default: vb = "vsplat(r.i)"; break;
         }
-        const std::string vs = raw_operands ? vreg(fs) : vshreg(fs);
+        const std::string vs = raw(fs) ? vreg(fs) : vshreg(fs);
         // MAX, MINI, ABS and ITOF take the bits as they are (FTOI cleans its operand itself, so it does not care).
         const auto reads = [&](unsigned reg, unsigned lanes) {
             if (reg && lanes) u.raw_reads.emplace_back(static_cast<int>(reg), lanes);
@@ -308,6 +307,7 @@ Upper upper(std::uint32_t hi, bool flags_live, bool exact = false, bool late_fla
             break;
         }
         case Opmsub: {
+            u.shadow_reads.push_back(kAcc);
             static const int a[3] = {1, 2, 0}, c[3] = {2, 0, 1};
             e = (exact ? std::format("fp::sub(r.acc.w[{}], fp::mul({}, {}))", i, vf(fs, a[i]), vf(ft, c[i])) : std::format("msub({}, {}, {})", acc_lane(i), slane(fs, a[i]), slane(ft, c[i])));
             break;
@@ -326,6 +326,9 @@ Upper upper(std::uint32_t hi, bool flags_live, bool exact = false, bool late_fla
     }
     // (vurecomp 15) scalar results stay in the shadow unless live flags (or VU0) need r.vf current for the flag value.
     if (exact || (flags && flags_live)) {
+        // The lanes this instruction leaves alone (w, for the outer product) may so far be in the shadow only: the register gets them
+        // first, or the shadow read back from it below would hold an older value.
+        if (!exact && !live(target)) u.post += std::format("vstore({}, {}); ", dst, shadow(target));
         for (int i = 0; i < 4; ++i)
             if (lane(d, i)) u.post += std::format("{}.w[{}] = u{}; ", dst, i, kLane[i]);
         u.stored = true;
@@ -372,6 +375,7 @@ struct Lower {
     bool supported = true;
     // Registers and lanes whose bits the instruction reads as they are (see Upper::raw_reads).
     std::vector<std::pair<int, unsigned>> raw_reads;
+    std::vector<int> shadow_reads;  // registers the code reads through their shadow
 };
 
 Lower lower(std::uint32_t w, std::uint32_t pc, std::uint32_t code_mask = kMask, bool unit0 = false, const std::set<int> *bit_live = nullptr) {
@@ -384,7 +388,8 @@ Lower lower(std::uint32_t w, std::uint32_t pc, std::uint32_t code_mask = kMask, 
         return shadow(static_cast<int>(i));
     };
     const auto lane_read = [&](unsigned reg, unsigned lane_index) -> std::string {
-        if (unit0 || !reg) return std::format("r.vf[{}].w[{}]", reg, lane_index);
+        if (unit0 || !reg || live(static_cast<int>(reg))) return std::format("r.vf[{}].w[{}]", reg, lane_index);
+        l.shadow_reads.push_back(static_cast<int>(reg));
         return std::format("{}[{}]", shadow(static_cast<int>(reg)), lane_index);
     };
     // (vurecomp 15) a VU-memory load into a register: a full load memcpys to r.vf as before; a partial load into a non-bit-live
@@ -768,41 +773,14 @@ std::string generate(const Program &p0, std::string &name, const std::vector<Pro
     // (vurecomp 15) registers whose raw bits are read as integers or copied as bits keep r.vf current; the rest live in shadows.
     // Decoded from the instruction words (no upper()/lower() calls): ITOF/MTIR/MR32 sources, FTOI/0x3D destinations, MOVE edges.
     // (The lower half of an LOI pair is still a real lower instruction, so the lo decode runs for LOI pairs too.)
+    // (vurecomp 16) Every register of unit 1 keeps r.vf current, as before version 15. That version left a result in its shadow
+    // alone and wrote the shadows back where the program ends, except for registers whose bits an instruction reads as integers.
+    // But a shadow is a number cleaned for arithmetic: a denormal is a zero in it and an exponent of 255 the largest float. Games
+    // load whole numbers and strip flags next to coordinates (a small integer is a denormal), change the other lanes and store the
+    // register again, and then the flag was gone. Random programs against the interpreter found it (scripts/test_vu_library.py).
     std::set<int> bit_live;
-    if (p.unit != 0) {
-        std::vector<std::pair<int, int>> moves;
-        for (std::uint32_t pc : pcs) {
-            const std::uint32_t lo = word(p.code, pc), hi = word(p.code, pc + 4);
-            if (!(hi & 0x80000000u)) {
-                const unsigned funct = hi & 63u;
-                if (funct >= 0x3C) {
-                    const unsigned index = ((hi >> 6) & 31u) * 4u + (funct & 3u);
-                    const int fs = static_cast<int>((hi >> 11) & 31u), ft = static_cast<int>((hi >> 16) & 31u);
-                    if (index >= 0x10 && index <= 0x13) bit_live.insert(fs);
-                    if (index >= 0x14 && index <= 0x17) bit_live.insert(ft);
-                }
-            }
-            if ((lo >> 25) == 0x40u) {
-                const unsigned lfunct = lo & 63u;
-                if (lfunct >= 0x3C) {
-                    const unsigned lindex = ((lo >> 6) & 31u) * 4u + (lfunct & 3u);
-                    const int lfs = static_cast<int>((lo >> 11) & 31u), lft = static_cast<int>((lo >> 16) & 31u);
-                    if (lindex == 0x30 || lindex == 0x31) moves.emplace_back(lfs, lft);
-                    if (lindex == 0x3C) bit_live.insert(lfs);
-                    if (lindex == 0x3D) bit_live.insert(lft);
-                    if (lindex == 0x42 || lindex == 0x43) bit_live.insert(lfs);
-                }
-            }
-        }
-        for (bool changed = true; changed;) {
-            changed = false;
-            for (const auto &[a, b] : moves) {
-                if (bit_live.count(a) && !bit_live.count(b)) { bit_live.insert(b); changed = true; }
-                if (bit_live.count(b) && !bit_live.count(a)) { bit_live.insert(a); changed = true; }
-            }
-        }
-        bit_live.erase(0);
-    }
+    if (p.unit != 0)
+        for (int reg = 1; reg <= kAcc; ++reg) bit_live.insert(reg);
     std::map<std::uint32_t, Lower> lowers;
     bool any_status = p.unit == 0, any_flags = false, any_q = false, any_status_low = false;
     for (std::uint32_t pc : pcs) {
@@ -908,7 +886,7 @@ std::string generate(const Program &p0, std::string &name, const std::vector<Pro
     if (p.unit != 0) {
         for (std::uint32_t pc : pcs) {
             const std::uint32_t lo = word(p.code, pc), hi = word(p.code, pc + 4);
-            if (!(hi & 0x80000000u)) {
+            {  // (the I bit changes nothing here either: a register only such an instruction writes has to reach r.vf at the end)
                 const Upper mu = upper(hi, true, false);
                 for (int reg : mu.shadow_reads) shadow_src_regs.insert(reg);
                 if (mu.target > 0) { written_regs.insert(mu.target); nonmem_written.insert(mu.target); shadow_src_regs.insert(mu.target); }
@@ -932,6 +910,7 @@ std::string generate(const Program &p0, std::string &name, const std::vector<Pro
                 if (!full_load) nonmem_written.insert(ml.writes);
             }
             for (const auto &[reg, lanes] : ml.raw_reads) { (void)lanes; shadow_src_regs.insert(reg); }
+            for (int reg : ml.shadow_reads) shadow_src_regs.insert(reg);  // a register only DIV, SQRT or RSQRT reads and nothing writes
         }
         shadow_src_regs.erase(0);
         written_regs.erase(0);
@@ -1289,7 +1268,7 @@ namespace ps2::vurecomp {
 
 // Bump this when the generated code changes in a way the headers do not show (a change in this file): libraries made earlier
 // are then left alone and built again (vu_live.cpp).
-const char *const kGeneratorVersion = "vurecomp 15";
+const char *const kGeneratorVersion = "vurecomp 16";
 
 Result generate_files(std::vector<Input> inputs, const fs::path &out_dir, std::uint64_t live_stamp, std::size_t per_file, bool with_targets) {
     std::vector<Program> programs;

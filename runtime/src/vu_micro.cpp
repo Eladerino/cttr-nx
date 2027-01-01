@@ -24,6 +24,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <mutex>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -1082,6 +1083,45 @@ std::atomic<std::uint64_t> g_interpreted_calls{0};
 
 std::uint64_t interpreted_calls() { return g_interpreted_calls.load(std::memory_order_relaxed); }
 
+// PS2_FRAME_TIMER: which vector programs the game library lacks, and what running them in the interpreter costs. The vector thread
+// notes them, the game thread prints them with its block. The names are those of the recordings (PS2_VU_RECORD), so a log and a
+// folder of recordings can be held against each other (scripts/vu/library.py).
+struct Miss {
+    std::uint32_t entry = 0;
+    std::uint64_t calls = 0, ns = 0;  // since the last block
+};
+std::mutex g_miss_mutex;
+std::unordered_map<std::uint64_t, Miss> g_misses;  // by program key, for the whole run
+
+void note_miss(std::uint64_t key, std::uint32_t entry, std::uint64_t ns) {
+    const std::lock_guard<std::mutex> lock(g_miss_mutex);
+    Miss &m = g_misses[key];
+    m.entry = entry;
+    ++m.calls;
+    m.ns += ns;
+}
+
+std::string miss_report(double refreshes) {
+    const std::lock_guard<std::mutex> lock(g_miss_mutex);
+    std::vector<std::pair<std::uint64_t, Miss>> now;
+    std::uint64_t ns = 0;
+    for (auto &[key, m] : g_misses) {
+        if (m.calls) now.emplace_back(key, m), ns += m.ns;
+        m.calls = m.ns = 0;
+    }
+    if (now.empty()) return {};
+    std::sort(now.begin(), now.end(), [](const auto &a, const auto &b) { return a.second.ns > b.second.ns; });
+    char part[128];
+    std::snprintf(part, sizeof part, "not in the game library: %zu vector programs, %.2f ms (%zu so far in this run); most time:", now.size(), static_cast<double>(ns) / 1e6 / refreshes, g_misses.size());
+    std::string line = part;
+    for (std::size_t i = 0; i < now.size() && i < 4; ++i) {
+        std::snprintf(part, sizeof part, "%s %016llX_%04X %.1f times %.2f ms", i ? "," : "", static_cast<unsigned long long>(now[i].first), now[i].second.entry,
+                      static_cast<double>(now[i].second.calls) / refreshes, static_cast<double>(now[i].second.ns) / 1e6 / refreshes);
+        line += part;
+    }
+    return line;
+}
+
 void check_jit(ProgramFn compiled, ProgramFn jit) {
     static std::uint64_t calls = 0, escapes = 0, mismatches = 0;
     static std::uint8_t before_mem[16384], jit_mem[16384];
@@ -1385,8 +1425,11 @@ void run_entry(int unit, std::uint32_t pc) {
     static const bool hcheck = std::getenv("PS2_VU_CHECK") != nullptr;
     static std::uint64_t hsampled = 0;
     std::int64_t next = -1;
+    const bool timed_miss = unit == 1 && frame_timer::g_on && !interpret_only;
+    const auto miss_start = timed_miss ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
     if (unit == 1 && handoff && hcheck && ++hsampled % 2 == 0) hcheck_miss(pc);  // ran the whole chain to E-bit
     else next = run_fast_h(unit, pc, unit == 1 && handoff);
+    if (timed_miss) note_miss(g_entries[(pc & 16383u) >> 3].key, pc & 16383u, static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - miss_start).count()));
     if (next >= 0) interpret(1, static_cast<std::uint32_t>(next));  // queued as the next link when a chain is running
 }
 
