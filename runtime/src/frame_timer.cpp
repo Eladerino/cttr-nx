@@ -143,7 +143,7 @@ Stage change(Stage to) {
 }
 
 const char *const kThreadName[kThreads] = {"game", "vector", "window"};
-const char *const kStageName[kStages] = {"", "sound side", "picture", "events", "vector thread", "queue room", "window thread", "graphics read", "clock (early)", "sound", "menu", "graphics chip", "screen", "nothing to do"};
+const char *const kStageName[kStages] = {"", "sound side", "picture", "events", "vector thread", "queue room", "window thread", "graphics read", "clock (early)", "sound", "menu", "graphics chip", "screen", "hand-over", "nothing to do"};
 const char *const kWorkName[kThreads] = {"game code", "vector programs", "drawing"};
 
 }  // namespace
@@ -160,7 +160,7 @@ void start() {
 // The window thread's own stages come from code that other threads can run too (a shader compiled in the background, the window's first
 // events before it has drawn anything): only the window thread's count.
 void enter(Stage stage, Stage &before) {
-    const bool window_only = stage == kPicture || stage == kEvents || stage == kWaitChip || stage == kWaitScreen;
+    const bool window_only = stage == kPicture || stage == kEvents || stage == kWaitChip || stage == kWaitScreen || stage == kWaitHandOver;
     before = window_only && gs::queue::role() != gs::queue::Role::Render ? kStages : change(stage);
 }
 void leave(Stage before) {
@@ -225,7 +225,7 @@ void refresh() {
     g_refreshes = 0;
     if (first) return;  // the first call only sets the marks
 
-    // What the graphics chip itself worked, where it can say so (timestamps on a sample of the submits): the window thread waits for it
+    // What the graphics chip itself worked, where it can say so (timestamps on every submit, ChipTime in gs/gpu/repeat.hpp): the window thread waits for it
     // only when the chip is far behind, so its waits alone do not show a chip that is nearly full.
     static double chip_seen = 0;
     const double chip_ms = ps2::gpu_busy_ms(), chip_now = (chip_ms - chip_seen) / n;
@@ -235,7 +235,7 @@ void refresh() {
     const double seconds = wall_ms / 1000.0;
     std::fprintf(stderr, "[timer] frame %llu: %.1f refreshes/s (%.0f%% speed), %.1f new pictures/s, %.1f shown/s; the game's own code keeps the console %.0f%% busy; busiest thread: %s, %.0f%% working\n",
                  static_cast<unsigned long long>(frames_run()), n / seconds, 100.0 * n / seconds / (g_options.pal ? 50.0 : 60.0), static_cast<double>(counts[kNewPictures]) / seconds,
-                 static_cast<double>(counts[kShown]) / seconds, busy, kThreadName[busiest], 100.0 * rows[busiest].working / (wall_ms / n));
+                 static_cast<double>(counts[kShown] - std::min(counts[kShown], counts[kRepeats])) / seconds, busy, kThreadName[busiest], 100.0 * rows[busiest].working / (wall_ms / n));
     std::fprintf(stderr, "[timer]   per refresh: %.0f KB to the vector side, %.0f KB to the graphics side, %.1f vector programs (%.1f interpreted), %.1f small ones interpreted, %.1f lone yields, %.1f graphics reads%s\n",
                  static_cast<double>(counts[kVif1Quadwords]) / 64.0 / n, static_cast<double>(counts[kGifQuadwords]) / 64.0 / n, static_cast<double>(counts[kVectorRuns]) / n,
                  static_cast<double>(slow_programs) / n, static_cast<double>(counts[kSmallSlow]) / n, static_cast<double>(counts[kLoneYields]) / n, static_cast<double>(counts[kReadBacks]) / n, chip);
