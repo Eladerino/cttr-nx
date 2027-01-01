@@ -28,6 +28,7 @@
 #include <cstring>
 #include <ctime>
 #include <deque>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -508,6 +509,22 @@ std::FILE *g_profile_out = nullptr;
 std::uint64_t g_profile_from = 0, g_profile_to = 0;
 WGPUQuerySet g_profile_queries = nullptr;
 WGPUBuffer g_profile_resolve = nullptr, g_profile_read = nullptr;
+
+// PS2_GPU_STAGES=<refreshes>: once in that many refreshes, two of them are timed on the graphics chip a step at a time, and the log gets what each
+// kind of work cost ([chip] lines). Those two wait for the chip, a hitch of a picture or so. With the speed log on a phone it is on (1200), 0 is off.
+// g_stages_now changes only at the end of a submit, so all of a submit's commands are noted or none.
+#ifndef PS2_DEKO
+std::uint64_t g_stages_every = 0, g_stages_next = 0, g_stages_from = 0;
+bool g_stages_now = false;
+struct StageCost {
+    std::uint64_t ns = 0, count = 0, shapes = 0, tiles = 0;
+};
+StageCost g_stage_kind[kPipelines];
+std::map<std::string, StageCost> g_stage_raster;  // the draw commands by what they draw and with which program
+bool noting_commands() { return g_profile_out || g_stages_now; }
+#else
+bool noting_commands() { return g_profile_out != nullptr; }
+#endif
 
 std::vector<Command> g_commands;
 std::vector<std::array<std::uint32_t, kParamStride / 4>> g_param_records;
@@ -1877,7 +1894,7 @@ void note_raster(std::uint32_t prims, std::uint32_t tiles, std::uint32_t entries
             }
         }
     }
-    if (!g_profile_out) return;
+    if (!noting_commands()) return;
     const Batch &b = g_batch;
     const std::uint32_t *first = b.setups.data();
     std::uint32_t textured = 0;
@@ -1997,7 +2014,7 @@ void finish_tiles(bool all) {
 }
 
 // The tile helper may build the lists (tiles.hpp); see flush_batch.
-bool tiles_to_helper() { return tiles::threaded() && !g_live && !g_bench.capturing && !g_profile_out && !hw::enabled(); }
+bool tiles_to_helper() { return tiles::threaded() && !g_live && !g_bench.capturing && !noting_commands() && !hw::enabled(); }
 
 void flush_batch() {
     Batch &b = g_batch;
@@ -6734,7 +6751,61 @@ void ensure_capacity() {
 void bench_capture() {}
 
 #else
-void profile_submit() {
+void note_stage(const Command &c, std::uint64_t ns, const CommandInfo *info) {
+    const auto add = [&](StageCost &s) {
+        s.ns += ns;
+        ++s.count;
+        if (info) s.shapes += info->values[0], s.tiles += info->values[1];
+    };
+    add(g_stage_kind[c.pipeline]);
+    if (c.pipeline != kRaster || !info) return;
+    static const char *const kShape[4] = {"triangles", "sprites", "lines", "points"}, *const kTwo[3] = {"cut-down", "plain memory", "two passes"};
+    const std::uint32_t *v = info->values, flags = v[6];  // note_raster's: the first shape and the first setup stand for the batch
+    char name[160];
+    std::snprintf(name, sizeof name, "%s, %s%s%s, frame %02x%s, %s", kShape[v[4] & 3u], v[7] ? "textured" : "plain", flags & 8u ? ", blended" : "",
+                  flags & 512u ? flags & 32u ? ", depth test" : ", depth test and write" : "", v[5] & 0xFFu, v[3] ? ", reads a copy" : "",
+                  c.mip ? "mipmap program" : is_two(c, pipeline_of(c)) ? kTwo[g_two_now] : c.once || c.lite ? "cut-down" : "whole program");
+    add(g_stage_raster[name]);
+}
+
+// The end of a submit: whether the next one's steps are timed, and the lines once two refreshes were.
+void stages_turn() {
+    if (!g_stages_every || !g_timestamps || g_live) return;  // with the card path the steps of one submit are not all in the command list
+    const std::uint64_t now = frame_count();
+    if (!g_stages_now) {
+        if (now < g_stages_next) return;
+        g_stages_from = now;
+        g_stages_now = true;
+        return;
+    }
+    if (now < g_stages_from + 2) return;
+    g_stages_now = false;
+    g_stages_next = now + g_stages_every;
+    const double n = static_cast<double>(now - g_stages_from) * 1e6;
+    std::uint64_t all = 0;
+    std::string line;
+    char part[256];
+    std::vector<int> kinds;
+    for (int k = 0; k < kPipelines; ++k)
+        if (g_stage_kind[k].count) all += g_stage_kind[k].ns, kinds.push_back(k);
+    std::sort(kinds.begin(), kinds.end(), [](int a, int b) { return g_stage_kind[a].ns > g_stage_kind[b].ns; });
+    for (int k : kinds) {
+        std::snprintf(part, sizeof part, "%s %s %.2f (%.1f)", line.empty() ? "" : ",", kEntryPoints[k], static_cast<double>(g_stage_kind[k].ns) / n, static_cast<double>(g_stage_kind[k].count) * 1e6 / n);
+        line += part;
+    }
+    std::fprintf(stderr, "[chip] frame %llu: %.2f ms per refresh, step by step, ms and how many:%s\n", static_cast<unsigned long long>(now), static_cast<double>(all) / n, line.c_str());
+    std::vector<std::pair<std::string, StageCost>> rows(g_stage_raster.begin(), g_stage_raster.end());
+    std::sort(rows.begin(), rows.end(), [](const auto &a, const auto &b) { return a.second.ns > b.second.ns; });
+    for (std::size_t i = 0; i < rows.size() && i < 8; ++i) {
+        const StageCost &s = rows[i].second;
+        std::fprintf(stderr, "[chip]   %.2f ms, %.1f batches, %.0f shapes, %.0f tiles: %s\n", static_cast<double>(s.ns) / n, static_cast<double>(s.count) * 1e6 / n, static_cast<double>(s.shapes) * 1e6 / n,
+                     static_cast<double>(s.tiles) * 1e6 / n, rows[i].first.c_str());
+    }
+    for (StageCost &s : g_stage_kind) s = {};
+    g_stage_raster.clear();
+}
+
+void profile_submit(bool in_file) {
     constexpr std::uint32_t kMax = 2048;
     if (!g_profile_queries) {
         WGPUQuerySetDescriptor qd = WGPU_QUERY_SET_DESCRIPTOR_INIT;
@@ -6758,9 +6829,10 @@ void profile_submit() {
         WGPUComputePassDescriptor cd = WGPU_COMPUTE_PASS_DESCRIPTOR_INIT;
         if (i < n) cd.timestampWrites = &writes;
         WGPUComputePassEncoder pass = wgpuCommandEncoderBeginComputePass(enc, &cd);
-        wgpuComputePassEncoderSetPipeline(pass, pipeline_of(c));
+        const WGPUComputePipeline program = pipeline_of(c);
+        wgpuComputePassEncoderSetPipeline(pass, program);
         const std::uint32_t offset = c.param * kParamStride;
-        wgpuComputePassEncoderSetBindGroup(pass, 0, g_group, 1, &offset);
+        wgpuComputePassEncoderSetBindGroup(pass, 0, is_two(c, program) ? g_two_group : g_group, 1, &offset);
         wgpuComputePassEncoderDispatchWorkgroups(pass, c.x, c.y, 1);
         wgpuComputePassEncoderEnd(pass);
         wgpuComputePassEncoderRelease(pass);
@@ -6785,8 +6857,11 @@ void profile_submit() {
         std::size_t info = 0;
         for (std::uint32_t i = 0; t && i < n; ++i) {
             while (info < g_command_info.size() && g_command_info[info].index < i) ++info;
+            const std::uint64_t ns = t[i * 2 + 1] > t[i * 2] ? t[i * 2 + 1] - t[i * 2] : 0;
+            if (g_stages_now) note_stage(g_commands[i], ns, info < g_command_info.size() && g_command_info[info].index == i ? &g_command_info[info] : nullptr);
+            if (!in_file) continue;
             std::fprintf(g_profile_out, "%llu %u %s %llu %u %u", static_cast<unsigned long long>(frame_count()), i, kEntryPoints[g_commands[i].pipeline],
-                         static_cast<unsigned long long>(t[i * 2 + 1] > t[i * 2] ? t[i * 2 + 1] - t[i * 2] : 0), g_commands[i].x, g_commands[i].y);
+                         static_cast<unsigned long long>(ns), g_commands[i].x, g_commands[i].y);
             if (info < g_command_info.size() && g_command_info[info].index == i)
                 for (std::uint32_t v : g_command_info[info].values) std::fprintf(g_profile_out, " %u", v);
             std::fprintf(g_profile_out, "\n");
@@ -6897,10 +6972,23 @@ void submit(WGPUTextureView present_view = nullptr) {
     finish_tiles(true);  // the helper's lists go into the arena before it is measured, copied or uploaded
     place_shapes();
     if (g_bench.capturing) bench_capture();
-    if (g_profile_out && !present_view && g_timestamps && frame_count() >= g_profile_from && frame_count() < g_profile_to) {
+    // Dawn answers a program that does not compile with one that draws nothing, and says so through on_error alone. So after any complaint the
+    // second set is not used again: the first one is known to draw.
+    if (g_two_group && g_errors.load(std::memory_order_relaxed) != g_two_errors && g_raster_cut_ready.load(std::memory_order_acquire) && (g_two.load() || g_two_turns)) {
+        g_two_turns = false;
+        g_two = 0;
+        std::fprintf(stderr, "[gpu] the graphics library complained: the second set of draw programs is not used (PS2_RASTER_TWO=0)\n");
+    }
+    g_two_now = g_two_group ? g_two.load(std::memory_order_relaxed) : 0;
+    const bool to_file = g_profile_out && !present_view && g_timestamps && frame_count() >= g_profile_from && frame_count() < g_profile_to;
+    if ((to_file || g_stages_now) && !(g_live && hw::live_pending()) && !g_commands.empty()) {
         write_blit();
-        profile_submit();
-        return;
+        profile_submit(to_file);
+        g_chip_time.missed();  // the gauge takes the next submit for this one too
+        if (!present_view) {
+            stages_turn();
+            return;
+        }
     }
     ensure_capacity();
     const bool card_work = g_live && hw::live_pending();
@@ -6956,14 +7044,6 @@ void submit(WGPUTextureView present_view = nullptr) {
         pass = wgpuCommandEncoderBeginComputePass(enc, &cd);
     }
     WGPUComputePipeline current = nullptr;  // the program itself, not its kind: a kind can have several (pipeline_of)
-    // Dawn answers a program that does not compile with one that draws nothing, and says so through on_error alone. So after any complaint the
-    // second set is not used again: the first one is known to draw.
-    if (g_two_group && g_errors.load(std::memory_order_relaxed) != g_two_errors && g_raster_cut_ready.load(std::memory_order_acquire) && (g_two.load() || g_two_turns)) {
-        g_two_turns = false;
-        g_two = 0;
-        std::fprintf(stderr, "[gpu] the graphics library complained: the second set of draw programs is not used (PS2_RASTER_TWO=0)\n");
-    }
-    g_two_now = g_two_group ? g_two.load(std::memory_order_relaxed) : 0;
     ++g_submits;
     ++g_total_passes;
     static const unsigned skip = [] {  // PS2_GPU_SKIP=raster,snapshot: leave these kinds of work out (the picture is wrong; only to see what they cost)
@@ -7113,6 +7193,7 @@ void submit(WGPUTextureView present_view = nullptr) {
     g_shapes.restart();
     g_decoded_used = 0;
     g_clut_loads = 0;
+    stages_turn();
 }
 
 bool readback_log_enabled() {
@@ -8222,7 +8303,11 @@ static bool open_backend([[maybe_unused]] std::uint32_t backends, const char *na
     toggles.chain.sType = WGPUSType_DawnTogglesDescriptor;
     toggles.enabledToggleCount = switches.count;
     toggles.enabledToggles = switches.on;
-    if (switches.count) dd.nextInChain = &toggles.chain;
+    // Dawn rounds the chip's times to about 0.07 ms, which is as long as many a step. Only our own log reads them, so it may have them exact.
+    static const char *const kExactTimes[1] = {"timestamp_quantization"};
+    toggles.disabledToggleCount = 1;
+    toggles.disabledToggles = kExactTimes;
+    dd.nextInChain = &toggles.chain;
     std::fprintf(stderr, "[gpu] Dawn switches:%s%s%s\n", switches.count > 0 ? " " : " none", switches.count > 0 ? switches.on[0] : "", switches.count > 1 ? (std::string(" ") + switches.on[1]).c_str() : "");
 #endif
     bool device_done = false;
@@ -8339,6 +8424,10 @@ bool init(Mode m) {
         }
     }
 #ifndef PS2_DEKO
+    if (const std::string every = os::env("PS2_GPU_STAGES"); !every.empty()) g_stages_every = std::strtoull(every.c_str(), nullptr, 10);
+#ifdef __ANDROID__
+    else if (const std::string log = os::env("PS2_FRAME_TIMER"); !log.empty() && log != "0") g_stages_every = 1200;
+#endif
     if (const std::string spec = os::env("PS2_GPU_BENCH"); !spec.empty()) {
         unsigned long long at = 0, reps = 20;
         if (std::sscanf(spec.c_str(), "%llu,%llu", &at, &reps) >= 1 && at > 1) {
@@ -8436,9 +8525,9 @@ bool init(Mode m) {
     pld.bindGroupLayouts = &g_layout;
     g_pipeline_layout = wgpuDeviceCreatePipelineLayout(g_device, &pld);
 #ifdef __ANDROID__
-    // With the speed log on and nothing asked for, all three take turns, so one walk says which is fastest on that phone. (For as long as
-    // that is not known. Once it is, the fastest is what a phone gets, log or not.)
-    const std::string two_asked = !os::env("PS2_RASTER_TWO").empty() ? os::env("PS2_RASTER_TWO") : os::env("PS2_FRAME_TIMER").empty() || os::env("PS2_FRAME_TIMER") == "0" ? "2" : "ab";
+    // On an Adreno 830 at 2x (CTTR's park, 128 blocks of the speed log) "two passes" took 74 % of the chip time of the first set in like scenes,
+    // "plain memory" 89 %. PS2_RASTER_TWO=ab has all three take turns again, for another phone.
+    const std::string two_asked = os::env("PS2_RASTER_TWO").empty() ? "2" : os::env("PS2_RASTER_TWO");
 #else
     const std::string two_asked = os::env("PS2_RASTER_TWO");  // off: measured nowhere but on software drivers, where it is the faster one above 1x
 #endif
