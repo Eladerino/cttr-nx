@@ -62,6 +62,11 @@ int main() {
     const Run flick = swipe(1.2, 8, 2, 2, 0, 0.25, true);
     check(flick.turned > 10 && flick.after <= 24, "a flick is a quick turn that ends: " + std::to_string(flick.turned) + " and " + std::to_string(flick.after));
 
+    // A thumb's quick short swipe, a quarter of the screen's height in a fifth of a second, lifted at once.
+    const Run quick = swipe(0.25, 12, 2, 2, 0, 0.25, true);
+    check(quick.turned > 0.25 * SwipeTurn::kTurn * 0.85, "a quick swipe turns by nearly all of its length: " + std::to_string(quick.turned) + " of " + std::to_string(0.25 * SwipeTurn::kTurn));
+    check(quick.after <= 20, "and ends a third of a second after the lift at most: " + std::to_string(quick.after));
+
     SwipeTurn s;
     double x = 0, y = 0;
     s.moved(0.3, 0, 1);
@@ -84,6 +89,9 @@ int main() {
     s.stop();
     s.moved(0.02, 0, 2.4);
     check(slow <= SwipeTurn::kMost && near(s.owed_x() / a, 4, 1e-9), "the Swipe speed row");
+    SwipeTurn t;
+    t.moved(1.0, 0, 1);
+    check(near(t.asked(), SwipeTurn::kTurn, 1e-9) && near(t.dropped(), SwipeTurn::kTurn - SwipeTurn::kMost, 1e-9), "what the stick cannot do is counted");
     std::printf("camera swipe: %d checks, %d failed\n", checks, failed);
     return failed ? 1 : 0;
 }

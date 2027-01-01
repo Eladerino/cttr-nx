@@ -1130,6 +1130,12 @@ void poll_port(int port) {
                 turn.moved((g_keys.right_invert & 1) ? -by_x : by_x, (g_keys.right_invert & 2) ? -by_y : by_y,
                            kSpeed[touch_settings::clamped(touch_settings::kSwipeSpeed, g_keys.touch_more[touch_settings::kSwipeSpeed])]);
             if (!t.swipe_held) turn.lifted();
+            // Now and then, for the next tuning: how much of what the swipes asked for the game's stick was too slow to do.
+            static bool was_held = false;
+            static int swipes = 0;
+            if (was_held && !t.swipe_held && ++swipes % 25 == 0)
+                std::fprintf(stderr, "[touch] %d camera swipes so far: they asked for %.0f refreshes of a full push, %.0f of them let go (the stick's top speed)\n", swipes, turn.asked(), turn.dropped());
+            was_held = t.swipe_held;
             double x = 0, y = 0;
             turn.push(ps2::frames_run(), kLeast, x, y);
             const auto byte = [](double v) { return static_cast<std::uint8_t>(std::clamp(static_cast<int>(std::lround(v * 127.5 + 127.5)), 0, 255)); };
