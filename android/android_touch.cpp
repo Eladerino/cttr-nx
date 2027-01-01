@@ -119,7 +119,7 @@ JNIEXPORT void JNICALL Java_org_cttrnx_test_CttrActivity_nativeSetTouchState(JNI
 }
 
 // CttrActivity.nativeSetTouchSwipe: the right-side drag's finger place, in
-// screen heights (Right side: Swipe), and whether a drag is down at all.
+// screen heights (Touch camera: Swipe), and whether a drag is down at all.
 // Its movement is added to the travel here, on the app's one UI thread, so
 // every event counts and a finger landing somewhere else counts for nothing.
 JNIEXPORT void JNICALL Java_org_cttrnx_test_CttrActivity_nativeSetTouchSwipe(JNIEnv *, jclass, jfloat sx, jfloat sy, jboolean held) {

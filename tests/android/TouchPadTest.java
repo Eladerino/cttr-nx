@@ -206,10 +206,56 @@ public final class TouchPadTest {
         final Rig r = new Rig(s);
         r.down(1, s[0] * 0.55f, s[1] * 0.45f);
         check(r.pad.swipeHeld() && r.pad.buttons(NOW) == 0, "a swipe on the right");
-        r.to(1, s[0] * 0.6f, s[1] * 0.45f);
-        check(Math.abs(r.pad.swipePosX() - s[0] * 0.6f / s[1]) < 0.001f && Math.abs(r.pad.swipePosY() - 0.45f) < 0.001f, "reports where the finger is, in screen heights both ways");
+        r.to(1, s[0] * 0.6f, s[1] * 0.40f);
+        check(Math.abs(r.pad.swipePosX() - s[0] * 0.05f / s[1]) < 0.001f && Math.abs(r.pad.swipePosY() + 0.05f) < 0.001f, "reports how far the finger went, in screen heights both ways");
         check(!r.pad.held(PadModel.STICK) && !r.pad.held(PadModel.RSTICK), "and holds no stick");
         r.up(1);
+        check(!r.pad.swipeHeld(), "lifted");
+
+        // All the glass: whatever is under no button and not in the stick's area turns the camera, and nothing else does.
+        int camera = 0, stick = 0, left = 0;
+        for (int gx = 1; gx < 40; ++gx)
+            for (int gy = 1; gy < 20; ++gy) {
+                final float x = s[0] * gx / 40f, y = s[1] * gy / 20f;
+                r.down(1, x, y);
+                boolean control = r.pad.held(PadModel.STICK);
+                if (control) ++stick;
+                for (int c = 0; c < PadModel.COUNT; ++c) {
+                    if (c == PadModel.STICK || c == PadModel.RSTICK || !r.pad.shown(c)) continue;
+                    final float rx = Math.max(r.pad.halfW(c) * PadModel.HIT_GROW, PadModel.HIT_LEAST_DP * r.dp), ry = Math.max(r.pad.halfH(c) * PadModel.HIT_GROW, PadModel.HIT_LEAST_DP * r.dp);
+                    if (Math.hypot((x - r.pad.x(c)) / rx, (y - r.pad.y(c)) / ry) <= 1.0) control = true;
+                }
+                check(r.pad.swipeHeld() != control, "the camera or a control, never neither: " + gx + "," + gy);
+                if (r.pad.swipeHeld()) {
+                    ++camera;
+                    if (x < s[0] / 2f) ++left;
+                }
+                r.up(1);
+            }
+        check(camera > 0 && left > 0 && stick > 0, "both sides of the screen have some: " + camera + ", " + left + " on the left, the stick " + stick);
+
+        // The stick's area stays the stick's, a second finger there too.
+        r.down(1, s[0] * 0.3f, s[1] * 0.62f);
+        check(r.pad.held(PadModel.STICK) && !r.pad.swipeHeld(), "the stick");
+        r.down(2, s[0] * 0.36f, s[1] * 0.40f);
+        check(!r.pad.swipeHeld(), "a second finger by it turns nothing");
+        r.down(3, s[0] * 0.5f, s[1] * 0.3f);
+        check(r.pad.swipeHeld() && r.pad.held(PadModel.STICK), "walking and looking at once");
+        // The newest finger turns; an older one that rests or trembles does not, and has it back when the newer one lifts.
+        final float at = r.pad.swipePosX();
+        r.down(4, s[0] * 0.55f, s[1] * 0.45f);
+        r.to(3, s[0] * 0.52f, s[1] * 0.3f);
+        check(r.pad.swipePosX() == at, "the older finger waits");
+        r.to(4, s[0] * 0.6f, s[1] * 0.45f);
+        check(Math.abs(r.pad.swipePosX() - at - s[0] * 0.05f / s[1]) < 0.001f, "the newest turns, with no jump from the one before");
+        r.up(4);
+        check(r.pad.swipeHeld(), "the older one has it again");
+        r.to(3, s[0] * 0.51f, s[1] * 0.3f);
+        check(Math.abs(r.pad.swipePosX() - at - s[0] * 0.04f / s[1]) < 0.001f, "from where it is now");
+        r.up(3);
+        r.up(2);
+        r.up(1);
+        check(!r.pad.swipeHeld(), "all lifted");
         r.pad.setRightMode(PadModel.RIGHT_OFF);
         r.down(1, s[0] * 0.55f, s[1] * 0.45f);
         check(!r.pad.swipeHeld(), "Off: nothing");

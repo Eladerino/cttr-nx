@@ -93,7 +93,7 @@ final class TouchPadView extends View implements PadModel.Out {
         invalidate();
     }
 
-    /** What the screen's right side does (the native menu's Right side row). */
+    /** What the screen's right side does (the native menu's Touch camera row). */
     void setRightMode(int mode) {
         model.setRightMode(mode);
         changed();

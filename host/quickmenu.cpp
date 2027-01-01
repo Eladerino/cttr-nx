@@ -1157,7 +1157,7 @@ std::string entry_label(Command c, const Values &v, bool quit_armed) {
     case Command::gpu_clock: return tr("GPU clock", "Reloj de GPU");
     case Command::prompts: return kAndroid ? tr("Button prompts", "Iconos de botones") : tr("Switch button prompts", "Iconos de botones de Switch");
     case Command::touch_on: return tr("Touch controls", "Controles táctiles");
-    case Command::touch_right: return tr("Right side", "Lado derecho");
+    case Command::touch_right: return tr("Touch camera", "Cámara táctil");
     case Command::touch_opacity: return tr("Pad opacity", "Opacidad del mando");
     case Command::touch_edit: return tr("Edit layout", "Editar disposición");
     case Command::touch_area: return tr("Stick area", "Zona del stick");
@@ -1425,7 +1425,7 @@ std::string help_text(Command c) {
     case Command::prompts: return tr("Shows Switch buttons in the game's own menus. Off brings back the PlayStation ones.", "Muestra botones de Switch en los menús del juego. Sin esto vuelven los de PlayStation.");
     case Command::rumble: return tr("Controller vibration when the game asks for it. Applies at once.", "La vibración del mando cuando el juego la pide. Se aplica al momento.");
     case Command::touch_on: return tr("The on-screen pad. Auto puts it away while a controller is connected, Always keeps it. The menu button stays even with Off.", "El mando en pantalla. Auto lo guarda mientras hay un mando conectado, Siempre lo deja. El botón de menú se queda incluso con No.");
-    case Command::touch_right: return tr("What a finger on the screen's right side does. Swipe: the camera turns as far as your finger moves. Stick: a right stick starts where your thumb lands. Off: nothing. Applies at once.", "Qué hace un dedo en el lado derecho de la pantalla. Deslizar: la cámara gira tanto como se mueve tu dedo. Stick: un stick derecho empieza donde cae tu pulgar. No: nada. Se aplica al momento.");
+    case Command::touch_right: return tr("How a finger turns the camera. Swipe: slide anywhere but on a button or where the stick starts. Stick: a right stick starts where your thumb lands on the right side. Off: not at all. Applies at once.", "Cómo gira la cámara un dedo. Deslizar: en cualquier sitio menos en un botón o donde empieza el stick. Stick: un stick derecho empieza donde cae tu pulgar en el lado derecho. No: nada. Se aplica al momento.");
     case Command::touch_opacity: return tr("How solid the on-screen pad is drawn. Lower lets more of the game show through it. Applies at once.", "Cuán sólido se dibuja el mando en pantalla. Más bajo deja ver más el juego a través de él. Se aplica al momento.");
     case Command::touch_edit: return tr("Move and size the on-screen buttons. The menu closes and the pad's own tools open over the game; Done there brings the game back.", "Mueve y ajusta los botones en pantalla. El menú se cierra y se abren las herramientas del mando sobre el juego; Hecho ahí devuelve el juego.");
     case Command::share_logs: return tr("Packs the logs of the last three runs and opens the phone's share sheet. They hold what the game did, nothing of the game itself.", "Reúne los registros de las tres últimas partidas y abre el menú de compartir del teléfono. Dicen qué hizo el juego, nada del juego en sí.");
@@ -1439,7 +1439,7 @@ std::string help_text(Command c) {
     case Command::touch_stick_size: return tr("How large the stick is, and so how far your thumb travels to push it fully.", "El tamaño del stick, y con él cuánto se mueve el pulgar para empujarlo del todo.");
     case Command::touch_follow: return tr("The stick trails a thumb that slides past its edge, so turning back is always a short push.", "El stick sigue al pulgar que pasa de su borde, así volver siempre es un empuje corto.");
     case Command::touch_hide: return tr("The stick is drawn only while your thumb is on it.", "El stick se dibuja solo mientras el pulgar está encima.");
-    case Command::touch_swipe_speed: return tr("How far the camera turns for a swipe on the right side.", "Cuánto gira la cámara al deslizar en el lado derecho.");
+    case Command::touch_swipe_speed: return tr("How far the camera turns for a swipe.", "Cuánto gira la cámara al deslizar.");
     case Command::touch_tilt: return tr("Turn the phone like a steering wheel to steer. Gentle needs a bigger turn, Quick a smaller one. The stick still works, and wins. On foot, hold the phone level.", "Gira el teléfono como un volante para dirigir. Suave pide un giro mayor, Rápido uno menor. El stick sigue funcionando y manda. A pie, mantén el teléfono recto.");
     case Command::deadzone: return tr("How far a controller's stick can drift from the middle before it counts as moved. Raise it if the car or the menu creeps on its own.", "Cuánto puede desviarse un stick antes de contar como movido. Súbelo si el coche o el menú se mueven solos.");
     case Command::change_keys: return tr("Choose the keys and buttons for each of the controller's buttons.", "Elige las teclas y botones para cada botón del mando.");
