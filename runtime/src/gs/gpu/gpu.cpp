@@ -8067,6 +8067,9 @@ static bool open_backend([[maybe_unused]] std::uint32_t backends, const char *na
     id.nextInChain = &extras.chain;
     g_instance = wgpuCreateInstance(&id);
 #endif
+#ifdef PS2_WGPU_DAWN
+    g_poll_instance = g_instance;  // whose events every wait hands over (wgpu_compat.hpp)
+#endif
     if (!g_instance) {
         std::fprintf(stderr, "[gpu] %s: no instance\n", name);
         return false;
@@ -8075,6 +8078,9 @@ static bool open_backend([[maybe_unused]] std::uint32_t backends, const char *na
     const auto give_up = [&] {
         if (g_device) wgpuDeviceRelease(g_device);
         if (adapter) wgpuAdapterRelease(adapter);
+#ifdef PS2_WGPU_DAWN
+        g_poll_instance = nullptr;
+#endif
         wgpuInstanceRelease(g_instance);
         g_device = nullptr;
         g_instance = nullptr;
