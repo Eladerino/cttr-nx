@@ -1,6 +1,7 @@
 #include "gpu.hpp"
 #include "hwdraw.hpp"
 #include "overlay.hpp"
+#include "repeat.hpp"
 #include "setup.hpp"
 #include "tiles.hpp"
 #include "ps2/hitch.hpp"
@@ -141,10 +142,20 @@ std::uint32_t field_base(std::uint32_t field) { return g_copy_words + (field & 1
 bool g_timestamps = false;
 std::uint32_t g_vendor_id = 0;  // PCI vendor id of the chosen adapter (0x8086 Intel), 0 when unknown
 #ifndef PS2_DEKO
+// A ring of timed submits: each has its two queries and its own buffer to read them from, so a submit is measured while the ones before
+// are still on their way back.
+constexpr std::uint32_t kTimed = 8;
+enum class Timed : std::uint8_t { kFree, kWaiting, kReady, kFailed };
 WGPUQuerySet g_queries = nullptr;
-WGPUBuffer g_query_resolve = nullptr, g_query_read = nullptr;
+WGPUBuffer g_query_resolve = nullptr, g_query_read[kTimed] = {};
+Timed g_timed[kTimed] = {};
+std::uint32_t g_timed_next = 0, g_timed_oldest = 0;
+ChipTime g_chip_time;
 #endif
-bool g_query_pending = false, g_query_ready = false;
+Repeats g_repeats;
+std::uint32_t g_overlay_version = 0;  // the panel over the picture changed (set_overlay)
+std::uint64_t g_repeats_left_out = 0;
+[[maybe_unused]] std::uint64_t g_surface_generation = 0;  // bumped at every successful surface (re)creation
 std::uint64_t g_measured_ns = 0, g_measured = 0, g_total_passes = 0;
 #ifdef PS2_DEKO
 // The deko3d backend's device state. The painter's buffers keep the names
@@ -567,6 +578,7 @@ struct Job {
     WGPUTexture texture = nullptr;  // present this surface texture after the submit (with its view)
     WGPUTextureView view = nullptr;
     WGPUBuffer data = nullptr, params = nullptr;
+    std::uint32_t timed = 0;  // the measurement's place in the ring
     bool measure = false, writes = false;  // writes: the job writes the arena, shape and parameter records first
     bool blit = false;                     // and before them present()'s picture parameters
     std::uint32_t blit_words[8] = {};
@@ -1145,6 +1157,7 @@ Range pages(std::uint32_t bp, std::uint32_t bw, std::uint32_t psm, int x0, int y
 }
 
 void mark_rendered(const Range &r) {
+    g_repeats.wrote(r.lo, r.hi);
     for (std::uint64_t at = r.lo; at < r.hi; at += 8192) g_rendered[(at >> 13) & 511u] = true;
 }
 
@@ -1265,6 +1278,7 @@ template <typename Fn> void for_cells(const std::uint32_t *f, std::uint32_t x0, 
 }
 
 void everything_fresh() {
+    g_repeats.wrote(0, kMemorySize);
     stamp_pages(Range{0, kMemorySize}, false);
     for (auto &s : g_id.slot)
         for (auto &g : s) g = fresh_id();
@@ -1958,6 +1972,9 @@ void flush_batch() {
         const hw::LiveBatch lb{b.prims.data(), prims, b.setups.data(), static_cast<std::uint32_t>(b.setups.size() / kSetupWords), b.fbp, b.fbw, b.fpsm, b.zbp, b.zpsm, b.zte, b.zwrite,
                                b.minx, b.miny, b.maxx, b.maxy, reinterpret_cast<const std::uint64_t *>(g_batch_reads.data()), static_cast<std::uint32_t>(g_batch_reads.size()), frame_count()};
         hw::pal_write(b.fbp, b.fbw, b.fpsm, b.minx, b.miny, b.maxx, b.maxy);  // the palette record sees what this batch overwrites
+        const Range drawn = pages(b.fbp, b.fbw, b.fpsm, b.minx, b.miny, b.maxx, b.maxy), depth = b.zwrite ? pages(b.zbp, b.fbw, b.zpsm, b.minx, b.miny, b.maxx, b.maxy) : Range{};
+        g_repeats.wrote(drawn.lo, drawn.hi);  // whoever draws the batch
+        g_repeats.wrote(depth.lo, depth.hi);
         if (b.zwrite) hw::pal_write(b.zbp, b.fbw, b.zpsm, b.minx, b.miny, b.maxx, b.maxy);
 #ifdef PS2_DEKO
         // A card batch reads the painter's decoded textures (one read a tap instead of the swizzle walk): the decodes are planned and
@@ -2203,6 +2220,7 @@ void queue_pre(const PreOp &op) {
     g_why = op.clut ? kWhyClut : kWhyUpload;
     if (batch_conflict(op.range, op.clut)) emit_all();
     g_why = kWhyFlush;
+    if (!op.clut) g_repeats.wrote(op.range.lo, op.range.hi);
     g_pre.push_back(op);
 }
 
@@ -2328,9 +2346,34 @@ void wait_until(const bool &flag) {
     while (!flag) pump();
 }
 
-void query_mapped(WGPUMapAsyncStatus status, WGPUStringView, void *, void *) {
-    if (status == WGPUMapAsyncStatus_Success) g_query_ready = true;
-    else g_query_pending = false;
+void query_mapped(WGPUMapAsyncStatus status, WGPUStringView, void *slot, void *) {
+    *static_cast<Timed *>(slot) = status == WGPUMapAsyncStatus_Success ? Timed::kReady : Timed::kFailed;
+}
+void map_query(std::uint32_t slot) {
+    WGPUBufferMapCallbackInfo cb = WGPU_BUFFER_MAP_CALLBACK_INFO_INIT;
+    cb.mode = WGPUCallbackMode_AllowProcessEvents;
+    cb.callback = query_mapped;
+    cb.userdata1 = &g_timed[slot];
+    wgpuBufferMapAsync(g_query_read[slot], WGPUMapMode_Read, 0, 16, cb);
+}
+// The finished measurements, oldest first (ChipTime wants them in the order of the submits).
+void read_queries() {
+    while (g_timed_oldest != g_timed_next) {
+        const std::uint32_t slot = g_timed_oldest % kTimed;
+        if (g_timed[slot] == Timed::kWaiting) return;
+        if (g_timed[slot] == Timed::kReady) {
+            if (const void *mapped = wgpuBufferGetConstMappedRange(g_query_read[slot], 0, 16)) {
+                std::uint64_t t[2];
+                std::memcpy(t, mapped, sizeof t);
+                g_chip_time.result(t[0], t[1]);
+            }
+            wgpuBufferUnmap(g_query_read[slot]);
+        } else {
+            g_chip_time.missed();
+        }
+        g_timed[slot] = Timed::kFree;
+        ++g_timed_oldest;
+    }
 }
 
 namespace post {
@@ -2354,10 +2397,7 @@ void run(Job &j) {
     wgpuCommandBufferRelease(cmd);
     wgpuCommandEncoderRelease(j.enc);
     if (j.measure) {
-        WGPUBufferMapCallbackInfo cb = WGPU_BUFFER_MAP_CALLBACK_INFO_INIT;
-        cb.mode = WGPUCallbackMode_AllowProcessEvents;
-        cb.callback = query_mapped;
-        wgpuBufferMapAsync(g_query_read, WGPUMapMode_Read, 0, 16, cb);
+        map_query(j.timed);
     }
     wgpuDevicePoll(g_device, false, nullptr);
     if (j.view) {
@@ -6841,26 +6881,18 @@ void submit(WGPUTextureView present_view = nullptr) {
         upload_data();
         wt::write(g_queue, g_params, 0, g_param_records.data(), g_param_records.size() * kParamStride);
     }
-    if (g_query_ready) {
+    if (g_timestamps) {
         wt::Scope s(wt::kCopy);
-        const void *mapped = wgpuBufferGetConstMappedRange(g_query_read, 0, 16);
-        if (mapped) {
-            std::uint64_t t[2];
-            std::memcpy(t, mapped, sizeof t);
-            if (t[1] > t[0]) {
-                g_measured_ns += t[1] - t[0];
-                ++g_measured;
-            }
-        }
-        wgpuBufferUnmap(g_query_read);
-        g_query_ready = g_query_pending = false;
+        read_queries();
     }
-    const bool measure = g_timestamps && !g_query_pending
+    const std::uint32_t timed = g_timed_next % kTimed;
+    const bool measure = g_timestamps && g_timed[timed] == Timed::kFree && g_timed_next - g_timed_oldest < kTimed
 #ifdef PS2_WGPU_DAWN
         && ps2::frame_timer::g_on  // Dawn turns the chip's ticks into time with a pass of its own in every submit that asks: only for the log that shows it
 #endif
         ;
     if (wt::g_on) ++wt::g_submits;
+    if (!measure && g_timestamps) g_chip_time.missed();
     WGPUCommandEncoder enc;
     {
         wt::Scope s(wt::kEncoder);
@@ -6868,8 +6900,8 @@ void submit(WGPUTextureView present_view = nullptr) {
     }
     WGPUPassTimestampWrites writes = WGPU_PASS_TIMESTAMP_WRITES_INIT;
     writes.querySet = g_queries;
-    writes.beginningOfPassWriteIndex = 0;
-    writes.endOfPassWriteIndex = 1;
+    writes.beginningOfPassWriteIndex = timed * 2;
+    writes.endOfPassWriteIndex = timed * 2 + 1;
     WGPUComputePassDescriptor cd = WGPU_COMPUTE_PASS_DESCRIPTOR_INIT;
     if (measure) cd.timestampWrites = &writes;
     // With the card's work in between the submit is several passes: the first notes the start, and an empty one after the last the end.
@@ -6921,14 +6953,16 @@ void submit(WGPUTextureView present_view = nullptr) {
     }
     if (measure && card_work) {
         writes.beginningOfPassWriteIndex = WGPU_QUERY_SET_INDEX_UNDEFINED;
-        writes.endOfPassWriteIndex = 1;
+        writes.endOfPassWriteIndex = timed * 2 + 1;
         WGPUComputePassEncoder last = wgpuCommandEncoderBeginComputePass(enc, &cd);
         wgpuComputePassEncoderEnd(last);
         wgpuComputePassEncoderRelease(last);
     }
     if (measure) {
-        wgpuCommandEncoderResolveQuerySet(enc, g_queries, 0, 2, g_query_resolve, 0);
-        wgpuCommandEncoderCopyBufferToBuffer(enc, g_query_resolve, 0, g_query_read, 0, 16);
+        wgpuCommandEncoderResolveQuerySet(enc, g_queries, timed * 2, 2, g_query_resolve, 0);
+        wgpuCommandEncoderCopyBufferToBuffer(enc, g_query_resolve, 0, g_query_read[timed], 0, 16);
+        g_timed[timed] = Timed::kWaiting;
+        ++g_timed_next;
     }
     if (present_view) {
         wt::Scope s(wt::kRenderPass);
@@ -6963,6 +6997,7 @@ void submit(WGPUTextureView present_view = nullptr) {
         post::Job &j = post::slot();
         j.enc = enc;
         j.measure = measure;
+        j.timed = timed;
         j.data = g_data;
         j.params = g_params;
         if (present_view) j.view = present_view, j.texture = post::g_present_texture;
@@ -6983,7 +7018,6 @@ void submit(WGPUTextureView present_view = nullptr) {
             g_shapes.begin = 0;
         }
         }
-        if (measure) g_query_pending = true;
         post::go();
         post::g_presented_async = present_view != nullptr;
     } else {
@@ -7009,11 +7043,7 @@ void submit(WGPUTextureView present_view = nullptr) {
     hw::memlog_tick(g_instance, g_queue, frame_count());  // PS2_GPU_HW_MEMLOG=<n>
     if (measure) {
         wt::Scope s(wt::kCopy);
-        g_query_pending = true;
-        WGPUBufferMapCallbackInfo cb = WGPU_BUFFER_MAP_CALLBACK_INFO_INIT;
-        cb.mode = WGPUCallbackMode_AllowProcessEvents;
-        cb.callback = query_mapped;
-        wgpuBufferMapAsync(g_query_read, WGPUMapMode_Read, 0, 16, cb);
+        map_query(timed);
     }
     {
         wt::Scope s(wt::kPoll);
@@ -8323,10 +8353,10 @@ bool init(Mode m) {
     if (g_timestamps) {
         WGPUQuerySetDescriptor qd = WGPU_QUERY_SET_DESCRIPTOR_INIT;
         qd.type = WGPUQueryType_Timestamp;
-        qd.count = 2;
+        qd.count = kTimed * 2;
         g_queries = wgpuDeviceCreateQuerySet(g_device, &qd);
         g_query_resolve = make_buffer(16, WGPUBufferUsage_QueryResolve | WGPUBufferUsage_CopySrc);
-        g_query_read = make_buffer(16, WGPUBufferUsage_MapRead | WGPUBufferUsage_CopyDst);
+        for (WGPUBuffer &b : g_query_read) b = make_buffer(16, WGPUBufferUsage_MapRead | WGPUBufferUsage_CopyDst);
     }
 
 #endif  // !PS2_DEKO
@@ -9605,7 +9635,6 @@ bool note_acquire(unsigned status, double ms) {
 void *g_surface_native = nullptr;        // the ANativeWindow the live surface was made from
 void *g_host_native = nullptr;           // the newest native window the host reported
 std::uint32_t g_host_width = 0, g_host_height = 0;  // and its size, for the remake's target
-std::uint64_t g_surface_generation = 0;  // bumped at every successful surface (re)creation
 bool g_surface_dead = false;             // the surface is gone (or its window was replaced)
 unsigned g_surface_retry = 0;            // presents to wait before the next remake attempt
 unsigned g_surface_backoff = 30;         // the wait after a failed remake, doubling to the cap
@@ -9828,6 +9857,39 @@ bool present(const DisplaySource &src) {
     return true;
 }
 #else
+// Does the screen show this picture already (repeat.hpp)? Asked once per refresh, with everything drawn so far flushed.
+bool picture_repeats(const DisplaySource &src) {
+    const DisplayOverlay &o = src.overlay;
+    const int rows = src.halved ? static_cast<int>((src.height + 1) / 2) : static_cast<int>(src.height);
+    const Range main = pages(src.fbp, src.fbw, src.psm, static_cast<int>(src.dbx), static_cast<int>(src.dby), static_cast<int>(src.dbx + src.width) - 1, static_cast<int>(src.dby) + rows - 1);
+    const Range second = o.active ? pages(o.fbp, o.fbw, o.psm, static_cast<int>(o.dbx), static_cast<int>(o.dby), static_cast<int>(o.dbx + o.width) - 1, static_cast<int>(o.dby + o.height) - 1) : Range{};
+    const PictureFit fit = fit_picture(static_cast<float>(g_surface_width), static_cast<float>(g_surface_height));
+    const auto tenth = [](float v) { return static_cast<std::uint32_t>(static_cast<std::int32_t>(v * 10.0f)); };
+    const bool blends = src.halved && !ps2::gs::weave_off();
+    const Repeats::Look look{src.fbp, src.fbw, src.psm, src.dbx, src.dby, src.width, src.height, src.halved ? 1u : 0u, blends ? 1u : 0u, g_scale,
+                             o.active ? 1u : 0u, o.fbp, o.fbw, o.psm, o.dbx, o.dby, static_cast<std::uint32_t>(o.x), static_cast<std::uint32_t>(o.y), o.width, o.height,
+                             g_surface_width, g_surface_height, static_cast<std::uint32_t>(g_surface_generation), ps2::video_options(), fit.lost, fit.full_w, fit.full_h,
+                             tenth(fit.x), tenth(fit.y), tenth(fit.w), tenth(fit.h), g_overlay_version};
+    return g_repeats.repeats(main.lo, main.hi, second.lo, second.hi, look, blends);
+}
+
+// PS2_PRESENT_REPEATS=1 hands every refresh to the screen, 0 only the ones with a new picture. 0 on Android, where a hand-over waits long;
+// elsewhere 1, as before.
+bool hand_over_repeats() {
+    static const bool all = [] {
+        const std::string v = os::env("PS2_PRESENT_REPEATS");
+#ifdef __ANDROID__
+        const bool def = false;
+#else
+        const bool def = true;
+#endif
+        const bool on = v.empty() ? def : v != "0";
+        if (on != def || !def) std::fprintf(stderr, "[gpu] refreshes without a new picture are %s\n", on ? "handed to the screen too" : "not handed to the screen again (PS2_PRESENT_REPEATS=1 hands over all)");
+        return on;
+    }();
+    return all;
+}
+
 bool present(const DisplaySource &src) {
 #ifdef __ANDROID__
     surface_poll();
@@ -9839,6 +9901,12 @@ bool present(const DisplaySource &src) {
     const double flush0 = log.flush, acquire0 = log.acquire, submit0 = log.submit, present0 = log.present;
     if (log.on) log.mark = PresentLog::Clock::now();
     flush_all();
+    if (g_surface && !hand_over_repeats() && picture_repeats(src)) {
+        submit();  // the chip goes on with what was drawn for the next picture
+        frame_timer::count(frame_timer::kRepeats);
+        ++g_repeats_left_out;
+        return true;
+    }
     if (log.on) log.lap(log.flush);
     const std::uint32_t current = field_base(g_field), previous = field_base(g_field + 1);
     const bool blend = src.halved && g_have_previous && g_last_width == src.width && g_last_height == src.height && !ps2::gs::weave_off();
@@ -9877,6 +9945,7 @@ bool present(const DisplaySource &src) {
     const bool reconfigure = note_acquire(st.status, acquire_ms);
     if (st.status != WGPUSurfaceGetCurrentTextureStatus_SuccessOptimal && st.status != WGPUSurfaceGetCurrentTextureStatus_SuccessSuboptimal) {
         if (st.texture) wgpuTextureRelease(st.texture);
+        g_repeats.lost();
         submit();  // the chip still gets the work; only the screen misses this picture
         if (reconfigure) {
 #ifdef __ANDROID__
@@ -9905,7 +9974,7 @@ bool present(const DisplaySource &src) {
         ps2::hitch::enter_present_stage("presenting the picture (wgpuSurfacePresent)");
         {
             wt::Scope s(wt::kPresent);
-            const frame_timer::Span span(frame_timer::kWaitScreen);
+            const frame_timer::Span span(frame_timer::kWaitHandOver);
             wgpuSurfacePresent(g_surface);
         }
 #endif
@@ -10069,6 +10138,7 @@ void set_overlay(const std::uint32_t *rgba, std::uint32_t width, std::uint32_t h
 void set_overlay(const std::uint32_t *rgba, std::uint32_t width, std::uint32_t height, std::uint32_t x, std::uint32_t y) {
     post::drain();
     if (!rgba || !width || !height || !g_surface) {
+        if (g_overlay.on) ++g_overlay_version;
         g_overlay.on = false;
         return;
     }
@@ -10099,6 +10169,7 @@ void set_overlay(const std::uint32_t *rgba, std::uint32_t width, std::uint32_t h
     g_overlay.y = y;
     g_overlay.width = width;
     g_overlay.height = height;
+    ++g_overlay_version;
     g_overlay.on = g_overlay.group != nullptr;
 }
 
@@ -10192,7 +10263,12 @@ bool present_again() {
 std::uint32_t scale() { return g_scale; }
 std::uint32_t scale_limit() { return g_scale_limit; }
 
+std::uint64_t repeats_left_out() { return g_repeats_left_out; }
+
 double busy_ms() {
+#ifndef PS2_DEKO
+    return g_chip_time.ms();
+#endif
     if (!g_measured) return 0.0;
     return static_cast<double>(g_measured_ns) / static_cast<double>(g_measured) * static_cast<double>(g_total_passes) / 1e6;
 }

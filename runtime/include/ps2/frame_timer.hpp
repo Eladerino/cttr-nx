@@ -30,7 +30,8 @@ enum Stage : std::uint32_t {
     kWaitSound,   // game thread: too much sound is waiting
     kWaitMenu,    // game thread: the quick menu is open
     kWaitChip,    // window thread: the graphics chip has not finished
-    kWaitScreen,  // window thread: the next picture of the swap chain, or the hand-over to the screen
+    kWaitScreen,  // window thread: the next picture of the swap chain (on the Switch the hand-over too)
+    kWaitHandOver, // window thread: giving the finished picture to the screen
     kIdle,        // vector and window thread: nothing to do
     kStages
 };
@@ -43,7 +44,8 @@ enum Count : std::uint32_t {
     kLoneYields,                    // the game thread gave way with nobody to give way to (its draw-again loops do this)
     kVectorRuns,                    // vector programs started on the vector thread
     kSmallSlow,                     // programs of the small vector unit (VU0) run by the interpreter, on the game thread
-    kShown,                         // pictures handed to the screen
+    kShown,                         // refreshes that reached the window thread
+    kRepeats,                       // of those, the ones whose picture the screen had already: not handed over (PS2_PRESENT_REPEATS)
     kReadBacks,                     // reads that had to wait for the graphics chip
     kCounts
 };

@@ -47,7 +47,8 @@ void resize_surface(std::uint32_t width, std::uint32_t height);
 void note_surface_window(void *native, std::uint32_t width, std::uint32_t height);
 bool has_surface();
 bool present(const DisplaySource &src);
-double busy_ms();
+double busy_ms();            // what the chip worked since the start, where it can say so
+std::uint64_t repeats_left_out();  // refreshes present() did not hand over, because the screen had their picture (repeat.hpp)
 std::uint32_t scale();       // the resolution painted at: PS2_SCALE, or less when the graphics chip cannot hold that
 std::uint32_t scale_limit(); // the largest it can hold (4 until init() has asked it)
 void stats();
