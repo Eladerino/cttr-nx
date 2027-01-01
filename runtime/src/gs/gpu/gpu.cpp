@@ -246,7 +246,9 @@ WGPUBindGroup g_two_group = nullptr;
 WGPUComputePipeline g_two_raster[3][2] = {};  // [PS2_RASTER_TWO][ONCE alone, with LITE]
 std::atomic<int> g_two{0};                    // the one asked for
 int g_two_now = 0;                            // the one of this submit
-bool g_two_turns = false;
+std::atomic<bool> g_two_turns{false};
+std::atomic<unsigned> g_errors{0};            // what the graphics library complained about so far (on_error)
+unsigned g_two_errors = 0;                    // the count before the second set was made
 #endif  // !PS2_DEKO
 
 struct Command {
@@ -2365,6 +2367,7 @@ void flush_all() {
 }
 
 void on_error(WGPUDevice const *, WGPUErrorType type, WGPUStringView message, void *, void *) {
+    g_errors.fetch_add(1, std::memory_order_relaxed);
     std::fprintf(stderr, "[gpu] error %d: %.*s\n", static_cast<int>(type), static_cast<int>(message.length == WGPU_STRLEN ? std::strlen(message.data) : message.length), message.data);
 }
 
@@ -6953,6 +6956,13 @@ void submit(WGPUTextureView present_view = nullptr) {
         pass = wgpuCommandEncoderBeginComputePass(enc, &cd);
     }
     WGPUComputePipeline current = nullptr;  // the program itself, not its kind: a kind can have several (pipeline_of)
+    // Dawn answers a program that does not compile with one that draws nothing, and says so through on_error alone. So after any complaint the
+    // second set is not used again: the first one is known to draw.
+    if (g_two_group && g_errors.load(std::memory_order_relaxed) != g_two_errors && g_raster_cut_ready.load(std::memory_order_acquire) && (g_two.load() || g_two_turns)) {
+        g_two_turns = false;
+        g_two = 0;
+        std::fprintf(stderr, "[gpu] the graphics library complained: the second set of draw programs is not used (PS2_RASTER_TWO=0)\n");
+    }
     g_two_now = g_two_group ? g_two.load(std::memory_order_relaxed) : 0;
     ++g_submits;
     ++g_total_passes;
@@ -8502,6 +8512,7 @@ bool init(Mode m) {
     // `mip`: the draw program that reads mipmap levels (HAS_MIP in gs.wgsl); without it the program is the plain one
     // `cut`: 0 the program as it is, 1 with ONCE, 2 with ONCE and LITE
     const bool has_cut = shader_text.empty() || shader_text.find("override ONCE") != std::string::npos;
+    g_two_errors = g_errors.load();
     WGPUShaderModule two_module = nullptr;
     if (!two_text.empty()) {
         WGPUShaderSourceWGSL two_source = WGPU_SHADER_SOURCE_WGSL_INIT;
@@ -8574,7 +8585,8 @@ bool init(Mode m) {
         g_raster_once = make_pipeline(kEntryPoints[kRaster], false, 1);
         g_raster_lite = make_pipeline(kEntryPoints[kRaster], false, 2);
         std::fprintf(stderr, "[gpu] cut-down draw programs %s in %.0f ms\n", g_raster_once && g_raster_lite ? "compiled" : "FAILED (the plain one serves)", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
-        if (two_module) {
+        if (!two_module) g_two_turns = false;
+        else {
             const auto two_start = std::chrono::steady_clock::now();
             const int asked = two_asked == "1" ? 1 : 2;
             bool made = true;
@@ -8583,6 +8595,7 @@ bool init(Mode m) {
                     made = (g_two_raster[two][lite] = make_pipeline(two == 2 ? "raster_two" : kEntryPoints[kRaster], false, 1 + lite, two)) && made;
             wgpuShaderModuleRelease(two_module);
             if (made) g_two.store(asked);
+            else g_two_turns = false;  // and no name in the log but the one that draws
             std::fprintf(stderr, "[gpu] second set of draw programs (PS2_RASTER_TWO=%s) %s in %.0f ms\n", two_asked.c_str(), made ? "compiled" : "FAILED (the others serve)",
                          std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - two_start).count());
         }

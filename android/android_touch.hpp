@@ -71,7 +71,7 @@ unsigned settings_revision();
 
 // What the menu asks the app to do, picked up by the app's poll (SPM's
 // nativeTakeRequest shape). One at a time.
-enum Request : int { kNoRequest = 0, kEditLayout = 1, kEditArea = 2, kShareLogs = 3, kSaveOut = 4, kSaveIn = 5, kResetLayout = 6, kRestart = 7 };
+enum Request : int { kNoRequest = 0, kEditLayout = 1, kEditArea = 2, kShareLogs = 3, kSaveOut = 4, kSaveIn = 5, kResetLayout = 6, kRestart = 7, kShareRecordings = 8 };
 void ask(int request);
 int take_request();
 

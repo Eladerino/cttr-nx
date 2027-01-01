@@ -104,6 +104,13 @@ int main(int argc, char **argv) {
         std::printf("FAIL: the second set of draw programs is not there\n");
         return 1;
     }
+    {
+        const std::string a = gpu::draw_programs(true), b = gpu::draw_programs(true), c = gpu::draw_programs(true);
+        if (a == b || b == c || a == c || a != gpu::draw_programs(false)) {
+            std::printf("FAIL: the draw programs do not take turns: %s, %s, %s\n", a.c_str(), b.c_str(), c.c_str());
+            return 1;
+        }
+    }
     std::vector<std::uint32_t> start, clut, want, got, palettes;
     std::uint32_t scale = 1;
     g_rng.seed(1);

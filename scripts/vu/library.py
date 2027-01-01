@@ -6,7 +6,8 @@
 A program the library lacks runs in the interpreter, which is many times slower. Which programs a game uses depends on the place,
 so a library made from the menus alone is slow in the open. The runner records what it lacks while the game is played (on Android
 always, into games/<name>/vu1 and vu0 of the app's folder; elsewhere when those folders are there), and this takes any number of
-such folders: the PC's, the phone's, the Switch's. Files that are not recordings are left out and named.
+such folders: the PC's, the phone's, the Switch's. (INFO > Share recordings on a phone hands them out as a zip
+of these two folders, no cable needed.) Files that are not recordings are left out and named.
 
 With --log, the "[timer]   not in the game library" lines of a log are held against what the folders hold: every program named there
 has to be covered, or the next run is slow in the same place.

@@ -63,7 +63,7 @@ public class CttrActivity extends SDLActivity implements TouchPadView.Out {
     static native String nativeCardProblem(String path);
 
     private static final int REQ_EDIT_LAYOUT = 1, REQ_EDIT_AREA = 2, REQ_SHARE_LOGS = 3, REQ_SAVE_OUT = 4,
-        REQ_SAVE_IN = 5, REQ_RESET_LAYOUT = 6, REQ_RESTART = 7;
+        REQ_SAVE_IN = 5, REQ_RESET_LAYOUT = 6, REQ_RESTART = 7, REQ_SHARE_RECORDINGS = 8;
     private static final int PICK_SAVE_OUT = 41, PICK_SAVE_IN = 42;  // activity results
     private static final int FIRST_MORE = 4;  // where TouchSettings starts in nativeTouchSettings
 
@@ -188,6 +188,7 @@ public class CttrActivity extends SDLActivity implements TouchPadView.Out {
                     if (ask == REQ_EDIT_LAYOUT) mPad.edit(PadModel.EDIT_LAYOUT);
                     else if (ask == REQ_EDIT_AREA) mPad.edit(PadModel.EDIT_AREA);
                     else if (ask == REQ_SHARE_LOGS) LogShare.share(CttrActivity.this);
+                    else if (ask == REQ_SHARE_RECORDINGS) LogShare.shareRecordings(CttrActivity.this);
                     else if (ask == REQ_SAVE_OUT) SaveFile.pickPlace(CttrActivity.this, PICK_SAVE_OUT);
                     else if (ask == REQ_SAVE_IN) SaveFile.pickCard(CttrActivity.this, PICK_SAVE_IN);
                     else if (ask == REQ_RESET_LAYOUT) mPad.resetLayouts();

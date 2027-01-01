@@ -97,8 +97,44 @@ public final class TouchPadTest {
         tilt();
         shake();
         settings();
+        try {
+            zips();
+        } catch (java.io.IOException e) {
+            check(false, "zips: " + e);
+        }
         System.out.println("touch pad: " + checks + " checks, " + failed + " failed");
         System.exit(failed == 0 ? 0 : 1);
+    }
+
+    /** What Share logs and Share recordings hand out: the logs without a byte of the game, the recordings whole and nothing else. */
+    private static void zips() throws java.io.IOException {
+        final java.nio.file.Path base = java.nio.file.Files.createTempDirectory("zips");
+        final java.io.File zip = base.resolve("out.zip").toFile();
+        check(!SharedZip.logs(base.toFile(), zip) && SharedZip.recordings(base.toFile(), zip) == 0, "nothing there, nothing to share");
+        final java.nio.file.Path vu1 = base.resolve("games/cttr_us/vu1"), vu0 = base.resolve("games/cttr_us/vu0");
+        java.nio.file.Files.createDirectories(vu1);
+        java.nio.file.Files.createDirectories(vu0);
+        final byte[] whole = new byte[16384];
+        for (int i = 0; i < whole.length; ++i) whole[i] = (byte) (i * 31);
+        java.nio.file.Files.write(vu1.resolve("65204505F5610F0B_38C8.bin"), whole);
+        java.nio.file.Files.write(vu0.resolve("65204505F5610F0B_0010.bin"), java.util.Arrays.copyOf(whole, 4096));
+        java.nio.file.Files.write(vu1.resolve("7873E5EFA2C0C1B8_21F0.bin"), new byte[100]);  // half written
+        java.nio.file.Files.write(vu1.resolve("notes.bin"), whole);
+        java.nio.file.Files.write(base.resolve("games/cttr_us/memcard.ps2"), whole);
+        java.nio.file.Files.write(base.resolve("stderr.log"), "now".getBytes());
+        java.nio.file.Files.write(base.resolve("stderr.1.log"), "before".getBytes());
+        java.nio.file.Files.write(base.resolve("config.txt"), "x".getBytes());
+        check(SharedZip.recordings(base.toFile(), zip) == 2, "two whole recordings");
+        check(names(zip).equals("[cttr_us/vu1/65204505F5610F0B_38C8.bin 16384, cttr_us/vu0/65204505F5610F0B_0010.bin 4096]"), "they alone: " + names(zip));
+        check(SharedZip.logs(base.toFile(), zip) && names(zip).equals("[stderr.log 3, stderr.1.log 6]"), "the logs alone: " + names(zip));
+    }
+
+    private static String names(java.io.File zip) throws java.io.IOException {
+        final List<String> all = new ArrayList<>();
+        try (java.util.zip.ZipInputStream in = new java.util.zip.ZipInputStream(new java.io.FileInputStream(zip))) {
+            for (java.util.zip.ZipEntry e; (e = in.getNextEntry()) != null;) all.add(e.getName() + " " + in.readAllBytes().length);
+        }
+        return all.toString();
     }
 
     /** Every control on the screen, clear of the others, and hit at its middle: every size, either side. */

@@ -89,7 +89,8 @@
             android:taskAffinity=""
             android:exported="false" />
 
-        <!-- Share logs: one zip of the last runs' logs, readable only by
+        <!-- Share logs: one zip of the last runs' logs, and Share recordings: one of the
+             vector programs for the next library. Each readable only by
              the app the player hands it to (LogShare.java). The authority
              carries the package id, so a trainer beside the game has its
              own; build-apk.sh changes both together. -->
