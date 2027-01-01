@@ -58,33 +58,64 @@ namespace detail {
 // whose path only the entry knows (it belongs to the package, and the package id is not final), so the entry
 // names it in the PS2_CONFIG_PATH environment variable before the host runs and that name wins; everywhere
 // else, and on Android when the entry has not named one, the build-time path above is the file.
+#if defined(__ANDROID__) && !defined(PS2_CONFIG_PATH_AT_RUN)
+#define PS2_CONFIG_PATH_AT_RUN 1  // (tests/config_table.cpp sets it by hand, to check the rule below on the build machine)
+#endif
 inline const char *config_file_path() {
-#if defined(__ANDROID__)
+#if defined(PS2_CONFIG_PATH_AT_RUN)
     const char *named = std::getenv("PS2_CONFIG_PATH");
     if (named && *named) return named;
 #endif
     return PS2_CONFIG_PATH;
 }
-inline std::map<std::string, std::string> &config_table() {
-    static std::map<std::string, std::string> table = [] {
-        std::map<std::string, std::string> parsed;
-        if (std::FILE *f = std::fopen(config_file_path(), "r")) {
-            char line[512];
-            while (std::fgets(line, sizeof line, f)) {
-                std::string s(line);
-                while (!s.empty() && (s.back() == '\n' || s.back() == '\r' || s.back() == ' ' || s.back() == '\t')) s.pop_back();
-                if (s.empty() || s.front() == '#') continue;
-                const std::size_t eq = s.find('=');
-                if (eq == std::string::npos) continue;
-                parsed[s.substr(0, eq)] = s.substr(eq + 1);
-            }
-            std::fclose(f);
+inline std::map<std::string, std::string> read_config_file() {
+    std::map<std::string, std::string> parsed;
+    if (std::FILE *f = std::fopen(config_file_path(), "r")) {
+        char line[512];
+        while (std::fgets(line, sizeof line, f)) {
+            std::string s(line);
+            while (!s.empty() && (s.back() == '\n' || s.back() == '\r' || s.back() == ' ' || s.back() == '\t')) s.pop_back();
+            if (s.empty() || s.front() == '#') continue;
+            const std::size_t eq = s.find('=');
+            if (eq == std::string::npos) continue;
+            parsed[s.substr(0, eq)] = s.substr(eq + 1);
         }
-        return parsed;
-    }();
+        std::fclose(f);
+    }
+    return parsed;
+}
+inline std::map<std::string, std::string> &config_table() {
+#if defined(PS2_CONFIG_PATH_AT_RUN)
+    // The file is read once, but not before the entry has named it. Some switches are namespace-scope constants (tiles.cpp's
+    // PS2_TILE_LOG), so env() already runs while the library loads, long before SDL_main: reading then found no file and kept an
+    // empty table for the whole run, and every config.txt line that only env() reads did nothing on the phone.
+    const char *named = std::getenv("PS2_CONFIG_PATH");
+    if (!named || !*named) {
+        static std::map<std::string, std::string> early;
+        return early;
+    }
+#endif
+    static std::map<std::string, std::string> table = read_config_file();
     return table;
 }
 }  // namespace detail
+
+#if !defined(_WIN32) && !defined(__SWITCH__)
+// Puts every PS2_ line of the config file into the process environment, for the many readers that ask std::getenv and not env()
+// above. Without it a line only half of the program sees looks set in the menu and does nothing: the Resolution row wrote
+// PS2_SCALE=4 on the phone and gpu.cpp went on painting at 1. An empty value stays out, because several switches only ask whether
+// the name is there. Called once by the entry, after it has named the file and before anything starts. Returns "NAME=value" of the
+// lines that went in.
+inline std::vector<std::string> config_to_environment(const std::vector<std::string> &leave_out = {}) {
+    std::vector<std::string> put;
+    for (const auto &[key, value] : detail::config_table()) {
+        if (key.rfind("PS2_", 0) != 0 || key == "PS2_CONFIG_PATH" || value.empty()) continue;
+        if (std::find(leave_out.begin(), leave_out.end(), key) != leave_out.end()) continue;
+        if (setenv(key.c_str(), value.c_str(), 1) == 0) put.push_back(key + "=" + value);
+    }
+    return put;
+}
+#endif
 #endif
 
 inline std::string env(const char *name) {

@@ -75,6 +75,7 @@ else()
         runtime/src/os.cpp
         runtime/src/dispatch.cpp
         runtime/src/system.cpp
+        runtime/src/frame_timer.cpp
         runtime/src/kernel.cpp
         runtime/src/hw.cpp
         runtime/src/cop.cpp
@@ -155,6 +156,18 @@ if(NOT EMSCRIPTEN)
     # which graphics chips get the draw program without wgpu's run-time checks by default (no game, no graphics): ninja ps2trustedtest
     add_executable(ps2trustedtest EXCLUDE_FROM_ALL tests/trusted_shader.cpp)
     target_include_directories(ps2trustedtest PRIVATE runtime/src)
+    # the settings file of a port that keeps one is read after its place is known (no game needed): ninja ps2configtabletest
+    if(NOT WIN32)
+        add_executable(ps2configtabletest EXCLUDE_FROM_ALL tests/config_table.cpp)
+        target_include_directories(ps2configtabletest PRIVATE runtime/include)
+        target_link_libraries(ps2configtabletest PRIVATE ps2runtime)
+    endif()
+    # where each thread's time goes (PS2_FRAME_TIMER), with made-up threads that work and wait for known times: ninja ps2frametimertest
+    if(NOT WIN32)
+        add_executable(ps2frametimertest EXCLUDE_FROM_ALL tests/frame_timer.cpp)
+        target_include_directories(ps2frametimertest PRIVATE runtime/src)
+        target_link_libraries(ps2frametimertest PRIVATE ps2runtime)
+    endif()
     # the picture pace's hold (runtime/include/ps2/pace.hpp) with made-up games, no game and no runtime needed: ninja ps2pacetest
     add_executable(ps2pacetest EXCLUDE_FROM_ALL tests/pace.cpp)
     target_include_directories(ps2pacetest PRIVATE runtime/include)

@@ -33,6 +33,10 @@
         android:label="CTTR"
         android:icon="@mipmap/app_icon"
         android:hasCode="true"
+        android:allowBackup="false"
+        android:isGame="true"
+        android:appCategory="game"
+        android:enableOnBackInvokedCallback="false"
         android:theme="@android:style/Theme.NoTitleBar.Fullscreen">
 
         <!-- The game. An SDLActivity subclass (android/java/.../CttrActivity)
@@ -50,6 +54,7 @@
         <activity
             android:name="org.cttrnx.test.CttrActivity"
             android:exported="true"
+            android:launchMode="singleTask"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode|density|fontScale|layoutDirection"
             android:screenOrientation="landscape">
             <intent-filter>
@@ -63,9 +68,35 @@
              and runs the extractor setup core over the JNI bridge in
              android/jni_import.cpp; it starts the game activity once the
              game folder checks out. Not exported; the game activity (and
-             its own check on open) are the only ways in. -->
+             its own check on open) are the only ways in. Turning the phone
+             must not start the copy again: it takes its own changes.
+             Upright, unlike the game: it is read and tapped, not played
+             (Brandon, Dec 30: "the portrait setup page like spm"). -->
         <activity
             android:name="org.cttrnx.test.SetupActivity"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode|density|fontScale|layoutDirection"
+            android:screenOrientation="portrait"
             android:exported="false" />
+
+        <!-- The menu's Restart: a moment with nothing on the screen, in a
+             process of its own, because the game's has to end before it
+             can start again (RestartActivity.java). -->
+        <activity
+            android:name="org.cttrnx.test.RestartActivity"
+            android:process=":restart"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar.Fullscreen"
+            android:excludeFromRecents="true"
+            android:taskAffinity=""
+            android:exported="false" />
+
+        <!-- Share logs: one zip of the last runs' logs, readable only by
+             the app the player hands it to (LogShare.java). The authority
+             carries the package id, so a trainer beside the game has its
+             own; build-apk.sh changes both together. -->
+        <provider
+            android:name="org.cttrnx.test.LogShare"
+            android:authorities="org.cttrnx.test.logs"
+            android:exported="false"
+            android:grantUriPermissions="true" />
     </application>
 </manifest>

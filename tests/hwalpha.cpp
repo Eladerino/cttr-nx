@@ -43,6 +43,7 @@ struct Cfg {
     std::string family, row;
     int fpsm = 0;  // 0 PSMCT32, 1 PSMCT24, 2 PSMCT16
     bool zte = true, zmsk = false;
+    int zpsm = 0x31;  // 0x30 PSMZ32 (PS2_GPU_HW_Z32=1, which this test sets), 0x31 PSMZ24, 0x32 PSMZ16
     int ztst = 2;  // 0 never, 1 always, 2 greater or equal, 3 greater
     bool ate = false;
     int atst = 1, afail = 0, aref = 0x40;
@@ -128,6 +129,8 @@ Vertex make_vertex(const Cfg &c, int x16, int y16, std::uint32_t z, bool flat_co
 }
 
 std::uint32_t g_clear_z = 0, g_clear_rgba = 0;
+// a 24-bit depth as one of the row's own depth format: the same share of its range
+std::uint32_t depth_of(const Cfg &c, std::uint32_t z24) { return c.zpsm == 0x30 ? z24 << 8 | (z24 & 255u) : c.zpsm == 0x32 ? z24 >> 8 : z24; }
 std::vector<std::uint8_t> g_tex;
 
 // All registers of the setting `c` (context 1, PRIM selects it).
@@ -136,7 +139,7 @@ void set_state(const Cfg &c) {
     std::memset(&s.ctx[0], 0, sizeof(Context));
     Context &x = s.ctx[0];
     x.frame = kFbp | (1ull << 16) | (static_cast<std::uint64_t>(c.fpsm) << 24) | (static_cast<std::uint64_t>(c.fbmask) << 32);
-    x.zbuf = kZbp | (1ull << 24) | (static_cast<std::uint64_t>(c.zmsk) << 32);  // Z24
+    x.zbuf = kZbp | (static_cast<std::uint64_t>(c.zpsm & 15) << 24) | (static_cast<std::uint64_t>(c.zmsk) << 32);
     x.test = (c.ate ? 1u : 0u) | (static_cast<std::uint64_t>(c.atst) << 1) | (static_cast<std::uint64_t>(c.aref) << 4) | (static_cast<std::uint64_t>(c.afail) << 12) |
              ((c.zte ? 1ull : 0ull) << 16) | (static_cast<std::uint64_t>(c.ztst) << 17);
     x.tex0 = kTbp | (1ull << 14) | (static_cast<std::uint64_t>(c.tpsm) << 20) | (5ull << 26) | (5ull << 30) | ((c.tcc ? 1ull : 0ull) << 34) | (static_cast<std::uint64_t>(c.tfx) << 35) |
@@ -197,10 +200,10 @@ void draw_case(const Cfg &c) {
     // values, which is how the comparison finds the pixels the shapes changed.
     {
         Cfg k;
-        k.fpsm = c.fpsm;
+        k.fpsm = c.fpsm, k.zpsm = c.zpsm;
         k.tme = false, k.zte = true, k.ztst = 1, k.prim = 6, k.shapes = 1, k.tpsm = c.tpsm;
         set_state(k);
-        g_clear_z = rnd(0x200000, 0xE00000);
+        g_clear_z = depth_of(c, rnd(0x200000, 0xE00000));
         Vertex v[2];
         v[0] = make_vertex(k, 0, 0, g_clear_z, false, nullptr);
         v[1] = make_vertex(k, kSize * 16, kSize * 16, g_clear_z, false, nullptr);
@@ -212,11 +215,11 @@ void draw_case(const Cfg &c) {
     set_state(c);
     if (c.tme && (c.tpsm == 0x13 || c.tpsm == 0x14)) gpu::load_clut(s.ctx[0].tex0, s.texclut);
 
-    const std::uint32_t zflat = rnd(0x200000, 0xE00000);
+    const std::uint32_t zflat = depth_of(c, rnd(0x200000, 0xE00000));
     for (int n = 0; n < (g_shapes_override ? g_shapes_override : c.shapes); ++n) {
         Vertex v[3];
         const int count = c.prim == 6 ? 2 : 3;
-        const std::uint32_t z = c.flat ? zflat : rnd(0x100000, 0xF00000);
+        const std::uint32_t z = c.flat ? zflat : depth_of(c, rnd(0x100000, 0xF00000));
         if (c.prim == 6) {
             int x0 = static_cast<int>(rnd(2, 40)), y0 = static_cast<int>(rnd(2, 40));
             int w = static_cast<int>(rnd(4, 24)), h = static_cast<int>(rnd(4, 24));
@@ -224,7 +227,7 @@ void draw_case(const Cfg &c) {
             v[0] = make_vertex(c, x0 * 16 + static_cast<int>(rnd(16)) * 0, y0 * 16, z, false, nullptr);
             v[1] = make_vertex(c, (x0 + w) * 16, (y0 + h) * 16, z, false, nullptr);
         } else {
-            for (int i = 0; i < 3; ++i) v[i] = make_vertex(c, static_cast<int>(rnd(2 * 16, 62 * 16)), static_cast<int>(rnd(2 * 16, 62 * 16)), c.flat ? z : rnd(0x100000, 0xF00000), false, nullptr);
+            for (int i = 0; i < 3; ++i) v[i] = make_vertex(c, static_cast<int>(rnd(2 * 16, 62 * 16)), static_cast<int>(rnd(2 * 16, 62 * 16)), c.flat ? z : depth_of(c, rnd(0x100000, 0xF00000)), false, nullptr);
         }
         const int u0 = c.probe ? c.probe_u0 : static_cast<int>(rnd(0, 20)), v0 = c.probe ? c.probe_v0 : static_cast<int>(rnd(0, 20));
         for (int i = 0; i < count; ++i) {
@@ -268,7 +271,7 @@ void compare(const Cfg &c, Stat &st) {
         for (int y = 0; y < kSize; ++y)
             for (int x = 0; x < kSize; ++x) {
                 col[m].push_back(read_pixel(cpsm, kFbp * 32, 1, x, y));
-                dep[m].push_back(read_pixel(PSMZ24, kZbp * 32, 1, x, y));
+                dep[m].push_back(read_pixel(static_cast<std::uint32_t>(c.zpsm), kZbp * 32, 1, x, y));
             }
     }
     if (g_dump < 0)
@@ -340,7 +343,7 @@ void compare(const Cfg &c, Stat &st) {
             ++st.z_touched;
             const std::int64_t dz = static_cast<std::int64_t>(dep[1][i]) - static_cast<std::int64_t>(dep[2][i]);
             if (dz == 0) ++st.z_exact;
-            if (std::llabs(dz) <= 64) ++st.z_near;
+            if (std::llabs(dz) <= (c.zpsm == 0x30 ? 64 * 256 : c.zpsm == 0x32 ? 1 : 64)) ++st.z_near;
         }
     }
 }
@@ -392,8 +395,9 @@ std::vector<Row> make_rows() {
         for (int zt = 0; zt < (zte ? 4 : 1); ++zt)
             for (int zm = 0; zm < 2; ++zm) {
                 static const char *names[] = {"NEVER", "ALWAYS", "GEQUAL", "GREATER"};
-                add("depth", zte ? std::string(names[zt]) + (zm ? " no write" : " write") : std::string("test off") + (zm ? " no write" : " write"),
-                    [=](Cfg &c) { c.zte = zte, c.ztst = zt, c.zmsk = zm; });
+                for (int zp : {0x31, 0x30, 0x32})
+                    add(zp == 0x31 ? "depth" : zp == 0x30 ? "depth-z32" : "depth-z16", zte ? std::string(names[zt]) + (zm ? " no write" : " write") : std::string("test off") + (zm ? " no write" : " write"),
+                        [=](Cfg &c) { c.zte = zte, c.ztst = zt, c.zmsk = zm, c.zpsm = zp; });
             }
     // coverage (the card's top-left rule against the chip's at pixel centres) and equal depths (decals at one depth): untextured, flat colour, so a pixel covered by only one of the two shows as far off
     for (int snap = 0; snap < 3; ++snap)
@@ -403,8 +407,10 @@ std::vector<Row> make_rows() {
         }
     for (int zt : {2, 3})
         for (int prim : {3, 6})
-            for (int snap : {0, 1})
+            for (int snap : {0, 1}) {
+                add("tie-z32", std::string(zt == 2 ? "GEQUAL " : "GREATER ") + (prim == 6 ? "sprites" : "triangles") + (snap ? " whole pixels" : ""), [=](Cfg &c) { c.prim = prim, c.snap = snap, c.tme = false, c.flat = true, c.ztst = zt, c.iip = false, c.shapes = 16, c.zpsm = 0x30; });
                 add("tie", std::string(zt == 2 ? "GEQUAL " : "GREATER ") + (prim == 6 ? "sprites" : "triangles") + (snap ? " whole pixels" : ""), [=](Cfg &c) { c.prim = prim, c.snap = snap, c.tme = false, c.flat = true, c.ztst = zt, c.iip = false, c.shapes = 16; });
+            }
     // texture: format x function x TCC x filter
     for (int tp : {0x00, 0x01, 0x02, 0x13, 0x14})
         for (int tfx = 0; tfx < 4; ++tfx)
@@ -500,6 +506,8 @@ int main(int argc, char **argv) {
         }
     }
     setenv("PS2_GPU_HW", "1", 0);
+    setenv("PS2_GPU_HW_Z32", "1", 0);
+    setenv("PS2_GPU_HW_BLEND2", "1", 0);
     setenv("PS2_GPU_BENCH", "2,1", 0);
     setenv("PS2_GPU_HW_DIRECT", "1", 0);
     setenv("PS2_GPU_HW_MATCH", "1", 0);

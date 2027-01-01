@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "../gs.hpp"
+#include "chip_wait.hpp"  // last: it wraps the graphics library's waiting calls
 
 namespace ps2::gs {
 void swizzle_tables(std::vector<std::uint32_t> &out);

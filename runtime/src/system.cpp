@@ -16,6 +16,7 @@
 #include "ps2/crash.hpp"
 #include "ps2/disc.hpp"
 #include "ps2/ee_live.hpp"
+#include "ps2/frame_timer.hpp"
 #include "kernel.hpp"
 #include "load_stats.hpp"
 #include "ps2/generated.hpp"
@@ -27,6 +28,7 @@
 #include "ps2/system.hpp"
 #include "ps2/video.hpp"
 #if defined(__linux__)
+#include <sys/resource.h>  // setpriority
 #include <sched.h>  // sched_getcpu: the core-number stand-in for PS2_CORES below
 #endif
 #if defined(__ANDROID__)
@@ -428,6 +430,7 @@ void vblank() {
         }
     }
     report_load();
+    frame_timer::refresh();
     time_frames();
     apply_presses();
     latch_pads();
@@ -456,6 +459,7 @@ void idle(Cpu &c) {
         return;
     }
     next = std::min(next, now() + kEeClock / 2000);
+    if (frame_timer::g_on && next > now()) frame_timer::note_idle_cycles(next - now());
     g_base = std::max(now(), next);
     g_given = 0;
     c.budget = 0;
@@ -542,6 +546,9 @@ bool request_state_operation(bool loading, const char *path, void (*complete)(bo
 
 void set_video_options(std::uint32_t options) { g_video_options.store(options, std::memory_order_relaxed); }
 std::uint32_t video_options() { return g_video_options.load(std::memory_order_relaxed); }
+std::atomic<int> g_picture_fill{0};
+void set_picture_fill(int how) { g_picture_fill.store(how, std::memory_order_relaxed); }
+int picture_fill() { return g_picture_fill.load(std::memory_order_relaxed); }
 
 namespace {
 
@@ -563,7 +570,10 @@ void sync_vu_thread() {
     gs::queue::vu().post(gs::queue::kVuFence, 0, 0, nullptr, 0);
     static const bool timed = std::getenv("PS2_DEKO_PRESENTLOG") != nullptr;
     const auto t0 = timed ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
-    while (g_vu_fence.load() == seen) gs::queue::wait(g_vu_fence, seen);
+    {
+        const frame_timer::Span span(frame_timer::kWaitVector);
+        while (g_vu_fence.load() == seen) gs::queue::wait(g_vu_fence, seen);
+    }
     if (timed) gs::note_vu_wait(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0).count());
 }
 
@@ -744,6 +754,7 @@ bool load_elf(std::span<const std::uint8_t> data, std::uint32_t &entry) {
 
 void sync_iop() {
     const cost::Timer whole(cost::kSync);
+    const frame_timer::Span span(frame_timer::kSoundSide);
     const std::uint64_t t = now();
     if (t > g_iop_synced) {
         iop::run(t - g_iop_synced);
@@ -960,11 +971,25 @@ void thread_tune(Who who) {
     } else {
         std::call_once(noted, [&] { std::fprintf(stderr, "[runtime] fast cores pin failed: %s\n", cores.note.c_str()); });
     }
+    // Android's own number for threads a picture waits for (URGENT_DISPLAY). An app may set it for its own threads.
+    setpriority(PRIO_PROCESS, 0, -8);
     (void)who;
 #else
     (void)who;
 #endif
 }
+
+}  // namespace
+
+void (*helper_started)() = nullptr;
+void tune_helper_thread() {
+#ifdef __ANDROID__
+    thread_tune(Who::Render);
+    if (helper_started) helper_started();
+#endif
+}
+
+namespace {
 
 // Called once per frame (emulation thread), per work item (vector-unit thread) or per loop (window thread); cheap.
 void core_sample(Who who) {
@@ -1121,6 +1146,7 @@ std::atomic<double> g_vu_idle_ms{0.0};
 
 double vu_thread_idle_ms() { return g_vu_idle_ms.load(); }
 std::uint64_t vu1_interpreted_calls() { return vu::interpreted_calls(); }
+std::string vu1_miss_report(double refreshes) { return vu::miss_report(refreshes); }
 
 void run_vu_thread() {
     gs::queue::role() = gs::queue::Role::Vu;

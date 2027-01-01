@@ -3,6 +3,8 @@
 // The keyboard and mouse layout of a window run (docs/keys.md): which key or mouse button works which button of the console's
 // controller, the key file the player can edit (keys.ini), and the key card (the quick menu's Keys entry) made from what is in force.
 
+#include "touch_settings.hpp"
+
 #include <string>
 #include <vector>
 
@@ -27,6 +29,13 @@ enum Action {
 constexpr int kMouseLeft = 1000, kMouseMiddle = 1001, kMouseRight = 1002, kMouseX1 = 1003, kMouseX2 = 1004;
 constexpr int kWheelUp = 1010, kWheelDown = 1011;
 
+// The controller's buttons on Android, one line each in keys.ini ("pad_cross = a"). A button is named by its place on an Xbox pad,
+// which is how SDL reports every pad: a is the bottom one, b the right, x the left, y the top, whatever is printed on them. The first
+// choice is the same place on both, so the n-th PS2 button starts on the n-th name.
+constexpr int kPadMapCount = 10;
+inline constexpr const char *kPadMapKey[kPadMapCount] = {"pad_cross", "pad_circle", "pad_square", "pad_triangle", "pad_l1", "pad_r1", "pad_l2", "pad_r2", "pad_l3", "pad_r3"};
+inline constexpr const char *kPadMapWord[kPadMapCount] = {"a", "b", "x", "y", "lb", "rb", "lt", "rt", "ls", "rs"};
+
 struct Config {
     std::vector<int> inputs[ActionCount];
     int mouse_stick = 0;       // 0 the mouse moves no stick, 1 it pushes the left stick, 2 the right stick
@@ -45,10 +54,16 @@ struct Config {
                                // (Cross on the bottom button B, Circle on A, Square on Y, Triangle on X). The button prompts follow it.
     // The Android touch pad (read on Android only; the quick menu's Controller page writes them there, class A like the
     // dead zone: live in this struct and in keys.ini at once). On other platforms the lines are parsed and ignored.
-    int touch_on = 1;          // 'touch': 1 the on-screen pad is shown, 0 it is not (its menu button still is)
+    int touch_on = 1;          // 'touch': 1 the on-screen pad is shown unless a controller is connected, 2 always, 0 never (its menu button still is)
     int touch_right = 0;       // 'touch_right': what the screen's right side does: 0 swipe (a drag there works the right
                                // stick), 1 a right stick drawn on the screen, 2 nothing
     int touch_opacity = 80;    // 'touch_opacity': how solid the pad is drawn, 25 to 100 percent
+    int pad_map[kPadMapCount];  // 'pad_cross' ...: which button of a controller works each of the PS2 pad's (Android only; kPadMapKey, kPadMapWord)
+    int touch_more[touch_settings::kCount];  // the rest of the pad's settings, by touch_settings::Id
+    Config() {
+        for (int i = 0; i < touch_settings::kCount; ++i) touch_more[i] = touch_settings::kTable[i].start;
+        for (int i = 0; i < kPadMapCount; ++i) pad_map[i] = i;
+    }
 };
 
 // The picture looks the F2 key goes through. The number is also the video option bits (ps2/video.hpp): bit 0 smooth edges, bit 1 soft, bit 2 sharp (look 4: cubic enlargement + light sharpening; look 5 = sharp + smooth edges).
@@ -71,10 +86,12 @@ const char *invert_word(int invert);  // "off", "x", "y", "both"
 std::string with_button_layout(const std::string &file_text, int layout);
 const char *button_layout_word(int layout);  // "labels", "positions"
 // the same for the touch pad's lines (the quick menu's Controller page on Android)
-std::string with_touch(const std::string &file_text, int on);
+std::string with_touch(const std::string &file_text, int on);  // 0 off, 1 on, 2 always
 const char *touch_right_word(int mode);  // "swipe", "stick", "off"
 std::string with_touch_right(const std::string &file_text, int mode);
 std::string with_touch_opacity(const std::string &file_text, int percent);
+std::string with_pad_map(const std::string &file_text, int which, int button);
+std::string with_touch_more(const std::string &file_text, int id, int value);  // id: touch_settings::Id
 
 const char *action_name(int action);  // the word used in keys.ini
 

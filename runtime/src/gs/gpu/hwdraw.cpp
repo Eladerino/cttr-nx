@@ -95,6 +95,7 @@ extern const char kHwSyncShader[];
 #else
 #include <unistd.h>
 #endif
+#include "chip_wait.hpp"  // last: it wraps the graphics library's waiting calls
 
 namespace ps2::gs::gpu::hw {
 
@@ -509,6 +510,24 @@ struct Look {
     }
 };
 
+// As in the Switch's copy (hwdraw_deko.cpp), whose release settings turn both on:
+// PS2_GPU_HW_Z32=1: 32-bit depth buffers on the card too (depth / 2^32 as a float: the low 8 bits of large depths are rounded).
+// PS2_GPU_HW_BLEND2=1: two more blend forms, at most one level apart from the chip.
+// (Read at the first use, not when the library is loaded: on Android config.txt reaches the environment only after that.)
+bool z32_on() {
+    static const bool on = os::env("PS2_GPU_HW_Z32") == "1";
+    return on;
+}
+bool blend2_on() {
+    static const bool on = os::env("PS2_GPU_HW_BLEND2") == "1";
+    return on;
+}
+double g_zmax = 16777215.0, g_zscale = 1.0 / 16777216.0;  // the range of the depth buffer the shapes are drawn on (the painter clamps to it) and what makes it the card's 0..1
+void depth_range(std::uint32_t zpsm) {
+    g_zmax = zpsm == 0x30 ? 4294967295.0 : (zpsm == 0x32 || zpsm == 0x3A) ? 65535.0 : 16777215.0;
+    g_zscale = zpsm == 0x30 ? 1.0 / 4294967296.0 : 1.0 / 16777216.0;
+}
+
 // The chip's blend equation is ((A - B) * C >> 7) + D with A, B, D one of Cs (shape colour), Cd (colour already there), 0 and C one of As, Ad, FIX
 // (0x80 counts as 1.0). The card's is src * srcFactor (op) dst * dstFactor. These are the cases that reduce to it directly (worked out on paper
 // from the two equations): with C = c, (A,B,D) =
@@ -552,6 +571,9 @@ bool blend_of(const std::uint32_t *s, Look &l) {
     else if (a == 2 && b == 0 && d == 1) exact ? (void)(l.src = kOne, l.dst = kOne, l.op = 2, l.premul = 2) : (void)(l.src = cf, l.dst = kOne, l.op = 2);
     else if (a == 0 && b == 1 && d == 2) l.src = cf, l.dst = cf, l.op = 1;
     else if (a == 0 && b == 2 && d == 2) exact ? (void)(l.src = kOne, l.dst = kZero, l.premul = 1) : (void)(l.src = cf, l.dst = kZero);
+    else if (a == 1 && b == 2 && d == 0 && c == 2 && s[9] == 128) l.src = kOne, l.dst = kOne;  // (Cd - 0) * FIX + Cs with FIX = 1.0: Cs + Cd, exact
+    else if (blend2_on() && a == 1 && b == 0 && d == 2 && c == 2 && s[9] <= 128) l.src = cf, l.dst = cf, l.op = 2;  // (Cd - Cs) * FIX/128 + 0 (reverse subtract); exact at 128, at most one level apart elsewhere
+    else if (blend2_on() && a == 2 && b == 1 && d == 1) l.src = kZero, l.dst = ci;  // (0 - Cd) * c + Cd = Cd * (1 - c); the chip cuts down, the card rounds (at most one level apart)
     else {
         l.why = "blend equation";
         return false;
@@ -568,7 +590,7 @@ Look classify(const std::uint32_t *s, bool decodable) {
     if ((modes >> 28) & 3u) { l.why = "scan mask"; return l; }
     if (fpsm != 0 && fpsm != 1 && fpsm != 2 && fpsm != 0x0A) { l.why = "frame format"; return l; }
     const bool zte = flags & 512u;
-    if (zte && s[6] != 0x31) { l.why = "depth format"; return l; }
+    if (zte && s[6] != 0x31 && s[6] != 0x32 && s[6] != 0x3A && !(s[6] == 0x30 && z32_on())) { l.why = s[6] == 0x30 ? "depth format Z32 (PS2_GPU_HW_Z32=1 takes it)" : "depth format"; return l; }
     if ((flags & 2u) && !decodable) { l.why = "texture window or size"; return l; }
     l.mask = 0;
     if (fpsm <= 1) {
@@ -604,11 +626,19 @@ Look classify(const std::uint32_t *s, bool decodable) {
     }
     l.zwrite = zwrite;
     if (flags & 8u) {
-        if (!(flags & 2048u) && l.mask != 0) {  // the card's blend saturates; with the clamp off the chip wraps around (the game adds to one channel that way)
-            l.why = "colour wrap-around (clamp off) with blending";
-            return l;
-        }
         if (!blend_of(s, l)) return l;
+        // The card's blend saturates; with the clamp off the chip wraps around (the game adds to one channel that way). A blend that mixes the shape and the
+        // target with a factor of at most 1 (the card clamps the factor to 1) never leaves 0..255, so nothing wraps there and the card can take it: the same
+        // rule as the Switch's copy of this file (PS2_GPU_HW_WRAP there). PS2_GPU_HW_WRAP=0 refuses every blend with the clamp off.
+        if (!(flags & 2048u) && l.mask != 0) {
+            static const bool wrap_ok = os::env("PS2_GPU_HW_WRAP") != "0";
+            const std::uint32_t a = (modes >> 12) & 3u, b = (modes >> 14) & 3u, d = (modes >> 18) & 3u;
+            const bool convex = (a == 0 && b == 1 && d == 1) || (a == 1 && b == 0 && d == 0) || (a == b && d != 2);
+            if (!wrap_ok || !convex) {
+                l.why = "colour wrap-around (clamp off) with blending";
+                return l;
+            }
+        }
         if (!l.blend) l.alpha_out = false;  // a plain write (A = B = Cs...) uses no factor: the stored alpha is the raw one
     }
     if (((l.alpha_out && l.blend) || keep_alpha) && (l.mask & 8u)) {  // the blend uses the shape alpha as its factor (a/128 here, the stored alpha is a/255), or a failed test keeps the old alpha: dual-source blending or a draw of its own writes the alpha channel
@@ -1114,7 +1144,7 @@ double shape_pixels(const std::uint32_t *r) {
 void corner(std::vector<Vtx> &out, float x, float y, double z, std::uint32_t colour, float s, float t, float q, float fog, std::uint32_t si) {
     Vtx v;
     v.x = x, v.y = y;
-    v.z = static_cast<float>(std::clamp(z, 0.0, 16777215.0) / 16777216.0);
+    v.z = static_cast<float>(std::clamp(z, 0.0, g_zmax) * g_zscale);
     v.r = static_cast<float>(colour & 0xFFu), v.g = static_cast<float>((colour >> 8) & 0xFFu), v.b = static_cast<float>((colour >> 16) & 0xFFu), v.a = static_cast<float>(colour >> 24);
     v.s = s, v.t = t, v.q = q, v.fog = fog;
     v.si = si;
@@ -1300,6 +1330,7 @@ void make_plan(const Context &ctx, std::vector<Sub> &subs) {
     std::vector<BatchPlan> bp(g_batches.size());
     for (std::uint32_t bi = 0; bi < g_batches.size(); ++bi) {
         const Batch &b = g_batches[bi];
+        if (b.setups.size() >= kSetupWords) depth_range(b.setups[6]);
         const std::uint32_t nset = static_cast<std::uint32_t>(b.setups.size() / kSetupWords), base = static_cast<std::uint32_t>(P.setups.size() / kHwSetup);
         P.setups.resize(P.setups.size() + static_cast<std::size_t>(nset) * kHwSetup, 0);
         bp[bi].base = base;
@@ -1903,8 +1934,48 @@ WGPUBlendFactor factor_of(std::uint32_t f) {
     }
 }
 
+// How long the card path waits for an answer of the graphics library before it does without. Every answer waited for here takes
+// milliseconds; a wait with no end would be a black screen with nothing in the log.
+constexpr std::chrono::seconds kAnswerLimit{5};
+
+// Closes the validation error scope the calling thread opened. True when nothing went wrong inside it; what did is printed.
+// The answer is there at once on Dawn (the mode allows the call itself to give it: no other thread may move the device on) and
+// after a poll on wgpu-native.
+bool scope_clean(WGPUDevice device, const char *what) {
+    struct Answer {
+        std::atomic<bool> done{false};
+        bool bad = false;
+        const char *what;
+    };
+    auto *held = new std::shared_ptr<Answer>(new Answer);  // the callback's own hold: it may come after this function gave up
+    const std::shared_ptr<Answer> a = *held;
+    a->what = what;
+    WGPUPopErrorScopeCallbackInfo cb = WGPU_POP_ERROR_SCOPE_CALLBACK_INFO_INIT;
+    cb.mode = WGPUCallbackMode_AllowSpontaneous;
+    cb.callback = [](WGPUPopErrorScopeStatus, WGPUErrorType type, WGPUStringView message, void *u1, void *) {
+        auto *h = static_cast<std::shared_ptr<Answer> *>(u1);
+        if (type != WGPUErrorType_NoError) {
+            (*h)->bad = true;
+            std::fprintf(stderr, "[hw] %s did not build: %.*s\n", (*h)->what, static_cast<int>(message.length == WGPU_STRLEN ? std::strlen(message.data) : message.length), message.data);
+        }
+        (*h)->done.store(true, std::memory_order_release);
+        delete h;
+    };
+    cb.userdata1 = held;
+    wgpuDevicePopErrorScope(device, cb);
+    const auto limit = std::chrono::steady_clock::now() + kAnswerLimit;
+    while (!a->done.load(std::memory_order_acquire)) {
+        if (std::chrono::steady_clock::now() > limit) {
+            std::fprintf(stderr, "[hw] %s: the graphics library gave no answer; the painter draws instead\n", what);
+            return false;
+        }
+        wgpuDevicePoll(device, true, nullptr);
+    }
+    return !a->bad;
+}
+
 // One render pipeline per combination of blend, depth state and colour mask; `depth_only` is the second draw of a two-draw shape.
-// with async set the pipeline is made in the background (wgpuDeviceCreateRenderPipelineAsync) and the answer is nullptr until it is ready;
+// with async set the pipeline is made in the background (PipeWorker, or Dawn's own workers) and the answer is nullptr until it is ready;
 // the live path routes a shape to the painter meanwhile. The keys that were needed are written to games/<name>/hw/pipelines.txt and made at the next start.
 std::uint32_t pipe_key(const Look &l, bool depth_only, bool alpha_only) {
     const bool dual = g_dual && l.alpha_two && !depth_only && !alpha_only;
@@ -1923,7 +1994,12 @@ void record_pipeline_key(std::uint32_t key) {
     std::snprintf(line, sizeof line, "%08x\n", key);
     out << line;
 }
-WGPURenderPipeline build_pipeline(const Look &l, bool depth_only, bool alpha_only) {
+#ifdef PS2_WGPU_DAWN
+struct PipeAnswer { std::uint32_t key; };
+void pipe_made(WGPUCreatePipelineAsyncStatus status, WGPURenderPipeline p, WGPUStringView message, void *u1, void *);
+#endif
+// background (Dawn): asks for the pipeline and returns nullptr at once; pipe_made hands it over, on the window thread, from a poll.
+WGPURenderPipeline build_pipeline(const Look &l, bool depth_only, bool alpha_only, const std::uint32_t *background = nullptr) {
     const bool dual = g_dual && l.alpha_two && !depth_only && !alpha_only;
     Context &c = *g_gpu.ctx;
     WGPUVertexAttribute attrs[6] = {};
@@ -2008,34 +2084,28 @@ WGPURenderPipeline build_pipeline(const Look &l, bool depth_only, bool alpha_onl
     d.multisample.count = 1;
     d.multisample.mask = 0xFFFFFFFFu;
     d.fragment = &fs;
+#ifdef PS2_WGPU_DAWN
+    if (background) {
+        WGPUCreateRenderPipelineAsyncCallbackInfo cb = WGPU_CREATE_RENDER_PIPELINE_ASYNC_CALLBACK_INFO_INIT;
+        cb.mode = WGPUCallbackMode_AllowProcessEvents;
+        cb.callback = pipe_made;
+        cb.userdata1 = new PipeAnswer{*background};
+        wgpuDeviceCreateRenderPipelineAsync(c.device, &d, cb);
+        return nullptr;
+    }
+#endif
     std::lock_guard<std::mutex> scope_lock(g_scope_mutex);  // error scopes are the device's, not the thread's
     if (g_check) wgpuDevicePushErrorScope(c.device, WGPUErrorFilter_Validation);
     WGPURenderPipeline p = memlog::new_rpipe(c.device, &d);
-    if (g_check) {  // a pipeline that does not build sends the draw to the painter
-        bool done = false, bad = false;
-        struct Scope { bool *done, *bad; } scope{&done, &bad};
-        WGPUPopErrorScopeCallbackInfo cb = WGPU_POP_ERROR_SCOPE_CALLBACK_INFO_INIT;
-        cb.mode = WGPUCallbackMode_AllowProcessEvents;
-        cb.callback = [](WGPUPopErrorScopeStatus, WGPUErrorType type, WGPUStringView message, void *u1, void *) {
-            Scope *s2 = static_cast<Scope *>(u1);
-            if (type != WGPUErrorType_NoError) {
-                *s2->bad = true;
-                std::fprintf(stderr, "[hw] a pipeline did not build: %.*s\n", static_cast<int>(message.length == WGPU_STRLEN ? std::strlen(message.data) : message.length), message.data);
-            }
-            *s2->done = true;
-        };
-        cb.userdata1 = &scope;
-        wgpuDevicePopErrorScope(c.device, cb);
-        while (!done) wgpuDevicePoll(c.device, true, nullptr);
-        if (bad) {
-            if (p) memlog::del_rpipe(p);
-            p = nullptr;
-        }
+    if (g_check && !scope_clean(c.device, "a pipeline")) {  // a pipeline that does not build sends the draw to the painter
+        if (p) memlog::del_rpipe(p);
+        p = nullptr;
     }
     return p;
 }
 
 // The pipelines of the live path are made by one worker thread (wgpu-native's own wgpuDeviceCreateRenderPipelineAsync is not implemented in this release: it panics), the finished ones are taken over by the window thread.
+// Dawn has the call, and it is the one to use there: its device is not made for two threads at once (gpu.cpp's submit thread is off for that reason), but its own workers are.
 struct PipeJob { Look l; bool depth_only, alpha_only; std::uint32_t key; };
 struct PipeWorker {
     std::mutex m;
@@ -2045,6 +2115,10 @@ struct PipeWorker {
     bool started = false;
     void submit(const PipeJob &j) {
         std::lock_guard<std::mutex> lk(m);
+#ifdef PS2_WGPU_DAWN
+        build_pipeline(j.l, j.depth_only, j.alpha_only, &j.key);  // (the answer comes later, from a poll: pipe_made)
+        return;
+#endif
         jobs.push_back(j);
         if (!started) {
             started = true;
@@ -2067,6 +2141,17 @@ struct PipeWorker {
     }
 };
 PipeWorker *g_pipe_worker = nullptr;  // never destroyed: the process ends with _Exit
+#ifdef PS2_WGPU_DAWN
+void pipe_made(WGPUCreatePipelineAsyncStatus status, WGPURenderPipeline p, WGPUStringView message, void *u1, void *) {
+    const std::unique_ptr<PipeAnswer> a(static_cast<PipeAnswer *>(u1));
+    if (status != WGPUCreatePipelineAsyncStatus_Success) {
+        std::fprintf(stderr, "[hw] pipeline %08x did not build: %.*s\n", a->key, static_cast<int>(message.length == WGPU_STRLEN ? std::strlen(message.data) : message.length), message.data);
+        p = nullptr;
+    }
+    std::lock_guard<std::mutex> lk(g_pipe_worker->m);
+    g_pipe_worker->done.emplace_back(a->key, p);
+}
+#endif
 
 // The window thread takes the finished pipelines over.
 void drain_pipelines() {
@@ -3179,7 +3264,15 @@ void load_pipeline_keys() {
         if (!g_gpu.pipelines.count(k)) pipeline_for(l, depth_only, alpha_only, true), ++made;
     }
     // at the start the list is waited for, so that the first frames are drawn as they will be every time
+    const auto limit = std::chrono::steady_clock::now() + kAnswerLimit;
     while (!g_pending.empty()) {
+        if (std::chrono::steady_clock::now() > limit) {  // the rest comes while the game runs; the painter draws meanwhile
+            std::fprintf(stderr, "[hw-live] %zu of %u card pipelines are still being made: the game starts without waiting for them\n", g_pending.size(), made);
+            break;
+        }
+#ifdef PS2_WGPU_DAWN
+        wgpuDevicePoll(g_gpu.ctx->device, true, nullptr);
+#endif
         drain_pipelines();
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
@@ -3512,6 +3605,7 @@ Tgt *pick_source(const LiveBatch &b, Tgt &T, std::vector<std::uint8_t> &fed, Rec
 
 bool batch(const LiveBatch &b) {
     const std::uint32_t nset = b.setup_count;
+    depth_range(b.zpsm);
     static std::vector<Look> looks, alts;
     static std::vector<AlphaRange> rngs;
     static std::vector<std::uint8_t> has_alt;
@@ -4133,7 +4227,7 @@ Stage g_stage[kStages];
 int g_stage_next = 0, g_stage_now = -1;      // the stage to use next; the stage of this submit (copied in live_encode, mapped again in live_submitted)
 std::uint64_t g_stage_v = 0, g_stage_s = 0, g_stage_p = 0, g_stage_soff = 0, g_stage_poff = 0;
 bool g_stage_copy = false;                   // the copies of this submit are still to be recorded
-const bool g_staging = os::env("PS2_GPU_HW_STAGE") != "0";
+bool g_staging = os::env("PS2_GPU_HW_STAGE") != "0";
 
 std::uint64_t stage_bytes() {
     std::uint64_t n = 0;
@@ -4153,6 +4247,21 @@ void stage_map(Stage &s) {
     wgpuBufferMapAsync(s.buf, WGPUMapMode_Write, 0, s.cap, cb);
 }
 
+// Waits until the card has finished with a staging buffer. False when it never says so: the queue's own writes serve from then on.
+bool stage_free(Stage &s, WGPUDevice device) {
+    if (s.mapped || s.lost) return true;
+    const auto limit = std::chrono::steady_clock::now() + kAnswerLimit;
+    while (!s.mapped && !s.lost) {
+        if (std::chrono::steady_clock::now() > limit) {
+            std::fprintf(stderr, "[hw-live] a staging buffer never came back from the card: plain writes from here on\n");
+            g_staging = false;
+            return false;
+        }
+        wgpuDevicePoll(device, true, nullptr);
+    }
+    return true;
+}
+
 }  // namespace live
 
 // Writes the frame's vertices, setups and parameters into a staging buffer; false when the old queue writes have to do it.
@@ -4167,11 +4276,10 @@ bool stage_write(std::uint64_t vb, std::uint64_t sb, std::uint64_t pb) {
     const int i = g_stage_next;
     Stage &s = g_stage[i];
     if (s.buf && s.cap >= need) {
-        while (!s.mapped && !s.lost) wgpuDevicePoll(c.device, true, nullptr);  // the card is still reading it (three submits ago)
-        if (s.lost) return false;
+        if (!stage_free(s, c.device) || s.lost) return false;  // (the card may still be reading it, three submits ago)
     } else {
         if (s.buf) {
-            while (!s.mapped && !s.lost) wgpuDevicePoll(c.device, true, nullptr);  // a callback must not outlive the buffer it names
+            if (!stage_free(s, c.device)) return false;  // a callback must not outlive the buffer it names
             memlog::del_buffer(s.buf);
         }
         WGPUBufferDescriptor d = WGPU_BUFFER_DESCRIPTOR_INIT;
@@ -4532,6 +4640,10 @@ void live_submitted() {
     using namespace live;
     if (!LV.on) return;
     Tm tm(7);
+    if (static bool first = true; first && !LV.ops.empty()) {  // the last of the start's step lines (live_init has the others)
+        first = false;
+        std::fprintf(stderr, "[hw-live] the first drawing by the card is on its way (%zu steps, %zu runs)\n", LV.ops.size(), LV.runs.size());
+    }
     watch_word();
     if (g_log) {  // what comes before each draw (PS2_GPU_HW_LOG=1): the previous op's kind, and for a draw whether it is on the same picture and at the same point
         for (std::size_t i = 1; i < LV.ops.size(); ++i) {
@@ -4715,10 +4827,15 @@ bool live_init(Context &ctx) {
     g_log = os::env("PS2_GPU_HW_LOG") == "1";
     if (const std::string r = os::env("PS2_GPU_HW_ROUND"); !r.empty()) g_round = static_cast<float>(std::atof(r.c_str()));
     if (const std::string m = os::env("PS2_GPU_HW_CAP_MB"); !m.empty()) LV.cap_bytes = static_cast<std::uint64_t>(std::atoll(m.c_str())) << 20;
+    // each step says that it is behind us, so that a start that stands still shows where
+    const auto t0 = std::chrono::steady_clock::now();
+    const auto step = [t0](const char *what) { std::fprintf(stderr, "[hw-live] %s (%.0f ms)\n", what, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count()); };
+    step("setting up the card path");
     if (!build_layouts(ctx) || !g_gpu.display) {
         std::fprintf(stderr, "[hw-live] the card path could not be set up: the painter draws everything\n");
         return false;
     }
+    step("copy programs and draw shader made");
     // the depth load: a full-screen triangle writes the depth the memory holds
     {
         WGPUDepthStencilState ds = WGPU_DEPTH_STENCIL_STATE_INIT;
@@ -4741,25 +4858,12 @@ bool live_init(Context &ctx) {
         d.fragment = &fs;
         wgpuDevicePushErrorScope(ctx.device, WGPUErrorFilter_Validation);
         LV.load_z = memlog::new_rpipe(ctx.device, &d);
-        bool done = false, bad = false;
-        struct Scope {
-            bool *done, *bad;
-        } scope{&done, &bad};
-        WGPUPopErrorScopeCallbackInfo cb = WGPU_POP_ERROR_SCOPE_CALLBACK_INFO_INIT;
-        cb.mode = WGPUCallbackMode_AllowProcessEvents;
-        cb.callback = [](WGPUPopErrorScopeStatus, WGPUErrorType type, WGPUStringView message, void *u1, void *) {
-            Scope *s2 = static_cast<Scope *>(u1);
-            if (type != WGPUErrorType_NoError) {
-                *s2->bad = true;
-                std::fprintf(stderr, "[hw-live] the depth load pipeline did not build: %.*s\n", static_cast<int>(message.length == WGPU_STRLEN ? std::strlen(message.data) : message.length), message.data);
-            }
-            *s2->done = true;
-        };
-        cb.userdata1 = &scope;
-        wgpuDevicePopErrorScope(ctx.device, cb);
-        while (!done) wgpuDevicePoll(ctx.device, true, nullptr);
-        if (bad || !LV.load_z) return false;
+        if (!scope_clean(ctx.device, "the depth load pipeline") || !LV.load_z) {
+            std::fprintf(stderr, "[hw-live] the card path could not be set up: the painter draws everything\n");
+            return false;
+        }
     }
+    step("depth load pipeline made");
     LV.dummy_buf = make_buffer(ctx, 256, WGPUBufferUsage_Storage);
     WGPUTextureDescriptor td = WGPU_TEXTURE_DESCRIPTOR_INIT;
     td.dimension = WGPUTextureDimension_2D;

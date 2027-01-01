@@ -48,6 +48,8 @@ void note_surface_window(void *native, std::uint32_t width, std::uint32_t height
 bool has_surface();
 bool present(const DisplaySource &src);
 double busy_ms();
+std::uint32_t scale();       // the resolution painted at: PS2_SCALE, or less when the graphics chip cannot hold that
+std::uint32_t scale_limit(); // the largest it can hold (4 until init() has asked it)
 void stats();
 
 }

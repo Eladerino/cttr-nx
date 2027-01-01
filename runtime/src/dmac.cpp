@@ -6,7 +6,11 @@
 #include "gs/gs.hpp"
 #include "ipu/ipu.hpp"
 #include "hw.hpp"
+#include "ps2/dma_time.hpp"
+#include "ps2/frame_timer.hpp"
 #include "ps2/memory.hpp"
+#include "ps2/os.hpp"
+#include "ps2/pace.hpp"
 #include "ps2/system.hpp"
 #include "vif.hpp"
 #include "vu_micro.hpp"
@@ -89,25 +93,21 @@ std::uint8_t *target(std::uint32_t address) {
 // GS), so the VIF1 quadwords sent since the last GIF transfer ended count too, then its own quadwords. Here the data of both is
 // handed over at once, and a game that draws, waits for its textures' transfer to end and draws again (Crash Tag Team Racing's
 // title: 18 times the same scene in one frame, 2 million GIF quadwords a frame, more than the console's GIF can move) made the
-// PC draw them all. VIF1 itself still ends at once. Off by default (no variable or 0,0).
+// PC draw them all. VIF1 itself still ends at once. On for the games listed in ps2/dma_time.hpp, off for the others.
 std::uint32_t g_moved[10];
 std::uint64_t g_vif_ahead = 0;  // VIF1 quadwords since the last GIF transfer ended
 std::uint64_t g_gs_busy_until = 0;  // EE time when the queued GIF work is done
 bool g_pending[10];  // the data went through; STR and the end interrupt wait for the kEventDma0 + ch event
-struct DmaCosts { std::uint32_t vif1 = 0, gif = 0; };
-const DmaCosts &dma_costs() {
-    static const DmaCosts costs = [] {
-        DmaCosts c;
-        if (const char *v = std::getenv("PS2_DMA_TIME"); v && *v) {
-            c.vif1 = static_cast<std::uint32_t>(std::strtoul(v, nullptr, 10));
-            const char *comma = std::strchr(v, ',');
-            c.gif = comma ? static_cast<std::uint32_t>(std::strtoul(comma + 1, nullptr, 10)) : 0u;
-        }
+const dma_time::Costs &dma_costs() {
+    static const dma_time::Costs costs = [] {
+        const std::string serial = pace::serial_of(g_options.program_path);
+        const dma_time::Costs c = dma_time::pick(os::env("PS2_DMA_TIME"), serial);
+        if (c.on()) std::fprintf(stderr, "[dma] graphics transfers take the console's time: %u cycles per VIF1 quadword, %u per GIF quadword (%s; PS2_DMA_TIME=0 switches it off)\n", c.vif1, c.gif, serial.c_str());
         return c;
     }();
     return costs;
 }
-bool dma_timed(int ch) { return ch == 2 && (dma_costs().vif1 || dma_costs().gif); }
+bool dma_timed(int ch) { return ch == 2 && dma_costs().on(); }
 
 std::uint64_t g_total[10];
 
@@ -116,6 +116,8 @@ void deliver(int ch, std::uint32_t address, std::uint32_t qwc) {
     g_moved[ch] += qwc;
     g_total[ch] += qwc;
     if (ch == 1) g_vif_ahead += qwc;
+    if (ch == 1) frame_timer::count(frame_timer::kVif1Quadwords, qwc);
+    else if (ch == 2) frame_timer::count(frame_timer::kGifQuadwords, qwc);
     static const bool log = std::getenv("PS2_DMA_TIME_LOG") != nullptr;
     if (log) {
         static std::uint64_t last_frame = 0, last1 = 0, last2 = 0;

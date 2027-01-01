@@ -39,6 +39,7 @@
 #include "trusted.hpp"
 #include "hwcache.hpp"
 #include "hwstat.hpp"
+#include "chip_wait.hpp"  // last: it wraps the graphics library's waiting calls
 
 extern const char kGsShader[];
 extern const char kBlitShader[];
@@ -106,6 +107,7 @@ struct Overlay {
 } g_overlay;
 std::uint32_t g_field = 0, g_last_width = 0, g_last_height = 0;
 bool g_have_previous = false;
+std::uint32_t g_scale_limit = 4;  // the largest PS2_SCALE this chip's buffers allow (init)
 std::uint32_t g_scale = 1, g_copy_words = 1u << 20, g_field_words = 1u << 19;
 // Round 14 (D2-ROUND13-DIAGNOSIS.md §4.2): the gather/scatter pair arena
 // appended to scratch -- 65,536 (final word, shift, mask, value) pairs.
@@ -114,6 +116,25 @@ std::uint32_t g_scale = 1, g_copy_words = 1u << 20, g_field_words = 1u << 19;
 constexpr std::uint64_t GS_PAIR_WORDS = 65536ull * 4;
 constexpr std::uint32_t GS_PAIR_BASE = 2097152u;
 std::uint32_t g_sharp_2d = 1;
+
+// Where the game's picture goes in a window `w` x `h` (ps2::set_picture_fill): the rectangle of the window it covers, the size all of it
+// would have there, and what of it does not fit, for the last word of blit.wgsl's options.
+struct PictureFit {
+    float x, y, w, h;
+    std::uint32_t full_w, full_h, lost;
+};
+[[maybe_unused]] PictureFit fit_picture(float w, float h) {
+    const float aspect = g_options.widescreen ? 16.0f / 9.0f : 4.0f / 3.0f;
+    const int how = ps2::picture_fill();
+    if (how == 1 || w < 1 || h < 1) return {0, 0, w, h, static_cast<std::uint32_t>(w), static_cast<std::uint32_t>(h), 0};
+    if (how == 2) {
+        const float fw = std::max(w, h * aspect), fh = fw / aspect;
+        const auto share = [](float seen, float all) { return static_cast<std::uint32_t>(std::clamp((1.0f - seen / all) * 4096.0f, 0.0f, 4095.0f)); };
+        return {0, 0, w, h, static_cast<std::uint32_t>(fw), static_cast<std::uint32_t>(fh), share(w, fw) << 8 | share(h, fh) << 20};
+    }
+    const float fw = std::min(w, h * aspect), fh = fw / aspect;
+    return {(w - fw) * 0.5f, (h - fh) * 0.5f, fw, fh, static_cast<std::uint32_t>(fw), static_cast<std::uint32_t>(fh), 0};
+}
 
 std::uint32_t field_base(std::uint32_t field) { return g_copy_words + (field & 1u) * g_field_words; }
 
@@ -202,6 +223,9 @@ WGPUComputePipeline g_raster_mip = nullptr;
 std::thread *g_raster_mip_thread = nullptr;  // never destroyed: a running thread's destructor at exit would end the program
 std::atomic<bool> g_raster_mip_ready{false};
 std::mutex g_raster_mip_lock;
+WGPUComputePipeline g_raster_once = nullptr, g_raster_lite = nullptr;  // the cut-down draw programs (ONCE, and ONCE with LITE, in gs.wgsl)
+std::atomic<bool> g_raster_cut_ready{false};
+std::thread *g_raster_cut_thread = nullptr;  // never destroyed either
 #endif  // !PS2_DEKO
 
 struct Command {
@@ -211,6 +235,7 @@ struct Command {
     bool mip = false;  // kRaster only: the batch carries a mipmap table, so it needs the draw program built with HAS_MIP (g_raster_mip)
     bool lite = false;  // kRaster only: every setup is a PSMCT32 frame without DATE/DATM/ATE/PABE/FBA/AEM (raster_lite can draw it)
     bool tc = false;    // kRaster only: lite, and the depth buffer is one 32-bit word per pixel (or untested): raster_tc can draw it
+    bool once = false;  // kRaster only: a PSMCT32 frame whose depth buffer is one 32-bit word per pixel (or untested), whatever the flags (ONCE in gs.wgsl)
     bool packed = false;  // kUpload only: most of its texels are 4- or 8-bit, so it runs the program that writes those a word at a time (upload_packed in gs.wgsl)
 };
 
@@ -239,7 +264,15 @@ DkShader *pipeline_of(const Command &c) {
 #else
 WGPUComputePipeline pipeline_of(const Command &c) {
     if (c.packed && g_upload_packed) return g_upload_packed;
-    if (!c.mip || c.pipeline != kRaster) return g_pipelines[c.pipeline];
+    if (c.pipeline != kRaster) return g_pipelines[c.pipeline];
+    if (!c.mip) {
+        // PS2_RASTER_LITE: 0 the plain program for every batch, else the most cut-down one that fits (the Switch's setting of the same name).
+        // They are built in the background; until then the plain one draws the same picture.
+        if (!g_raster_cut_ready.load(std::memory_order_acquire)) return g_pipelines[kRaster];
+        if (c.tc && g_raster_lite) return g_raster_lite;
+        if (c.once && g_raster_once) return g_raster_once;
+        return g_pipelines[kRaster];
+    }
     if (!g_raster_mip_ready.load(std::memory_order_acquire)) {
         std::lock_guard<std::mutex> lock(g_raster_mip_lock);
         if (!g_raster_mip_ready.load(std::memory_order_acquire)) {
@@ -1159,6 +1192,23 @@ void read_upload_packed() {
     if (!v.empty()) g_upload_packed_on = v != "0";
 }
 
+// PS2_GPU_MIRROR_SKIP=0: host uploads always run the upload program into the graphics-memory mirror, as
+// before. On by default: an upload whose every block is a whole block and whose identity (id_upload) equals
+// the number each block already has cannot change the mirror, so queue_upload drops its PreOp and only the
+// identity stamp runs, giving the numbers the blocks already have. The skip is taken only while the two
+// consumers that observe uploads are off (the card path's live routing, g_live, and the hardware texture
+// cache, hwcache::g_on); with either on, uploads are queued and notified exactly as before.
+// PS2_MIRROR_SKIP_STAT=1 prints what was skipped every 300 frames, beside the decode cache's line.
+bool g_mirror_skip_on = true, g_mirror_skip_stat = false;
+struct MirrorSkipStat {
+    std::uint64_t uploads = 0, bytes = 0;
+} g_mirror_skip_count;
+void read_mirror_skip() {
+    const std::string v = os::env("PS2_GPU_MIRROR_SKIP");
+    if (!v.empty()) g_mirror_skip_on = v != "0";
+    g_mirror_skip_stat = !os::env("PS2_MIRROR_SKIP_STAT").empty();
+}
+
 void fmt_words(std::uint32_t psm, std::uint32_t bp, std::uint32_t bw, std::uint32_t *out);
 
 std::uint64_t mix64(std::uint64_t a, std::uint64_t b) {
@@ -1244,6 +1294,37 @@ void id_upload(const std::uint32_t *rec, std::uint64_t content) {
         g_id.block_seq[b] = ++g_id.seq;
         g_id.touched[b >> 5] = g_id.block_write[b >> 5] = g_id.seq;
     });
+}
+
+// The same walk as id_upload, asking instead what it would give: true only when the upload writes every
+// block whole and the number it would give each block is the number that block already has, so the bytes
+// are in the mirror already and the upload program would write them again unchanged (the mirror skip in
+// queue_upload). A block written in part mixes its old number in, so its number can never match; the
+// formats that keep bits of the word write every block in part, so their uploads never match either.
+bool upload_redundant(const std::uint32_t *rec, std::uint64_t content) {
+    const std::uint32_t rrw = rec[5], done = rec[6], pixels = rec[7], psm = rec[2];
+    if (!rrw || !pixels) return false;
+    const std::uint32_t x0 = rec[3], x1 = rec[3] + rrw - 1, y0 = rec[4] + done / rrw, y1 = rec[4] + (done + pixels - 1) / rrw;
+    if (x1 > 2047 || y1 > 2047) return false;  // id_upload stamps everything fresh there: nothing is unchanged
+    if (psm == 0x01 || psm == 0x31 || psm == 0x1B || psm == 0x24 || psm == 0x2C) return false;
+    const std::uint32_t full0 = rec[4] + (done + rrw - 1) / rrw, full_end = rec[4] + (done + pixels) / rrw;
+    std::uint64_t chunk = mix64(content, 0x0B10Cull);
+    for (int k : {0, 1, 2, 3, 4, 5, 6, 7, 9}) chunk = mix64(chunk, rec[k]);
+    chunk = mix64(chunk, rec[10] & 0x7FFFFFFFu);
+    std::uint32_t f[5];
+    fmt_words(psm, rec[0], rec[1], f);
+    bool same = true;
+    for_cells(f, x0, y0, x1, y1, [&](std::uint32_t b, std::uint32_t cx0, std::uint32_t cy0, std::uint32_t cx1, std::uint32_t cy1) {
+        if (!same) return;
+        if (cx0 < x0 || cx1 > x1 || cy0 < full0 || cy1 >= full_end) {  // a block this upload writes in part
+            same = false;
+            return;
+        }
+        bool drawn = false;
+        const std::uint64_t cur = block_id(b, drawn);
+        if (drawn || cur != (mix64(chunk, b) | 1)) same = false;
+    });
+    return same;
 }
 
 std::uint64_t bytes_id(const std::uint8_t *p, std::size_t n) {
@@ -1451,6 +1532,15 @@ void dec_stat_frame() {
                  static_cast<double>(words) * 4 / 1e6, static_cast<unsigned long long>(c.walks), static_cast<unsigned long long>(c.picture_walks),
                  static_cast<unsigned long long>(c.cells));
     g_dec_count = DecStat{};
+}
+
+void mirror_skip_stat_frame() {
+    if (!g_mirror_skip_stat || frame_count() % 300 != 0) return;
+    const MirrorSkipStat &c = g_mirror_skip_count;
+    std::fprintf(stderr, "[mirror-skip] frame %llu, last 300 frames: %llu uploads skipped (%.1f MB)\n",
+                 static_cast<unsigned long long>(frame_count()), static_cast<unsigned long long>(c.uploads),
+                 static_cast<double>(c.bytes) / 1e6);
+    g_mirror_skip_count = MirrorSkipStat{};
 }
 
 struct Decode {
@@ -1969,8 +2059,13 @@ void flush_batch() {
     }
     bool lite = b.fpsm == 0u && mip_offset == 0xFFFFFFFFu;
     for (std::size_t si = 0; lite && si < b.setups.size() / kSetupWords; ++si) lite = (b.setups[si * kSetupWords] & 0x95C0u) == 0u;
-    const bool tc = lite && (!b.zte || b.zpsm == 0x30u || b.zpsm == 0x31u);
-    g_commands.push_back({kRaster, std::min(lists.tiles, 1024u), (lists.tiles + 1023) / 1024, param, mip_offset != 0xFFFFFFFFu, lite, tc});
+    bool once = b.fpsm == 0u && mip_offset == 0xFFFFFFFFu && (!b.zte || b.zpsm == 0x30u || b.zpsm == 0x31u);
+    if (once && b.zte) {  // the frame and the depth buffer lie on one another: one thread's depth is another's colour, so nothing is kept
+        const Range c = region(b.fbp, b.fbw, b.fpsm, b.minx, b.miny, b.maxx, b.maxy), z = region(b.zbp, b.fbw, b.zpsm, b.minx, b.miny, b.maxx, b.maxy);
+        once = !c.overlaps(z.lo, z.hi);
+    }
+    const bool tc = lite && once;
+    g_commands.push_back({kRaster, std::min(lists.tiles, 1024u), (lists.tiles + 1023) / 1024, param, mip_offset != 0xFFFFFFFFu, lite, tc, once});
     g_shape_params.push_back(param);
     // D4 S7 T-0: the per-setup suffix of this batch's census line, built here where the records are final (plan_decodes has run, so
     // the dec words are assigned; the mipmap words are the draw's) and stashed or printed with the line below. Empty with the census
@@ -2152,8 +2247,26 @@ std::uint64_t queue_upload(const std::uint8_t *bytes, std::size_t size, std::uin
     op.y1 = im.dsay + last;
     op.image = im.id;
     const Range pal_range_of_upload = op.range;
-    queue_pre(op);
-    if (g_dec_on) id_upload(op.rec, source ? mix64(g_cache_uid, 0xCAC4Eull) : n < kCacheMinBytes ? bytes_id(bytes, n) : fresh_id());  // after queue_pre, as hwcache below
+    std::uint64_t content = 0;
+    bool have_content = false, skip = false;
+    if (g_dec_on && g_mirror_skip_on && !g_live && !hwcache::g_on) {  // the skip's gate: no live routing and no hardware texture cache observing this upload
+        content = source ? mix64(g_cache_uid, 0xCAC4Eull) : n < kCacheMinBytes ? bytes_id(bytes, n) : fresh_id();  // the number id_upload gives below, taken once, here
+        have_content = true;
+        // queue_pre would flush a batch this upload touches before queueing it; keep that flush (the batch's
+        // writes are stamped by it), then judge the upload against the numbers as they stand after it.
+        if (batch_conflict(op.range, op.clut)) {
+            g_why = op.clut ? kWhyClut : kWhyUpload;
+            emit_all();
+            g_why = kWhyFlush;
+        }
+        skip = upload_redundant(op.rec, content);
+        if (skip) {
+            g_mirror_skip_count.uploads += 1;
+            g_mirror_skip_count.bytes += n;
+        }
+    }
+    if (!skip) queue_pre(op);
+    if (g_dec_on) id_upload(op.rec, have_content ? content : source ? mix64(g_cache_uid, 0xCAC4Eull) : n < kCacheMinBytes ? bytes_id(bytes, n) : fresh_id());  // after queue_pre, as hwcache below; a skipped upload's stamp gives the numbers its blocks already have
     if (g_live) hw::pal_upload(im.dbp, im.dbw, im.dpsm, im.dsax, im.dsay, im.rrw, im.done, pixels, static_cast<std::uint32_t>(lead_bits), im.bpp, bytes, size, pal_range_of_upload.lo, pal_range_of_upload.hi);
     if (hwcache::g_on)  // after queue_pre: a batch that reads this memory was flushed by it and saw the old numbers
         hwcache::write_upload(im.dbp, im.dbw, im.dpsm, static_cast<int>(im.dsax), static_cast<int>(im.dsay + first), static_cast<int>(im.dsax + im.rrw - 1), static_cast<int>(im.dsay + last),
@@ -3327,6 +3440,7 @@ bool deko_load_shaders() {
     g_dec_stat = !os::env("PS2_DECODE_CACHE_STAT").empty();
     read_hw_decode_keep();
     read_upload_packed();
+    read_mirror_skip();
     deko::g_code_mem = deko::make_mem(deko::kCodeBytes, DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached | DkMemBlockFlags_Code);
     if (!deko::g_code_mem) {
         std::fprintf(stderr, "[gpu-deko] shader code memory allocation failed; using the software renderer\n");
@@ -6742,7 +6856,9 @@ void submit(WGPUTextureView present_view = nullptr) {
         g_query_ready = g_query_pending = false;
     }
     const bool measure = g_timestamps && !g_query_pending
-        && !card_work
+#ifdef PS2_WGPU_DAWN
+        && ps2::frame_timer::g_on  // Dawn turns the chip's ticks into time with a pass of its own in every submit that asks: only for the log that shows it
+#endif
         ;
     if (wt::g_on) ++wt::g_submits;
     WGPUCommandEncoder enc;
@@ -6756,13 +6872,15 @@ void submit(WGPUTextureView present_view = nullptr) {
     writes.endOfPassWriteIndex = 1;
     WGPUComputePassDescriptor cd = WGPU_COMPUTE_PASS_DESCRIPTOR_INIT;
     if (measure) cd.timestampWrites = &writes;
+    // With the card's work in between the submit is several passes: the first notes the start, and an empty one after the last the end.
+    if (measure && card_work) writes.endOfPassWriteIndex = WGPU_QUERY_SET_INDEX_UNDEFINED;
+    const WGPUComputePassDescriptor plain = WGPU_COMPUTE_PASS_DESCRIPTOR_INIT;
     WGPUComputePassEncoder pass;
     {
         wt::Scope s(wt::kBeginPass);
         pass = wgpuCommandEncoderBeginComputePass(enc, &cd);
     }
-    Pipeline current = kPipelines;
-    bool current_mip = false;
+    WGPUComputePipeline current = nullptr;  // the program itself, not its kind: a kind can have several (pipeline_of)
     ++g_submits;
     ++g_total_passes;
     static const unsigned skip = [] {  // PS2_GPU_SKIP=raster,snapshot: leave these kinds of work out (the picture is wrong; only to see what they cost)
@@ -6776,17 +6894,16 @@ void submit(WGPUTextureView present_view = nullptr) {
     for (const Command &c : g_commands) {
         if (card_work && hw::live_before(command_index)) {  // the card's work that goes before this command (the order of the command stream)
             pass = hw::live_encode(enc, command_index, pass);  // may go on in this compute pass or end it
-            if (!pass) pass = wgpuCommandEncoderBeginComputePass(enc, &cd);
-            current = kPipelines;
+            if (!pass) pass = wgpuCommandEncoderBeginComputePass(enc, &plain);
+            current = nullptr;
         }
         ++command_index;
         ++g_dispatches[c.pipeline];
         if (skip & (1u << c.pipeline)) continue;
-        if (c.pipeline != current || c.mip != current_mip) {
+        if (WGPUComputePipeline program = pipeline_of(c); program != current) {
             wt::Scope s(wt::kSetPipeline);
-            wgpuComputePassEncoderSetPipeline(pass, pipeline_of(c));
-            current = c.pipeline;
-            current_mip = c.mip;
+            wgpuComputePassEncoderSetPipeline(pass, program);
+            current = program;
         }
         const std::uint32_t offset = c.param * kParamStride;
         {
@@ -6801,6 +6918,13 @@ void submit(WGPUTextureView present_view = nullptr) {
         wt::Scope s(wt::kEndPass);
         wgpuComputePassEncoderEnd(pass);
         wgpuComputePassEncoderRelease(pass);
+    }
+    if (measure && card_work) {
+        writes.beginningOfPassWriteIndex = WGPU_QUERY_SET_INDEX_UNDEFINED;
+        writes.endOfPassWriteIndex = 1;
+        WGPUComputePassEncoder last = wgpuCommandEncoderBeginComputePass(enc, &cd);
+        wgpuComputePassEncoderEnd(last);
+        wgpuComputePassEncoderRelease(last);
     }
     if (measure) {
         wgpuCommandEncoderResolveQuerySet(enc, g_queries, 0, 2, g_query_resolve, 0);
@@ -6818,9 +6942,8 @@ void submit(WGPUTextureView present_view = nullptr) {
         rd.colorAttachments = &color;
         WGPURenderPassEncoder rp = wgpuCommandEncoderBeginRenderPass(enc, &rd);
         const float w = static_cast<float>(g_surface_width), h = static_cast<float>(g_surface_height);
-        const float aspect = g_options.widescreen ? 16.0f / 9.0f : 4.0f / 3.0f;
-        const float vw = std::min(w, h * aspect), vh = vw / aspect;
-        wgpuRenderPassEncoderSetViewport(rp, (w - vw) * 0.5f, (h - vh) * 0.5f, vw, vh, 0.0f, 1.0f);
+        const PictureFit fit = fit_picture(w, h);
+        wgpuRenderPassEncoderSetViewport(rp, fit.x, fit.y, fit.w, fit.h, 0.0f, 1.0f);
         wgpuRenderPassEncoderSetPipeline(rp, g_blit);
         wgpuRenderPassEncoderSetBindGroup(rp, 0, g_blit_group, 0, nullptr);
         wgpuRenderPassEncoderDraw(rp, 3, 1, 0, 0);
@@ -7160,17 +7283,15 @@ double bench_time(const std::vector<BenchBuffers> &bufs, unsigned skip, unsigned
         if (restore) wgpuCommandEncoderCopyBufferToBuffer(enc, g_bench.vram_copy, 0, g_vram, 0, bytes);
         for (std::size_t i = 0; i < g_bench.subs.size(); ++i) {
             WGPUComputePassEncoder pass = wgpuCommandEncoderBeginComputePass(enc, nullptr);
-            Pipeline current = kPipelines;
-            bool current_mip = false;
+            WGPUComputePipeline current = nullptr;
             for (std::size_t n = 0; n < g_bench.subs[i].commands.size(); ++n) {
                 const Command &c = g_bench.subs[i].commands[n];
                 if (skip & (1u << c.pipeline)) continue;
                 if (size_filter && size_filter <= 2 && c.pipeline == kRaster && ((c.x * c.y <= 8u) == (size_filter == 1))) continue;  // 1: leave out the small runs (8 tiles or fewer), 2: leave out the big ones
                 if (size_filter >= 3 && c.pipeline == kRaster && (g_bench_glow[i][n] != 0) == (size_filter == 3)) continue;  // 3: leave out the full-screen sprite passes (lane glow), 4: leave out all the others
-                if (c.pipeline != current || c.mip != current_mip) {
-                    wgpuComputePassEncoderSetPipeline(pass, pipeline_of(c));
-                    current = c.pipeline;
-                    current_mip = c.mip;
+                if (WGPUComputePipeline program = pipeline_of(c); program != current) {
+                    wgpuComputePassEncoderSetPipeline(pass, program);
+                    current = program;
                 }
                 const std::uint32_t offset = c.param * kParamStride;
                 wgpuComputePassEncoderSetBindGroup(pass, 0, bufs[i].group, 1, &offset);
@@ -7946,6 +8067,9 @@ static bool open_backend([[maybe_unused]] std::uint32_t backends, const char *na
     id.nextInChain = &extras.chain;
     g_instance = wgpuCreateInstance(&id);
 #endif
+#ifdef PS2_WGPU_DAWN
+    g_poll_instance = g_instance;  // whose events every wait hands over (wgpu_compat.hpp)
+#endif
     if (!g_instance) {
         std::fprintf(stderr, "[gpu] %s: no instance\n", name);
         return false;
@@ -7954,6 +8078,9 @@ static bool open_backend([[maybe_unused]] std::uint32_t backends, const char *na
     const auto give_up = [&] {
         if (g_device) wgpuDeviceRelease(g_device);
         if (adapter) wgpuAdapterRelease(adapter);
+#ifdef PS2_WGPU_DAWN
+        g_poll_instance = nullptr;
+#endif
         wgpuInstanceRelease(g_instance);
         g_device = nullptr;
         g_instance = nullptr;
@@ -8007,6 +8134,15 @@ static bool open_backend([[maybe_unused]] std::uint32_t backends, const char *na
     if (hw::enabled() && wgpuAdapterHasFeature(adapter, WGPUFeatureName_DualSourceBlending)) features[dd.requiredFeatureCount++] = WGPUFeatureName_DualSourceBlending;  // stored alpha in one draw; asked for only when the card path is on and the adapter offers it
     dd.requiredFeatures = features;
     dd.uncapturedErrorCallbackInfo.callback = on_error;
+#ifdef PS2_WGPU_DAWN
+    const DawnSwitches switches = dawn_switches(os::env("PS2_GPU_TRUSTED"), os::env("PS2_GPU_VALIDATE"));
+    WGPUDawnTogglesDescriptor toggles = {};
+    toggles.chain.sType = WGPUSType_DawnTogglesDescriptor;
+    toggles.enabledToggleCount = switches.count;
+    toggles.enabledToggles = switches.on;
+    if (switches.count) dd.nextInChain = &toggles.chain;
+    std::fprintf(stderr, "[gpu] Dawn switches:%s%s%s\n", switches.count > 0 ? " " : " none", switches.count > 0 ? switches.on[0] : "", switches.count > 1 ? (std::string(" ") + switches.on[1]).c_str() : "");
+#endif
     bool device_done = false;
     WGPURequestDeviceCallbackInfo dcb = WGPU_REQUEST_DEVICE_CALLBACK_INFO_INIT;
     dcb.mode = WGPUCallbackMode_AllowSpontaneous;
@@ -8131,6 +8267,21 @@ bool init(Mode m) {
     }
 #endif  // !PS2_DEKO
     if (const char *scale = std::getenv("PS2_SCALE")) g_scale = std::clamp<std::uint32_t>(static_cast<std::uint32_t>(std::atoi(scale)), 1u, 4u);
+#if !defined(PS2_DEKO) && !defined(__EMSCRIPTEN__)
+    // The two largest buffers grow with the square of the scale (scratch is 2 M words at 1x), and a phone's chip often binds no more
+    // than 128 MiB at once: 4x is a little over that. A scale this chip cannot bind becomes the largest one it can, instead of a
+    // painter that draws nothing. The menu shows the scale in force (gs::gpu::scale()).
+    if (WGPULimits have = WGPU_LIMITS_INIT; wgpuDeviceGetLimits(g_device, &have) == WGPUStatus_Success) {
+        const std::uint64_t most = std::min(have.maxStorageBufferBindingSize, have.maxBufferSize);
+        const std::uint32_t asked = g_scale;
+        while (g_scale_limit > 1 && ((2ull << 20) * g_scale_limit * g_scale_limit + GS_PAIR_WORDS) * 4 > most) --g_scale_limit;
+        g_scale = std::min(g_scale, g_scale_limit);
+        if (g_scale != asked)
+            std::fprintf(stderr, "[gpu] a resolution of %ux needs larger buffers than this graphics chip binds (%llu MB): %ux it is\n", asked,
+                         static_cast<unsigned long long>(most >> 20), g_scale);
+    }
+#endif
+    std::fprintf(stderr, "[gpu] painting at %ux\n", g_scale);
     // PS2_SHARP_2D: how upscaled 2D art (text, icons, menus) is filtered, see SHARP in gs.wgsl: 0 plain bilinear, 1 sharp (the
     // default), 2 sharpest
     if (const char *sharp = std::getenv("PS2_SHARP_2D")) g_sharp_2d = std::clamp<std::uint32_t>(static_cast<std::uint32_t>(std::atoi(sharp)), 0u, 2u);
@@ -8164,6 +8315,7 @@ bool init(Mode m) {
     g_dec_stat = !os::env("PS2_DECODE_CACHE_STAT").empty();
     read_hw_decode_keep();
     read_upload_packed();
+    read_mirror_skip();
     dec_reset();
     g_cache_copy.assign(kCacheWords, 0);
     g_readback = make_buffer(static_cast<std::uint64_t>(g_copy_words) * 4, WGPUBufferUsage_MapRead | WGPUBufferUsage_CopyDst);
@@ -8246,7 +8398,7 @@ bool init(Mode m) {
                          trusted_shader(g_vendor_id, is_windows, os::env("PS2_GPU_TRUSTED"), &trusted_why);
     if (trusted) std::fprintf(stderr, "[gpu] draw program without wgpu's run-time checks (%s)\n", trusted_why);
 #ifdef PS2_WGPU_DAWN
-    // Dawn has no trusted shader call (it is a wgpu.h extra): the standard call, run-time checks and all.
+    // Dawn has no trusted shader call (it is a wgpu.h extra): whether its shaders carry the checks was settled when the device was made (dawn_switches)
     WGPUShaderModule module = wgpuDeviceCreateShaderModule(g_device, &md);
 #else
     WGPUShaderModule module = trusted ? wgpuDeviceCreateShaderModuleTrusted(g_device, &md, WGPUShaderRuntimeChecks_None) : wgpuDeviceCreateShaderModule(g_device, &md);
@@ -8260,13 +8412,15 @@ bool init(Mode m) {
     const int scale = static_cast<int>(g_scale), tile = g_tile;
     const std::uint32_t sharp = g_sharp_2d;
     // `mip`: the draw program that reads mipmap levels (HAS_MIP in gs.wgsl); without it the program is the plain one
-    auto make_pipeline = [=](const char *name, bool mip) {
+    // `cut`: 0 the program as it is, 1 with ONCE, 2 with ONCE and LITE
+    const bool has_cut = shader_text.empty() || shader_text.find("override ONCE") != std::string::npos;
+    auto make_pipeline = [=](const char *name, bool mip, int cut = 0) {
         WGPUComputePipelineDescriptor cd = WGPU_COMPUTE_PIPELINE_DESCRIPTOR_INIT;
         cd.layout = g_pipeline_layout;
         cd.compute.module = module;
         cd.compute.entryPoint = view(name);
         // a shader loaded with PS2_GS_SHADER may lack the later constants; each is listed only when the shader declares it
-        WGPUConstantEntry constants[5];
+        WGPUConstantEntry constants[7];
         std::size_t count = 0;
         const auto set = [&](bool declared, const char *key, double value) {
             if (!declared) return;
@@ -8280,6 +8434,8 @@ bool init(Mode m) {
         set(has_fma, "EXPLICIT_FMA", explicit_fma ? 1.0 : 0.0);
         set(has_sharp, "SHARP", static_cast<double>(sharp));
         set(has_mip, "HAS_MIP", mip ? 1.0 : 0.0);
+        set(has_cut, "ONCE", cut >= 1 ? 1.0 : 0.0);
+        set(has_cut, "LITE", cut >= 2 ? 1.0 : 0.0);
         cd.compute.constantCount = count;
         cd.compute.constants = constants;
         return wgpuDeviceCreateComputePipeline(g_device, &cd);
@@ -8287,15 +8443,23 @@ bool init(Mode m) {
     // The mipmap variant of the draw program: most games never use it, and on FXC it would double the start. Built in a thread beside the
     // plain programs and the game's own start (the browser build has none and does it after them); a batch with a mipmap table waits for
     // it (pipeline_of).
+    if (g_raster_cut_thread) {
+        if (g_raster_cut_thread->joinable()) g_raster_cut_thread->join();
+        delete g_raster_cut_thread;
+        g_raster_cut_thread = nullptr;
+    }
     if (g_raster_mip_thread) {
         if (g_raster_mip_thread->joinable()) g_raster_mip_thread->join();
         delete g_raster_mip_thread;
         g_raster_mip_thread = nullptr;
     }
     g_raster_mip = nullptr;
+    g_raster_once = g_raster_lite = nullptr;
+    g_raster_cut_ready.store(false, std::memory_order_release);
+    const bool want_cut = has_cut && os::env("PS2_RASTER_LITE") != "0";
     g_raster_mip_ready.store(true, std::memory_order_release);  // nothing to wait for unless the thread below starts
     // the module is released by whoever finishes last: this function after the plain programs, the thread after its one
-    auto users = std::make_shared<std::atomic<int>>(has_mip ? 2 : 1);
+    auto users = std::make_shared<std::atomic<int>>(1 + (has_mip ? 1 : 0) + (want_cut ? 1 : 0));
     const auto release_module = [users, module]() {
         if (users->fetch_sub(1) == 1) wgpuShaderModuleRelease(module);
     };
@@ -8305,7 +8469,16 @@ bool init(Mode m) {
         std::fprintf(stderr, "[gpu] mipmap draw program %s in %.0f ms\n", g_raster_mip ? "compiled" : "FAILED (levels are ignored)", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
         release_module();
     };
+    const auto build_cut = [make_pipeline, release_module]() {
+        const auto start = std::chrono::steady_clock::now();
+        g_raster_once = make_pipeline(kEntryPoints[kRaster], false, 1);
+        g_raster_lite = make_pipeline(kEntryPoints[kRaster], false, 2);
+        std::fprintf(stderr, "[gpu] cut-down draw programs %s in %.0f ms\n", g_raster_once && g_raster_lite ? "compiled" : "FAILED (the plain one serves)", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
+        g_raster_cut_ready.store(true, std::memory_order_release);
+        release_module();
+    };
 #ifndef __EMSCRIPTEN__
+    if (want_cut) g_raster_cut_thread = new std::thread(build_cut);
     if (has_mip) {
         g_raster_mip_ready.store(false, std::memory_order_release);
         g_raster_mip_thread = new std::thread(build_mip);
@@ -8318,9 +8491,17 @@ bool init(Mode m) {
     // upload_packed (gs.wgsl): the upload program that writes 4- and 8-bit texels a word at a time. Built only when the
     // shader declares it: a file loaded with PS2_GS_SHADER may predate it, and the plain program then serves every upload.
     if (shader_text.empty() || shader_text.find("fn upload_packed(") != std::string::npos) g_upload_packed = make_pipeline("upload_packed", false);
+#ifndef __EMSCRIPTEN__
+    // PS2_RASTER_LITE=wait: from the first shape on (a test that compares pictures or times wants no plain program at the start); =once: ONCE alone, no LITE
+    if (const std::string v = os::env("PS2_RASTER_LITE"); want_cut && (v == "wait" || v == "once")) {
+        g_raster_cut_thread->join();
+        if (v == "once") g_raster_lite = nullptr;
+    }
+#endif
     std::fprintf(stderr, "[gpu] %d shaders compiled in %.0f ms\n", kPipelines, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - compile_start).count());
 #ifdef __EMSCRIPTEN__
     if (has_mip) build_mip();  // the browser build has no threads
+    if (want_cut) build_cut();
 #endif
     release_module();
 #endif  // PS2_DEKO
@@ -8738,6 +8919,7 @@ void flush() {
     wt::frame();
     if (stat::g_on) stat::frame_end();
     dec_stat_frame();
+    mirror_skip_stat_frame();
     if (hwcache::g_on && hwcache::counting()) {
         if (hwcache::verify_on()) {
             static std::vector<std::uint8_t> memory(kMemorySize);
@@ -9413,6 +9595,8 @@ bool note_acquire(unsigned status, double ms) {
 // survey, Dec 28): the platform side watches the window, the presenter polls. The host reports the
 // native window SDL currently holds on every window tick (note_surface_window, through window.cpp);
 // the poll at the head of every present compares it with the window the live surface was made from.
+// A report of no window at all (SDL holds none between a surface's destruction and the next one's
+// creation) drops the surface too: the presenter stays surfaceless until a window is reported again.
 // A changed window (or an acquire that answers Outdated, Lost or Error) drops the surface; while
 // there is none, presents draw and submit as usual and only the screen misses the pictures — the
 // game never waits on a surface. A dead surface is remade from the host's current window, retried
@@ -9426,6 +9610,7 @@ bool g_surface_dead = false;             // the surface is gone (or its window w
 unsigned g_surface_retry = 0;            // presents to wait before the next remake attempt
 unsigned g_surface_backoff = 30;         // the wait after a failed remake, doubling to the cap
 constexpr unsigned kSurfaceBackoffMax = 600;
+std::uint64_t g_surface_pictures = 0;    // pictures the live surface has actually shown; a remake that never shows one was made on a dead window
 
 void drop_surface() {
     if (!g_surface) return;
@@ -9439,14 +9624,33 @@ void surface_lost(const char *why) {
     drop_surface();
     g_surface_native = nullptr;
     g_surface_dead = true;
-    g_surface_retry = 0;  // the first remake is tried at the next present
-    g_surface_backoff = 30;
+    if (g_surface_pictures == 0) {
+        // This surface never showed a picture: the remake was made on a window that was already dead
+        // (a resume can hand over a window whose surface is gone before its first picture is asked
+        // for). Remaking on that same window at once, forever, is the black-screen loop of Dec 29:
+        // generations 3 to 510, every first acquire answering Error, the game running on unseen.
+        // Wait the remake backoff out instead, and lengthen it the way a failed remake does; a
+        // different window reported by the host clears the wait (note_surface_window).
+        g_surface_retry = g_surface_backoff;
+        g_surface_backoff = std::min(g_surface_backoff * 2, 120u);  // two seconds at most: somebody is looking at a black screen
+    } else {
+        g_surface_retry = 0;  // the first remake is tried at the next present
+        g_surface_backoff = 30;
+    }
     std::fprintf(stderr, "[gpu] the surface is gone (%s): the game goes on without presenting until the window is back\n", why);
+}
+
+void surface_shown() {
+    if (g_surface_pictures++ == 0) g_surface_backoff = 30;  // a live window: the next loss starts from the short wait again
 }
 
 void surface_poll() {
     if (!g_surface_presenter) return;
-    if (g_surface && g_host_native && g_host_native != g_surface_native) surface_lost("the window was replaced");
+    if (g_surface && g_host_native != g_surface_native) {
+        surface_lost(g_host_native ? "the window was replaced" : "the window is gone");
+        g_surface_retry = 0;  // the wait is for trying the same window again; the next one gets its chance at once
+        g_surface_backoff = 30;
+    }
     if (!g_surface_dead) return;
     if (!g_host_native) return;  // no window yet: stay surfaceless
     if (g_surface_retry) {
@@ -9461,7 +9665,7 @@ void surface_poll() {
     if (build_surface(target)) {
         g_surface_native = g_host_native;
         g_surface_dead = false;
-        g_surface_backoff = 30;
+        g_surface_pictures = 0;  // the wait stays as long as it has grown until a picture is really shown (surface_shown)
         std::fprintf(stderr, "[gpu] the surface is remade for the new window (generation %llu, %ux%u): presenting again\n",
                      static_cast<unsigned long long>(++g_surface_generation), target.width, target.height);
     } else {
@@ -9475,12 +9679,14 @@ void note_surface_attached(void *native) {
     g_surface_native = native;
     g_host_native = native;
     g_surface_dead = false;
+    g_surface_pictures = 0;
     std::fprintf(stderr, "[gpu] surface generation %llu\n", static_cast<unsigned long long>(++g_surface_generation));
 }
 #endif  // __ANDROID__
 
 void note_surface_window(void *native, std::uint32_t width, std::uint32_t height) {
 #ifdef __ANDROID__
+    if (native != g_host_native && g_surface_dead) g_surface_retry = 0;  // a different window than the one that died: try it at the next present, do not sit out the backoff
     g_host_native = native;
     g_host_width = width;
     g_host_height = height;
@@ -9564,7 +9770,10 @@ bool present(const DisplaySource &src) {
     const std::uint64_t frames_ahead = frames_cfg ? static_cast<std::uint64_t>(frames_cfg) : ((g_presentlog_frames_fwd() / 300) & 1) ? 2u : 1u;
     static std::uint64_t frame_n = 0;
     for (std::uint64_t k = frame_n >= 3 ? frame_n - 3 : 0; k + frames_ahead <= frame_n; ++k) dkFenceWait(&frame_fences[k & 3u], -1);  // every picture older than the allowance has finished
-    const int target = dkQueueAcquireImage(g_queue, dpres::g_swapchain);  // the queue waits for the image, not the CPU
+    const int target = [] {
+        const frame_timer::Span span(frame_timer::kWaitScreen);
+        return dkQueueAcquireImage(g_queue, dpres::g_swapchain);  // the queue waits for the image; the CPU only when all three are taken
+    }();
     const auto t_record = presentlog ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
     if (target < 0 || target >= static_cast<int>(dpres::kImages)) return true;
     const std::uint32_t slot = deko::take_slot();
@@ -9600,7 +9809,10 @@ bool present(const DisplaySource &src) {
     dkCmdBufSignalFence(g_cmdbuf, &deko::g_fences[slot], true);
     dkCmdBufSignalFence(g_cmdbuf, &frame_fences[frame_n & 3u], true);
     dkQueueSubmitCommands(g_queue, dkCmdBufFinishList(g_cmdbuf));
-    dkQueuePresentImage(g_queue, dpres::g_swapchain, target);
+    {
+        const frame_timer::Span span(frame_timer::kWaitScreen);
+        dkQueuePresentImage(g_queue, dpres::g_swapchain, target);
+    }
     dkQueueFlush(g_queue);
     ++frame_n;
     ++dpres::g_presents;
@@ -9633,9 +9845,8 @@ bool present(const DisplaySource &src) {
     const std::uint32_t param = display_params(src, current);
     push_display(src, current, param);
     const float sw = static_cast<float>(g_surface_width), sh = static_cast<float>(g_surface_height);
-    const float aspect = g_options.widescreen ? 16.0f / 9.0f : 4.0f / 3.0f;
-    const float vw = std::min(sw, sh * aspect), vh = vw / aspect;
-    const std::uint32_t blit[8] = {src.width * g_scale, src.height * g_scale, current, previous, blend ? 1u : 0u, static_cast<std::uint32_t>(vw), static_cast<std::uint32_t>(vh), ps2::video_options()};
+    const PictureFit fit = fit_picture(sw, sh);
+    const std::uint32_t blit[8] = {src.width * g_scale, src.height * g_scale, current, previous, blend ? 1u : 0u, fit.full_w, fit.full_h, ps2::video_options() | fit.lost};
     post::drain();  // the last picture is presented before this one's acquire
     std::memcpy(post::g_blit, blit, sizeof blit);  // written by the next submit (its job with the submit thread), before the frame's other writes
     post::g_blit_pending = true;
@@ -9657,6 +9868,7 @@ bool present(const DisplaySource &src) {
     if (faked && fake.status) st.status = static_cast<WGPUSurfaceGetCurrentTextureStatus>(fake.status);
     else {
         wt::Scope s(wt::kAcquire);
+        const frame_timer::Span span(frame_timer::kWaitScreen);
         wgpuSurfaceGetCurrentTexture(g_surface, &st);
     }
     ps2::hitch::enter_present_stage(nullptr);
@@ -9678,6 +9890,9 @@ bool present(const DisplaySource &src) {
         }
         return true;
     }
+#ifdef __ANDROID__
+    surface_shown();  // the acquire answered: this surface's window is a live one
+#endif
     WGPUTextureView target = wgpuTextureCreateView(st.texture, nullptr);
     const auto submit_from = PresentLog::Clock::now();
     ps2::hitch::enter_present_stage("submitting the picture (submit)");
@@ -9690,6 +9905,7 @@ bool present(const DisplaySource &src) {
         ps2::hitch::enter_present_stage("presenting the picture (wgpuSurfacePresent)");
         {
             wt::Scope s(wt::kPresent);
+            const frame_timer::Span span(frame_timer::kWaitScreen);
             wgpuSurfacePresent(g_surface);
         }
 #endif
@@ -9943,9 +10159,8 @@ bool present_again() {
     // the same picture as the last present (its fields are still in the scratch buffer: the game draws nothing while it waits), with the
     // window's size and the picture look of now
     const float sw = static_cast<float>(g_surface_width), sh = static_cast<float>(g_surface_height);
-    const float aspect = g_options.widescreen ? 16.0f / 9.0f : 4.0f / 3.0f;
-    const float vw = std::min(sw, sh * aspect), vh = vw / aspect;
-    const std::uint32_t tail[3] = {static_cast<std::uint32_t>(vw), static_cast<std::uint32_t>(vh), ps2::video_options()};
+    const PictureFit fit = fit_picture(sw, sh);
+    const std::uint32_t tail[3] = {fit.full_w, fit.full_h, ps2::video_options() | fit.lost};
     wgpuQueueWriteBuffer(g_queue, g_blit_params, 20, tail, sizeof tail);
     WGPUSurfaceTexture st = WGPU_SURFACE_TEXTURE_INIT;
     wgpuSurfaceGetCurrentTexture(g_surface, &st);
@@ -9960,6 +10175,9 @@ bool present_again() {
         }
         return false;
     }
+#ifdef __ANDROID__
+    surface_shown();  // the acquire answered: this surface's window is a live one
+#endif
     WGPUTextureView target = wgpuTextureCreateView(st.texture, nullptr);
     submit(target);
 #ifndef __EMSCRIPTEN__
@@ -9971,6 +10189,9 @@ bool present_again() {
 }
 
 #endif  // PS2_DEKO
+std::uint32_t scale() { return g_scale; }
+std::uint32_t scale_limit() { return g_scale_limit; }
+
 double busy_ms() {
     if (!g_measured) return 0.0;
     return static_cast<double>(g_measured_ns) / static_cast<double>(g_measured) * static_cast<double>(g_total_passes) / 1e6;

@@ -2,6 +2,7 @@
 
 #include "hw.hpp"
 #include "iop/sif.hpp"
+#include "ps2/frame_timer.hpp"
 #include "ps2/generated.hpp"
 #include "ps2/memory.hpp"
 #include "ps2/system.hpp"
@@ -12,6 +13,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <stdexcept>
 #include <cstdio>
 #include <cstdlib>
@@ -114,6 +116,7 @@ std::uint32_t g_osd_config = 0;
 pace::Hold g_pace;
 pace::Count g_pace_count;
 std::uint64_t g_pace_until = 0;
+std::atomic<std::uint64_t> g_pictures_made{0};  // g_pace_count.pictures, for the window's frame rate counter
 int g_pace_thread = 0;
 int g_pace_held = 0;  // threads in kWaitPace (a hint for on_vblank_start, counted again there)
 
@@ -569,10 +572,16 @@ void pace_setup(int every, const char *source) {
 }
 
 int pace_every() { return g_pace.every; }
+std::uint64_t pictures_made() { return g_pictures_made.load(std::memory_order_relaxed); }
 
 void pace_picture() {
     const std::uint64_t frame = frame_count();
+    const std::uint64_t pictures = g_pace_count.pictures;
     g_pace_count.picture(frame);
+    if (g_pace_count.pictures != pictures) {
+        frame_timer::count(frame_timer::kNewPictures);
+        g_pictures_made.fetch_add(1, std::memory_order_relaxed);
+    }
     if (g_pace.every <= 1) return;
     const std::uint64_t until = g_pace.picture(frame);
     if (!until) return;
@@ -723,11 +732,12 @@ void handle_syscall(Cpu &c, std::uint32_t pc) {
         // picture per frame by the time the graphics chip takes; here drawing costs no game time, so the loop drew the same
         // scene 18 times per frame and the PC drew all of them.
         static const bool rotate_vsync = [] { const char *v = std::getenv("PS2_ROTATE_VSYNC"); return v && *v && *v != '0'; }();
-        bool alone = rotate_vsync && n == 0x2B && !g_in_handler && t && t->priority == prio;
+        bool alone = (rotate_vsync || frame_timer::g_on) && n == 0x2B && !g_in_handler && t && t->priority == prio;
         if (alone)
             for (auto &[id, x] : g_threads)
                 if (&x != t && x.status == kReady && x.priority == prio) { alone = false; break; }
-        if (alone) {
+        if (alone) frame_timer::count(frame_timer::kLoneYields);
+        if (alone && rotate_vsync) {
             block_current(c, kWaitVblank, prio);  // returns the priority, as the call does, when the blank releases it
             break;
         }

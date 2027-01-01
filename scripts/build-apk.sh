@@ -32,6 +32,14 @@
 # for a one-off test but cannot update an installed app: Android only
 # installs an update over an app signed with the same key.
 #
+# Which app it is: CTTR_APP_ID is the package id, org.cttrnx.test (the
+# bring-up app's) unless it is set. The game's own is
+# io.github.eladerino.cttrnx. An app under another id is another app, with
+# files of its own: the disc is set up again there, and a save goes over
+# with Copy save out and Bring a save in on the menu's INFO page.
+# CTTR_BADGE=test puts the orange flask on the icon and =trainer the navy
+# T; without it the icon is plain. CTTR_LABEL is the name under the icon.
+#
 # The native libraries are stripped (the unstripped libmain.so carries
 # the full debug info) and stored compressed in the APK, the shape the
 # M1 package proved on device; page-aligned zipalign keeps the door
@@ -42,6 +50,12 @@ cd "$(dirname "$0")/.."
 VER="${1:-0.1.3-test}"
 OUT="${2:-build-android/apk}"
 case "$OUT" in /*) ;; *) OUT="$PWD/$OUT" ;; esac
+APP_ID="${CTTR_APP_ID:-org.cttrnx.test}"
+LABEL="${CTTR_LABEL:-CTTR}"
+BADGE="${CTTR_BADGE:-}"
+case "$BADGE" in ''|test|trainer) ;; *) echo "CTTR_BADGE is test, trainer or nothing" >&2; exit 1 ;; esac
+[[ "$APP_ID" =~ ^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$ ]] || { echo "CTTR_APP_ID is not a package id: $APP_ID" >&2; exit 1; }
+[[ "$LABEL" =~ ^[A-Za-z0-9\ ]+$ ]] || { echo "CTTR_LABEL holds letters, digits and spaces only" >&2; exit 1; }
 API=26            # the oldest Android the app runs on (the M1 badging)
 ABI=arm64-v8a     # 64-bit ARM only
 
@@ -90,10 +104,21 @@ if [ -d android/res ]; then
     "$BT/aapt2" compile --dir android/res -o "$W/res-app.zip"
     RESZIPS+=("$W/res-app.zip")
 fi
-"$BT/aapt2" link -o "$W/base.apk" -I "$JAR" --manifest android/AndroidManifest.xml \
+BADGED=()
+if [ -n "$BADGE" ]; then
+    "$BT/aapt2" compile --dir "android/res-$BADGE" -o "$W/res-badge.zip"
+    BADGED=(-R "$W/res-badge.zip")  # over the plain icon of the same name
+fi
+# The id is the package's alone: the Java classes keep their names, which the manifest spells out in full. The log provider's
+# authority has to follow the id, or two of these apps could not be on one phone.
+sed -e "s/package=\"org\.cttrnx\.test\"/package=\"$APP_ID\"/" \
+    -e "s/android:authorities=\"org\.cttrnx\.test\.logs\"/android:authorities=\"$APP_ID.logs\"/" \
+    -e "s/android:label=\"CTTR\"/android:label=\"$LABEL\"/" android/AndroidManifest.xml > "$W/AndroidManifest.xml"
+echo "app: $APP_ID, \"$LABEL\"${BADGE:+, $BADGE badge}"
+"$BT/aapt2" link -o "$W/base.apk" -I "$JAR" --manifest "$W/AndroidManifest.xml" \
     --min-sdk-version $API --target-sdk-version "$TARGET" \
     --version-code "$VCODE" --version-name "$VER" \
-    --java "$W/gen" "${RESZIPS[@]}"
+    --java "$W/gen" ${BADGED[@]+"${BADGED[@]}"} "${RESZIPS[@]}"
 
 echo "== Java and dex"
 find "$SDLJAVA" android/java "$W/gen" -name '*.java' > "$W/sources.txt"

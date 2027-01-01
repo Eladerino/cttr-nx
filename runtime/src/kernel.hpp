@@ -33,5 +33,6 @@ void pace_setup(int every, const char *source);
 int pace_every();
 void pace_picture();
 void pace_report();
+std::uint64_t pictures_made();  // new pictures so far, from any thread: refreshes in which the shown buffer changed
 
 }

@@ -60,7 +60,8 @@ for src in runtime/src/gs/gs.cpp runtime/src/gs/gpu/gpu.cpp runtime/src/gs/gpu/t
     cc $src $OUT/obj/$(basename $src).obj $RTFLAGS $DEKO
 done
 echo '=== runtime: VU thread, VIF, queue, disc, memory card ==='
-for src in runtime/src/system.cpp runtime/src/gs/queue.cpp runtime/src/gs/gif.cpp runtime/src/vu_micro.cpp runtime/src/vif.cpp \
+for src in runtime/src/system.cpp runtime/src/frame_timer.cpp runtime/src/kernel.cpp runtime/src/dmac.cpp runtime/src/gs/queue.cpp \
+           runtime/src/gs/gif.cpp runtime/src/vu_micro.cpp runtime/src/vif.cpp \
            runtime/src/disc.cpp runtime/src/os.cpp runtime/src/iop/sio2.cpp; do
     cc $src $OUT/obj/$(basename $src).obj $RTFLAGS -I$PWD/runtime/src
 done

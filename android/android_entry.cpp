@@ -30,10 +30,13 @@
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <utility>
 #include <sys/stat.h>
 #include <vector>
 
 #include <SDL.h>  // SDL_AndroidGetExternalStoragePath / SDL_AndroidGetInternalStoragePath
+
+#include "ps2/os.hpp"  // the settings file (PS2_CONFIG_FILE)
 
 int ps2_host_main(int argc, char **argv);
 
@@ -130,6 +133,12 @@ extern "C" int SDL_main(int, char **) {
     // readable.
     const std::string errlog = base + "/stderr.log";
     const std::string outlog = base + "/stdout.log";
+    // The two runs before this one are kept (stderr.1.log the last, stderr.2.log the one before): a player who reports a problem has
+    // usually started the game again since.
+    for (const std::string &name : {base + "/stderr", base + "/stdout"}) {
+        std::rename((name + ".1.log").c_str(), (name + ".2.log").c_str());
+        std::rename((name + ".log").c_str(), (name + ".1.log").c_str());
+    }
     std::freopen(errlog.c_str(), "w", stderr);
     std::freopen(outlog.c_str(), "w", stdout);
     std::setvbuf(stderr, nullptr, _IONBF, 0);
@@ -144,6 +153,28 @@ extern "C" int SDL_main(int, char **) {
                      "[cttr-android] %s is not set up; the setup screen runs first\n",
                      game.c_str());
         return 1;
+    }
+
+    // Vector programs the build does not know are written here as the game meets them, for the next build to translate. The host
+    // records only when the folders exist, and nothing made them on a phone, so playing there never taught the library anything.
+    ::mkdir((game + "/vu0").c_str(), 0777);
+    ::mkdir((game + "/vu1").c_str(), 0777);
+
+    // A memory card the player brought in (CttrActivity's Bring a save in) takes its place now, before anything opens the card. The
+    // one it replaces is kept under a name of its own, never over an earlier one.
+    const std::string card = game + "/memcard.ps2", brought = game + "/memcard.brought.ps2";
+    if (file_exists(brought)) {
+        std::string kept;
+        for (int n = 1; kept.empty() || file_exists(kept); ++n) kept = game + "/memcard.kept-" + std::to_string(n) + ".ps2";
+        const bool had = file_exists(card);
+        if (had && std::rename(card.c_str(), kept.c_str()) != 0) {
+            std::fprintf(stderr, "[cttr-android] the card brought in was not used: the old one could not be put aside\n");
+        } else if (std::rename(brought.c_str(), card.c_str()) != 0) {
+            if (had) std::rename(kept.c_str(), card.c_str());
+            std::fprintf(stderr, "[cttr-android] the card brought in was not used: it could not be moved into place\n");
+        } else {
+            std::fprintf(stderr, "[cttr-android] playing on with the card brought in%s%s\n", had ? "; the old one is " : "", had ? kept.c_str() : "");
+        }
     }
 
     // The settings file, as on Switch (config.txt beside the card folder there; here at the top of the
@@ -171,114 +202,48 @@ extern "C" int SDL_main(int, char **) {
     }
     setenv("PS2_WIDESCREEN", widescreen ? "1" : "0", 1);
 
-    // The display compare's setting, the same way again: gs.cpp reads PS2_GS_COMPARE with getenv
-    // (the mirror mode's GPU-vs-CPU picture check, PS2_GS=both), which no Android start would
-    // otherwise see. Forwarding it here makes the check reachable on the phone for diagnosis;
-    // no line keeps it off, and it costs nothing when off.
-    if (FILE *f = std::fopen(config.c_str(), "r")) {
-        char line[256];
-        while (std::fgets(line, sizeof line, f)) {
-            const char *key = "PS2_GS_COMPARE=";
-            const std::size_t n = std::strlen(key);
-            if (std::strncmp(line, key, n) != 0) continue;
-            std::string value(line + n);
-            while (!value.empty() && (value.back() == '\n' || value.back() == '\r' || value.back() == ' ' || value.back() == '\t')) value.pop_back();
-            if (!value.empty()) {
-                setenv("PS2_GS_COMPARE", value.c_str(), 1);
-                std::fprintf(stderr, "[cttr-android] PS2_GS_COMPARE=%s (from config.txt)\n", value.c_str());
-            }
-            break;
-        }
-        std::fclose(f);
-    }
+    // Every other line goes into the environment in one go. Much of the runtime asks std::getenv, which an Android start fills with
+    // nothing, and lines used to be forwarded here one name at a time as each was found dead: the Resolution row's PS2_SCALE never
+    // was, so the menu said 4x while the painter ran at 1x. Two names stay out: PS2_ANDROID_SURFACE was read above (its variable is
+    // tested for being there at all, so "0" would switch it on) and PS2_WIDESCREEN was just set.
+    std::vector<std::string> leave_out{"PS2_ANDROID_SURFACE", "PS2_WIDESCREEN"};
+    // These too are tested only for being there, while the menu writes 0 for off.
+    for (const char *name : {"PS2_VU_INTERPRET", "PS2_VU_CHECK", "PS2_PRESENT_LOG", "PS2_ONE_THREAD"})
+        if (ps2::os::env(name) == "0") leave_out.emplace_back(name);
+    for (const std::string &line : ps2::os::config_to_environment(leave_out)) std::fprintf(stderr, "[cttr-android] %s (from config.txt)\n", line.c_str());
 
-    // The one-thread switch, the same way again: host/window.cpp reads PS2_ONE_THREAD with getenv
-    // (the runtime's supported single-thread mode: emulation and window on one thread). Forwarding
-    // it lets a diagnosis run serialise the GPU work on one thread; no line keeps the threaded run.
-    if (FILE *f = std::fopen(config.c_str(), "r")) {
-        char line[256];
-        while (std::fgets(line, sizeof line, f)) {
-            const char *key = "PS2_ONE_THREAD=";
-            const std::size_t n = std::strlen(key);
-            if (std::strncmp(line, key, n) != 0) continue;
-            std::string value(line + n);
-            while (!value.empty() && (value.back() == '\n' || value.back() == '\r' || value.back() == ' ' || value.back() == '\t')) value.pop_back();
-            if (!value.empty()) {
-                setenv("PS2_ONE_THREAD", value.c_str(), 1);
-                std::fprintf(stderr, "[cttr-android] PS2_ONE_THREAD=%s (from config.txt)\n", value.c_str());
-            }
-            break;
-        }
-        std::fclose(f);
-    }
+    // Fast drawing (the menu's row writes PS2_GPU_HW alone): the rest of what the Switch's release/config.txt sets with it. A line of
+    // the player's own in config.txt wins.
+    const bool chip_draw = ps2::os::env("PS2_GPU_HW") == "1";
+    if (chip_draw)
+        for (const auto &[name, value] : {std::pair{"PS2_GPU_HW_SWITCH_MIN", "0"}, {"PS2_GPU_HW_Z32", "1"}, {"PS2_GPU_HW_BLEND2", "1"}})
+            if (ps2::os::env(name).empty()) setenv(name, value, 1);
 
-    // The Renderer row's setting, the same way: the menu writes PS2_GS to the config file (window.cpp),
-    // and the GS reads it with getenv when it starts (gs.cpp), which no Android start would otherwise
-    // see. A line naming it is put in the environment here so the row means what it says on Android
-    // too; no line keeps the default (the GPU painter).
-    if (FILE *f = std::fopen(config.c_str(), "r")) {
-        char line[256];
-        while (std::fgets(line, sizeof line, f)) {
-            const char *key = "PS2_GS=";
-            const std::size_t n = std::strlen(key);
-            if (std::strncmp(line, key, n) != 0) continue;
-            std::string value(line + n);
-            while (!value.empty() && (value.back() == '\n' || value.back() == '\r' || value.back() == ' ' || value.back() == '\t')) value.pop_back();
-            if (!value.empty()) {
-                setenv("PS2_GS", value.c_str(), 1);
-                std::fprintf(stderr, "[cttr-android] PS2_GS=%s (from config.txt)\n", value.c_str());
-            }
-            break;
-        }
-        std::fclose(f);
-    }
-
-    // The present log's switch, the same way again: gpu.cpp's PresentLog reads PS2_PRESENT_LOG with
-    // std::getenv (a per-second count of presented pictures, the runtime's own counter). Forwarding
-    // it lets a diagnosis or A/B run count pictures on the phone; no line keeps it off.
-    if (FILE *f = std::fopen(config.c_str(), "r")) {
-        char line[256];
-        while (std::fgets(line, sizeof line, f)) {
-            const char *key = "PS2_PRESENT_LOG=";
-            const std::size_t n = std::strlen(key);
-            if (std::strncmp(line, key, n) != 0) continue;
-            std::string value(line + n);
-            while (!value.empty() && (value.back() == '\n' || value.back() == '\r' || value.back() == ' ' || value.back() == '\t')) value.pop_back();
-            if (!value.empty()) {
-                setenv("PS2_PRESENT_LOG", value.c_str(), 1);
-                std::fprintf(stderr, "[cttr-android] PS2_PRESENT_LOG=%s (from config.txt)\n", value.c_str());
-            }
-            break;
-        }
-        std::fclose(f);
-    }
-
-    // The present-mode and frame-latency switches, the same way a third time: build_surface reads
-    // PS2_PRESENT_MODE and PS2_FRAME_LATENCY with os::env (the tree's present experiments,
-    // docs/speed.md). Without a forward, a config line naming them silently does nothing on the
-    // phone (the w8 pass's first Fifo/Mailbox runs measured the default twice before this was
-    // spotted in their logs). Forward both; no line keeps the surface's own choice.
-    // PS2_GPU_STAT rides the same loop: hwstat.cpp reads it with std::getenv, and the quick
-    // menu's GPU statistics row writes it to config.txt on Android — without a forward that row
-    // silently does nothing on the phone too (the w8 pass's first GPU-stats run logged no stats
-    // before this was spotted).
-    // PS2_FRAME_SPLIT rides it too: window.cpp's working/waiting split reads it with std::getenv,
-    // and gpu.cpp's PresentLog times the present steps while it is set.
-    for (const char *name : {"PS2_PRESENT_MODE", "PS2_FRAME_LATENCY", "PS2_GPU_STAT", "PS2_FRAME_SPLIT"}) {
-        if (FILE *f = std::fopen(config.c_str(), "r")) {
-            char line[256];
-            const std::string key = std::string(name) + "=";
-            while (std::fgets(line, sizeof line, f)) {
-                if (std::strncmp(line, key.c_str(), key.size()) != 0) continue;
-                std::string value(line + key.size());
-                while (!value.empty() && (value.back() == '\n' || value.back() == '\r' || value.back() == ' ' || value.back() == '\t')) value.pop_back();
-                if (!value.empty()) {
-                    setenv(name, value.c_str(), 1);
-                    std::fprintf(stderr, "[cttr-android] %s=%s (from config.txt)\n", name, value.c_str());
-                }
-                break;
-            }
+    // A resolution (or a way of drawing) the phone cannot start with must not lock the player out, because the row that sets it is inside the game. The
+    // file below counts the starts at a raised resolution or with fast drawing that have not shown two seconds of pictures yet (window.cpp removes it
+    // then); after two of them the game goes back to 1x, in config.txt too. Two and not one: the first start at a new resolution
+    // builds its shaders, and a player may well close the app during that.
+    const std::string trying = base + "/resolution.trying";
+    const int scale = std::atoi(ps2::os::env("PS2_SCALE").c_str());
+    if (scale > 1 || chip_draw) {
+        const int asked = scale + (chip_draw ? 100 : 0);
+        int failed = 0, at = 0;
+        if (FILE *f = std::fopen(trying.c_str(), "r")) {
+            if (std::fscanf(f, "%d %d", &failed, &at) != 2 || at != asked) failed = 0;
             std::fclose(f);
+        }
+        if (failed >= 2) {
+            std::fprintf(stderr, "[cttr-android] two starts at %dx%s showed no game; back to 1x and the painter\n", scale, chip_draw ? " with fast drawing" : "");
+            for (const auto &[name, value] : {std::pair{"PS2_SCALE", "1"}, {"PS2_GPU_HW", "0"}}) {
+                ps2::os::set_env(name, value);
+                setenv(name, value, 1);
+            }
+            ps2::os::config_flush({"PS2_SCALE", "PS2_GPU_HW"});
+            std::remove(trying.c_str());
+        } else if (FILE *f = std::fopen(trying.c_str(), "w")) {
+            std::fprintf(f, "%d %d\n", failed + 1, asked);
+            std::fclose(f);
+            setenv("PS2_SCALE_TRYING", trying.c_str(), 1);
         }
     }
 

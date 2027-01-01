@@ -533,5 +533,8 @@ fn fs_load_z(@builtin(position) pos: vec4<f32>) -> @builtin(frag_depth) f32 {
     var t: Tex;
     t.tf = Fmt(setups[b + 35u], setups[b + 36u], setups[b + 37u], setups[b + 38u], setups[b + 39u]);
     let raw = raw_axes(t, axis_x(t, u32(pos.x)), axis_y(t, u32(pos.y)));
+    if (setups[b + 6u] == 0x30u) {
+        return f32(raw) / 4294967296.0;  // the low bits of large depths are rounded
+    }
     return f32(raw & 0xFFFFFFu) / 16777216.0;
 }

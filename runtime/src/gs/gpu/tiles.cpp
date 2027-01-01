@@ -1,4 +1,5 @@
 #include "tiles.hpp"
+#include "ps2/system.hpp"
 
 #include "../queue.hpp"
 #include "ps2/crash.hpp"
@@ -285,6 +286,13 @@ void futex_wait(std::atomic<std::uint32_t> &word, std::uint32_t seen) { word.wai
 void futex_wake(std::atomic<std::uint32_t> &word) { word.notify_all(); }
 #endif
 
+// How long the helper looks for more before it sleeps, unless PS2_TILE_SPIN and PS2_TILE_STREAM_SPIN say. On a phone a wake-up is a slow
+// call the window thread pays for, and a core that sleeps between batches is clocked down (queue.cpp, spin_us).
+#ifdef __ANDROID__
+constexpr int kSpin = 60, kStreamSpin = 30;
+#else
+constexpr int kSpin = 0, kStreamSpin = 0;
+#endif
 constexpr std::size_t kRing = 1024;      // jobs the helper's queue holds (a power of two)
 
 struct Shared {
@@ -298,8 +306,8 @@ struct Shared {
     alignas(64) std::atomic<std::uint32_t> sleeping{0}, bell{0};
     std::thread *thread = nullptr;  // never joined or destroyed: a running thread's destructor at exit would end the program
     std::thread::id owner;          // the thread that starts and places the jobs (the window thread)
-    int stream_spin_us = 0;  // PS2_TILE_STREAM_SPIN: microseconds the helper looks for an open batch's next shapes before it sleeps (wait_for_shapes). On the God of War ship 0 drew as fast as 50 or 200 (6.05 against 6.0 ms) and spent 2.6 instead of 4.5 ms of the helper's processor a frame
-    int spin_us = 0;  // PS2_TILE_SPIN: microseconds the idle helper spins before it sleeps. 0, 50 and 300 drew at the same speed on the Ryzen PC (2026-11-11); 300 cost 1.3 ms of processor a frame
+    int stream_spin_us = kStreamSpin;  // PS2_TILE_STREAM_SPIN: microseconds the helper looks for an open batch's next shapes before it sleeps (wait_for_shapes). On the God of War ship 0 drew as fast as 50 or 200 (6.05 against 6.0 ms) and spent 2.6 instead of 4.5 ms of the helper's processor a frame
+    int spin_us = kSpin;  // PS2_TILE_SPIN: microseconds the idle helper spins before it sleeps. 0, 50 and 300 drew at the same speed on the Ryzen PC (2026-11-11); 300 cost 1.3 ms of processor a frame
     bool cores = false;
 };
 std::atomic<Shared *> g_shared{nullptr};  // made on the first job and never freed: the helper may still be running while the program exits
@@ -407,6 +415,9 @@ bool run_job(Shared *s, Job *job) {
 
 void helper_main(Shared *s) {
     name_thread();
+#ifdef __ANDROID__
+    ps2::tune_helper_thread();
+#endif
     ps2::crash::enter_thread(ps2::crash::Thread::Tiles);  // a crash report names this thread
     std::uint32_t cpu_seen[64] = {};
     std::uint64_t last_print = 0, rounds = 0;
@@ -420,6 +431,8 @@ void helper_main(Shared *s) {
                 for (int i = 0; i < 16; ++i) {
 #if defined(__x86_64__) || defined(_M_X64)
                     __builtin_ia32_pause();
+#elif defined(__aarch64__)
+                    __asm__ volatile("yield");
 #endif
                 }
                 if (s->head.load(std::memory_order_acquire) != at) {

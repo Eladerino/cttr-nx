@@ -20,6 +20,8 @@ void set_tops(std::uint32_t top, std::uint32_t itop);
 void code_changed(int unit);
 Vu0Regs &regs(int unit);
 std::uint64_t interpreted_calls();
+// PS2_FRAME_TIMER: one line on the VU1 programs the interpreter ran since the last call, or nothing ("" too while the timer is off).
+std::string miss_report(double refreshes);
 // r102: interpreted instructions executed by VU1 (per-unit hoist of run_fast's `total`).
 std::uint64_t vu1_instruction_total();
 // vuprof: per-program VU1 table report (one [vuprog] line per 300 presents, called from the VU thread at the [vuphase] window boundary).

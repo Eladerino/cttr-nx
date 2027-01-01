@@ -190,7 +190,7 @@ std::string with_button_layout(const std::string &file_text, int layout) {
 }
 
 std::string with_touch(const std::string &file_text, int on) {
-    return with_line(file_text, "touch", std::string("touch = ") + (on ? "on" : "off"));
+    return with_line(file_text, "touch", std::string("touch = ") + (on == 2 ? "always" : on ? "on" : "off"));
 }
 
 const char *touch_right_word(int mode) {
@@ -204,6 +204,17 @@ std::string with_touch_right(const std::string &file_text, int mode) {
 
 std::string with_touch_opacity(const std::string &file_text, int percent) {
     return with_line(file_text, "touchopacity", "touch_opacity = " + std::to_string(percent));
+}
+
+std::string with_pad_map(const std::string &file_text, int which, int button) {
+    if (which < 0 || which >= kPadMapCount || button < 0 || button >= kPadMapCount) return file_text;
+    return with_line(file_text, squash(kPadMapKey[which]), std::string(kPadMapKey[which]) + " = " + kPadMapWord[button]);
+}
+
+std::string with_touch_more(const std::string &file_text, int id, int value) {
+    if (id < 0 || id >= touch_settings::kCount) return file_text;
+    const touch_settings::Setting &s = touch_settings::kTable[id];
+    return with_line(file_text, squash(s.key), std::string(s.key) + " = " + s.word[touch_settings::clamped(id, value)]);
 }
 
 bool is_reserved(int input) {
@@ -356,7 +367,8 @@ void parse(const std::string &text, Config &config, std::vector<std::string> &pr
             const std::string v = squash(value);
             if (v == "on" || v == "1" || v == "yes") config.touch_on = 1;
             else if (v == "off" || v == "0" || v == "no") config.touch_on = 0;
-            else bad("touch is on or off, ignored");
+            else if (v == "always" || v == "2") config.touch_on = 2;
+            else bad("touch is on, always or off, ignored");
             continue;
         }
         if (name == "touchright") {
@@ -374,6 +386,33 @@ void parse(const std::string &text, Config &config, std::vector<std::string> &pr
             if (value.empty() || *tail || v < 25 || v > 100) bad("touch_opacity is a number from 25 to 100 (percent), ignored");
             else config.touch_opacity = static_cast<int>(v);
             continue;
+        }
+        if (name.rfind("pad", 0) == 0) {
+            int which = -1, button = -1;
+            for (int i = 0; i < kPadMapCount; ++i) {
+                if (name == squash(kPadMapKey[i])) which = i;
+                if (squash(value) == kPadMapWord[i]) button = i;
+            }
+            if (which >= 0) {
+                if (button < 0) bad(std::string(kPadMapKey[which]) + " is a, b, x, y, lb, rb, lt, rt, ls or rs, ignored");
+                else config.pad_map[which] = button;
+                continue;
+            }
+        }
+        if (name.rfind("touch", 0) == 0) {  // the rest of the pad's lines, all of them a word from the table
+            int id = -1;
+            for (int i = 0; i < touch_settings::kCount; ++i)
+                if (name == squash(touch_settings::kTable[i].key)) id = i;
+            if (id >= 0) {
+                const touch_settings::Setting &s = touch_settings::kTable[id];
+                const std::string v = squash(value);
+                int found = -1;
+                for (int i = 0; i < s.steps; ++i)
+                    if (v == s.word[i] || v == std::to_string(i)) found = i;
+                if (found < 0) bad(std::string(s.key) + " has no such value, ignored");
+                else config.touch_more[id] = found;
+                continue;
+            }
         }
         if (name == "sharp2d") {
             const std::string v = squash(value);
@@ -490,12 +529,20 @@ std::string default_file_text() {
         "# second TV refresh, as a real PS2 shows it (20: every third). 60 or off turns it off, also for a game the program paces by\n"
         "# itself. Used when the game starts. PS2_PACE, when it is set, wins over this line.\n"
         "# pace = 30\n"
-        "\n# The Android touch pad (read on Android only): touch = on or off; touch_right = swipe (a drag on the screen's\n"
-        "# right side works the right stick), stick (a right stick is drawn on the screen) or off; touch_opacity = 25 to\n"
-        "# 100 (percent). The quick menu's Controller page writes these there.\n"
+        "\n# The Android touch pad (read on Android only): touch = on (put away while a controller is connected), always or off; touch_right = swipe (the camera turns as far as\n"
+        "# a finger moves on the screen's right side), stick (a right stick starts where the thumb lands) or off; touch_opacity = 25 to\n"
+        "# 100 (percent). The quick menu's Controller page writes these there, and the lines below them.\n"
         "# touch = on\n"
         "# touch_right = swipe\n"
         "# touch_opacity = 80\n";
+    for (const touch_settings::Setting &s : touch_settings::kTable) {
+        t += "# (one of";
+        for (int i = 0; i < s.steps; ++i) t += std::string(i ? ", " : " ") + s.word[i];
+        t += std::string(")\n# ") + s.key + " = " + s.word[s.start] + "\n";
+    }
+    t += "\n# A controller's buttons on Android: the button (a the bottom one, b the right, x the left, y the top, lb, rb, lt, rt, ls and rs\n"
+         "# the sticks pressed in) that works each of the PS2 pad's. The quick menu's Pad page writes these.\n";
+    for (int i = 0; i < kPadMapCount; ++i) t += std::string("# ") + kPadMapKey[i] + " = " + kPadMapWord[i] + "\n";
     return t;
 }
 
