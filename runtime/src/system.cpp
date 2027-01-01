@@ -1422,6 +1422,7 @@ bool parse_axis(const std::string &spec, AxisPress &press) {
 }
 
 double gpu_busy_ms() { return gs::gpu_busy_ms(); }
+const char *draw_programs(bool next) { return gs::draw_programs(next); }
 
 #ifdef __EMSCRIPTEN__
 EM_ASYNC_JS(void, ps2_browser_yield, (), {

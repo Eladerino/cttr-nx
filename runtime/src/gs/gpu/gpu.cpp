@@ -237,6 +237,16 @@ std::mutex g_raster_mip_lock;
 WGPUComputePipeline g_raster_once = nullptr, g_raster_lite = nullptr;  // the cut-down draw programs (ONCE, and ONCE with LITE, in gs.wgsl)
 std::atomic<bool> g_raster_cut_ready{false};
 std::thread *g_raster_cut_thread = nullptr;  // never destroyed either
+// The draw programs of the second text (two_shader): their own layout, in which all but graphics memory is read only, and their own group.
+// PS2_RASTER_TWO: 0 the programs above, 1 the same way of drawing with plain memory, 2 raster_two (gs.wgsl), ab: one after the other, a block
+// of the speed log each, and the log says which.
+WGPUBindGroupLayout g_two_layout = nullptr;
+WGPUPipelineLayout g_two_pipeline_layout = nullptr;
+WGPUBindGroup g_two_group = nullptr;
+WGPUComputePipeline g_two_raster[3][2] = {};  // [PS2_RASTER_TWO][ONCE alone, with LITE]
+std::atomic<int> g_two{0};                    // the one asked for
+int g_two_now = 0;                            // the one of this submit
+bool g_two_turns = false;
 #endif  // !PS2_DEKO
 
 struct Command {
@@ -280,6 +290,8 @@ WGPUComputePipeline pipeline_of(const Command &c) {
         // PS2_RASTER_LITE: 0 the plain program for every batch, else the most cut-down one that fits (the Switch's setting of the same name).
         // They are built in the background; until then the plain one draws the same picture.
         if (!g_raster_cut_ready.load(std::memory_order_acquire)) return g_pipelines[kRaster];
+        if (g_two_now && c.once)
+            if (WGPUComputePipeline two = g_two_raster[g_two_now][c.tc]) return two;
         if (c.tc && g_raster_lite) return g_raster_lite;
         if (c.once && g_raster_once) return g_raster_once;
         return g_pipelines[kRaster];
@@ -294,6 +306,32 @@ WGPUComputePipeline pipeline_of(const Command &c) {
         }
     }
     return g_raster_mip ? g_raster_mip : g_pipelines[kRaster];
+}
+
+// Whether pipeline_of's answer is one of the second text's, which take their own group.
+bool is_two(const Command &c, WGPUComputePipeline program) { return g_two_now && c.once && !c.mip && c.pipeline == kRaster && program == g_two_raster[g_two_now][c.tc]; }
+
+// gs.wgsl for the draw programs alone. Atomic words are what the uploads need, whose threads share them; to a phone's chip they are slow,
+// and so is a buffer that could be written while it is read. With ONCE a thread's pixel is its own, so memory can be plain words here, and
+// what only the other programs write (palettes, copies, decoded textures) is read only. Empty when the text is not as expected.
+std::string two_shader(const char *text) {
+    std::string t(text);
+    const auto swap = [&t](const char *from, const char *to) {
+        const std::size_t at = t.find(from);
+        if (at == std::string::npos) return false;
+        t.replace(at, std::strlen(from), to);
+        return true;
+    };
+    bool ok = swap("var<storage, read_write> vram: array<atomic<u32>>;", "var<storage, read_write> vram: array<u32>;") &&
+              swap("var<storage, read_write> clut:", "var<storage, read> clut:") && swap("var<storage, read_write> scratch:", "var<storage, read> scratch:") &&
+              swap("var<storage, read_write> decoded:", "var<storage, read> decoded:") && swap("{ return atomicLoad(&vram[w]); }", "{ return vram[w]; }") &&
+              swap("{ atomicStore(&vram[w], v); }", "{ vram[w] = v; }") && swap("{ atomicXor(&vram[w], bits); }", "{ vram[w] = vram[w] ^ bits; }");
+    for (std::size_t from; ok && (from = t.find("//[not for drawing")) != std::string::npos;) {
+        const std::size_t to = t.find("//]", from);
+        if (to == std::string::npos) ok = false;
+        else t.erase(from, to + 3 - from);
+    }
+    return ok ? t : std::string();
 }
 
 #endif  // PS2_DEKO
@@ -6609,7 +6647,7 @@ WGPUBuffer make_buffer(std::uint64_t size, WGPUBufferUsage usage) {
 #endif
 
 #ifndef PS2_DEKO
-WGPUBindGroup make_group(WGPUBuffer params, WGPUBuffer data) {
+WGPUBindGroup make_group(WGPUBuffer params, WGPUBuffer data, WGPUBindGroupLayout layout = nullptr) {
     WGPUBindGroupEntry e[8] = {};
     WGPUBuffer buffers[8] = {g_vram, g_tables, params, data, g_clut, g_scratch, g_cache, g_decoded};
     for (int i = 0; i < 8; ++i) {
@@ -6619,7 +6657,7 @@ WGPUBindGroup make_group(WGPUBuffer params, WGPUBuffer data) {
         e[i].size = i == 2 ? kParamStride : WGPU_WHOLE_SIZE;
     }
     WGPUBindGroupDescriptor d = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
-    d.layout = g_layout;
+    d.layout = layout ? layout : g_layout;
     d.entryCount = 8;
     d.entries = e;
     return wgpuDeviceCreateBindGroup(g_device, &d);
@@ -6628,6 +6666,8 @@ WGPUBindGroup make_group(WGPUBuffer params, WGPUBuffer data) {
 void rebuild_group() {
     if (g_group) wgpuBindGroupRelease(g_group);
     g_group = make_group(g_params, g_data);
+    if (g_two_group) wgpuBindGroupRelease(g_two_group);
+    g_two_group = g_two_layout ? make_group(g_params, g_data, g_two_layout) : nullptr;
 }
 
 #endif  // !PS2_DEKO
@@ -6913,6 +6953,7 @@ void submit(WGPUTextureView present_view = nullptr) {
         pass = wgpuCommandEncoderBeginComputePass(enc, &cd);
     }
     WGPUComputePipeline current = nullptr;  // the program itself, not its kind: a kind can have several (pipeline_of)
+    g_two_now = g_two_group ? g_two.load(std::memory_order_relaxed) : 0;
     ++g_submits;
     ++g_total_passes;
     static const unsigned skip = [] {  // PS2_GPU_SKIP=raster,snapshot: leave these kinds of work out (the picture is wrong; only to see what they cost)
@@ -6940,7 +6981,7 @@ void submit(WGPUTextureView present_view = nullptr) {
         const std::uint32_t offset = c.param * kParamStride;
         {
             wt::Scope s(wt::kSetGroup);
-            wgpuComputePassEncoderSetBindGroup(pass, 0, g_group, 1, &offset);
+            wgpuComputePassEncoderSetBindGroup(pass, 0, is_two(c, current) ? g_two_group : g_group, 1, &offset);
         }
         wt::Scope s(wt::kDispatch);
         wgpuComputePassEncoderDispatchWorkgroups(pass, c.x, c.y, 1);
@@ -7533,6 +7574,7 @@ void bench_card(const std::vector<std::uint32_t> &vram, std::vector<BenchBuffers
 void bench_run() {
     g_bench.capturing = false;
     g_bench.done = true;
+    g_two_now = 0;  // the replays bind the first layout's groups
     if (g_bench.subs.empty()) {
         std::fprintf(stderr, "[bench] no chip work in that frame\n");
         if (hw::enabled() && hw::diff_enabled()) {  // arm for the next frame
@@ -8383,6 +8425,22 @@ bool init(Mode m) {
     pld.bindGroupLayoutCount = 1;
     pld.bindGroupLayouts = &g_layout;
     g_pipeline_layout = wgpuDeviceCreatePipelineLayout(g_device, &pld);
+#ifdef __ANDROID__
+    // With the speed log on and nothing asked for, all three take turns, so one walk says which is fastest on that phone. (For as long as
+    // that is not known. Once it is, the fastest is what a phone gets, log or not.)
+    const std::string two_asked = !os::env("PS2_RASTER_TWO").empty() ? os::env("PS2_RASTER_TWO") : os::env("PS2_FRAME_TIMER").empty() || os::env("PS2_FRAME_TIMER") == "0" ? "2" : "ab";
+#else
+    const std::string two_asked = os::env("PS2_RASTER_TWO");  // off: measured nowhere but on software drivers, where it is the faster one above 1x
+#endif
+    std::string two_text;
+    if (!two_asked.empty() && two_asked != "0" && os::env("PS2_GS_SHADER").empty() && os::env("PS2_RASTER_LITE") != "0") two_text = two_shader(kGsShader);
+    if (!two_text.empty()) {
+        for (int i : {4, 5, 7}) le[i].buffer.type = WGPUBufferBindingType_ReadOnlyStorage;
+        if (!g_two_layout) g_two_layout = wgpuDeviceCreateBindGroupLayout(g_device, &ld);
+        pld.bindGroupLayouts = &g_two_layout;
+        if (!g_two_pipeline_layout) g_two_pipeline_layout = wgpuDeviceCreatePipelineLayout(g_device, &pld);
+    }
+    g_two_turns = two_asked == "ab";
 
     // PS2_GS_SHADER=<file>: use this WGSL text instead of the built-in one (shader experiments without a rebuild)
     std::string shader_text;
@@ -8444,13 +8502,22 @@ bool init(Mode m) {
     // `mip`: the draw program that reads mipmap levels (HAS_MIP in gs.wgsl); without it the program is the plain one
     // `cut`: 0 the program as it is, 1 with ONCE, 2 with ONCE and LITE
     const bool has_cut = shader_text.empty() || shader_text.find("override ONCE") != std::string::npos;
-    auto make_pipeline = [=](const char *name, bool mip, int cut = 0) {
+    WGPUShaderModule two_module = nullptr;
+    if (!two_text.empty()) {
+        WGPUShaderSourceWGSL two_source = WGPU_SHADER_SOURCE_WGSL_INIT;
+        two_source.code = WGPUStringView{two_text.data(), two_text.size()};
+        WGPUShaderModuleDescriptor two_md = WGPU_SHADER_MODULE_DESCRIPTOR_INIT;
+        two_md.nextInChain = &two_source.chain;
+        two_module = wgpuDeviceCreateShaderModule(g_device, &two_md);
+    }
+    // `two`: from the second text (two_shader), 1 raster itself, 2 raster_two
+    auto make_pipeline = [=](const char *name, bool mip, int cut = 0, int two = 0) {
         WGPUComputePipelineDescriptor cd = WGPU_COMPUTE_PIPELINE_DESCRIPTOR_INIT;
-        cd.layout = g_pipeline_layout;
-        cd.compute.module = module;
+        cd.layout = two ? g_two_pipeline_layout : g_pipeline_layout;
+        cd.compute.module = two ? two_module : module;
         cd.compute.entryPoint = view(name);
         // a shader loaded with PS2_GS_SHADER may lack the later constants; each is listed only when the shader declares it
-        WGPUConstantEntry constants[7];
+        WGPUConstantEntry constants[8];
         std::size_t count = 0;
         const auto set = [&](bool declared, const char *key, double value) {
             if (!declared) return;
@@ -8466,6 +8533,7 @@ bool init(Mode m) {
         set(has_mip, "HAS_MIP", mip ? 1.0 : 0.0);
         set(has_cut, "ONCE", cut >= 1 ? 1.0 : 0.0);
         set(has_cut, "LITE", cut >= 2 ? 1.0 : 0.0);
+        set(two != 0, "TWO", two == 2 ? 1.0 : 0.0);
         cd.compute.constantCount = count;
         cd.compute.constants = constants;
         return wgpuDeviceCreateComputePipeline(g_device, &cd);
@@ -8485,6 +8553,8 @@ bool init(Mode m) {
     }
     g_raster_mip = nullptr;
     g_raster_once = g_raster_lite = nullptr;
+    for (auto &kind : g_two_raster) kind[0] = kind[1] = nullptr;
+    g_two.store(0);
     g_raster_cut_ready.store(false, std::memory_order_release);
     const bool want_cut = has_cut && os::env("PS2_RASTER_LITE") != "0";
     g_raster_mip_ready.store(true, std::memory_order_release);  // nothing to wait for unless the thread below starts
@@ -8499,11 +8569,23 @@ bool init(Mode m) {
         std::fprintf(stderr, "[gpu] mipmap draw program %s in %.0f ms\n", g_raster_mip ? "compiled" : "FAILED (levels are ignored)", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
         release_module();
     };
-    const auto build_cut = [make_pipeline, release_module]() {
+    const auto build_cut = [make_pipeline, release_module, two_module, two_asked]() {
         const auto start = std::chrono::steady_clock::now();
         g_raster_once = make_pipeline(kEntryPoints[kRaster], false, 1);
         g_raster_lite = make_pipeline(kEntryPoints[kRaster], false, 2);
         std::fprintf(stderr, "[gpu] cut-down draw programs %s in %.0f ms\n", g_raster_once && g_raster_lite ? "compiled" : "FAILED (the plain one serves)", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
+        if (two_module) {
+            const auto two_start = std::chrono::steady_clock::now();
+            const int asked = two_asked == "1" ? 1 : 2;
+            bool made = true;
+            for (int two = 1; two <= 2; ++two)
+                for (int lite = 0; lite < 2 && (g_two_turns || two == asked); ++lite)
+                    made = (g_two_raster[two][lite] = make_pipeline(two == 2 ? "raster_two" : kEntryPoints[kRaster], false, 1 + lite, two)) && made;
+            wgpuShaderModuleRelease(two_module);
+            if (made) g_two.store(asked);
+            std::fprintf(stderr, "[gpu] second set of draw programs (PS2_RASTER_TWO=%s) %s in %.0f ms\n", two_asked.c_str(), made ? "compiled" : "FAILED (the others serve)",
+                         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - two_start).count());
+        }
         g_raster_cut_ready.store(true, std::memory_order_release);
         release_module();
     };
@@ -10260,6 +10342,18 @@ bool present_again() {
 }
 
 #endif  // PS2_DEKO
+// The speed log asks at the end of each block: which draw programs it ran on, and with PS2_RASTER_TWO=ab the next block gets the next ones.
+const char *draw_programs(bool next) {
+#ifdef PS2_DEKO
+    return nullptr;
+#else
+    static const char *const kNames[3] = {"cut-down", "plain memory", "two passes"};
+    if (!g_two_layout) return nullptr;
+    const int now = g_two.load();
+    if (next && g_two_turns && g_raster_cut_ready.load(std::memory_order_acquire)) g_two.store((now + 1) % 3);
+    return kNames[now];
+#endif
+}
 std::uint32_t scale() { return g_scale; }
 std::uint32_t scale_limit() { return g_scale_limit; }
 

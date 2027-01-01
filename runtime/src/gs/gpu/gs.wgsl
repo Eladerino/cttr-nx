@@ -26,6 +26,8 @@ override HAS_MIP: bool = false;
 // LITE: no setup of the batch has any of the rare flags (RARE), so what they ask for is left out of the program.
 override ONCE: bool = false;
 override LITE: bool = false;
+// TWO: the program of raster_two, which goes over a tile's shapes twice (see there). Only with ONCE.
+override TWO: bool = false;
 
 // Where a*b+c is fused into one rounding differs between shader compilers: FXC and the graphics drivers fuse their own way and
 // Microsoft's DXC another, which moved a colour or a texel position by the last bit on a few pixels (docs/speed.md, section DXC).
@@ -111,6 +113,12 @@ const T_OFF8: u32 = 20480u;
 const T_OFF4: u32 = 28672u;
 
 const CLUT_ENTRIES: u32 = 512u;
+
+// Graphics memory, in one place each: gpu.cpp (two_shader) makes a second text of this file for the draw programs alone, in which memory is
+// plain words, because with ONCE every thread has its pixel's words to itself. Keep these three as they are written, or change them there too.
+fn vram_get(w: u32) -> u32 { return atomicLoad(&vram[w]); }
+fn vram_set(w: u32, v: u32) { atomicStore(&vram[w], v); }
+fn vram_flip(w: u32, bits: u32) { atomicXor(&vram[w], bits); }
 
 fn prm(i: u32) -> u32 {
     return params.v[i / 4u][i % 4u];
@@ -221,12 +229,12 @@ fn addr(f: Fmt, x: u32, y: u32) -> Loc {
 }
 
 fn load_at(l: Loc, k: u32) -> u32 {
-    return (atomicLoad(&vram[l.word * SCALE * SCALE + k]) >> l.shift) & l.mask;
+    return (vram_get(l.word * SCALE * SCALE + k) >> l.shift) & l.mask;
 }
 
 fn read_sample(psm: u32, bp: u32, bw: u32, x: u32, y: u32, k: u32) -> u32 {
     let l = locate(psm, bp, bw, x, y);
-    return (atomicLoad(&vram[l.word * SCALE * SCALE + k]) >> l.shift) & l.mask;
+    return (vram_get(l.word * SCALE * SCALE + k) >> l.shift) & l.mask;
 }
 
 fn read_pixel(psm: u32, bp: u32, bw: u32, x: u32, y: u32) -> u32 {
@@ -241,17 +249,17 @@ fn read_pixel(psm: u32, bp: u32, bw: u32, x: u32, y: u32) -> u32 {
 fn store_diff(l: Loc, k: u32, old: u32, value: u32) {
     let flip = (old ^ value) & l.mask;
     if (flip != 0u) {
-        atomicXor(&vram[l.word * SCALE * SCALE + k], flip << l.shift);
+        vram_flip(l.word * SCALE * SCALE + k, flip << l.shift);
     }
 }
 
 fn store(l: Loc, k: u32, value: u32) {
     let w = l.word * SCALE * SCALE + k;
     if (l.mask == 0xFFFFFFFFu) {
-        atomicStore(&vram[w], value);
+        vram_set(w, value);
         return;
     }
-    store_diff(l, k, (atomicLoad(&vram[w]) >> l.shift) & l.mask, value);
+    store_diff(l, k, (vram_get(w) >> l.shift) & l.mask, value);
 }
 
 fn write_sample(psm: u32, bp: u32, bw: u32, x: u32, y: u32, k: u32, value: u32) {
@@ -292,6 +300,7 @@ fn cache_bits_at(offset: u32, bit: u32, count: u32) -> u32 {
 }
 
 
+//[not for drawing
 // One upload command: records of 12 words (prm(0) where, prm(1) how many), one thread per texel in the order the texels
 // arrive. `whole_words`: rectangles of 4- and 8-bit texels that fill whole words are written a word at a time instead, one
 // thread per word. Two programs instead of a test in one: the packed code doubles the program, which costs the uploads
@@ -355,7 +364,7 @@ fn upload_run(gid: vec3<u32>, whole_words: bool) {
                          (bits_at(data[r + 8u], data[r + 9u] + (b + 8u) * 8u, 8u) << 24u);
             }
             let l = locate(psm, data[r], data[r + 1u], x, y);
-            atomicStore(&vram[l.word], packed);
+            vram_set(l.word, packed);
             return;
         }
         if (psm == 0x14u && (sax & 31u) == 0u && (say & 3u) == 0u && (rrw & 31u) == 0u &&
@@ -388,7 +397,7 @@ fn upload_run(gid: vec3<u32>, whole_words: bool) {
                          (bits_at(data[r + 8u], data[r + 9u] + (b + 24u) * 4u, 4u) << 28u);
             }
             let l = locate(psm, data[r], data[r + 1u], x, y);
-            atomicStore(&vram[l.word], packed);
+            vram_set(l.word, packed);
             return;
         }
     }
@@ -405,7 +414,7 @@ fn upload_run(gid: vec3<u32>, whole_words: bool) {
     // a hair in front of a slanted ceiling) would fail in stripes. A changed value is written to every sample as before.
     if (SCALE > 1u && (psm == 0x30u || psm == 0x31u || psm == 0x32u || psm == 0x3Au)) {
         let l = locate(psm, data[r], data[r + 1u], x, y);
-        if (((atomicLoad(&vram[l.word * SCALE * SCALE]) >> l.shift) & l.mask) == (v & l.mask)) {
+        if (((vram_get(l.word * SCALE * SCALE) >> l.shift) & l.mask) == (v & l.mask)) {
             return;
         }
     }
@@ -615,6 +624,7 @@ fn display(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
 }
 
+//]
 struct Setup {
     flags: u32,
     fbp: u32,
@@ -893,7 +903,7 @@ fn tap32(s: Setup, page: u32, n: u32, k: u32) -> u32 {
     if (word >= snapshot_lo && word < snapshot_hi) {
         raw = scratch[(word - snapshot_lo) * SCALE * SCALE + k];
     } else {
-        raw = atomicLoad(&vram[word * SCALE * SCALE + k]);
+        raw = vram_get(word * SCALE * SCALE + k);
     }
     return convert(s, raw & s.tf.mask);
 }
@@ -1192,6 +1202,9 @@ struct Attr {
 // depend on nothing else, and working them out for every shape cost two table reads, each a trip to memory before the pixel's own.
 var<private> pix_fl: Loc;
 var<private> pix_zl: Loc;
+// TWO: the first pass has settled that the shape covers the pixel, and that it passes the depth test.
+var<private> known_cover: bool = false;
+var<private> known_depth: bool = false;
 
 fn plot(s: Setup, x: i32, y: i32, k: u32, at: Attr) {
     if (x < s.scax0 || x > s.scax1 || y < s.scay0 || y > s.scay1) {
@@ -1227,7 +1240,7 @@ fn plot(s: Setup, x: i32, y: i32, k: u32, at: Attr) {
             return;
         }
         zl = pix_zl;
-        if (ztst != 1u) {
+        if (ztst != 1u && !(TWO && known_depth)) {
             var old = 0u;
             if (ONCE) {
                 old = once_depth(zl, k) & s.zmax;
@@ -1545,7 +1558,7 @@ fn shade_at(p: u32, s: Setup, x: i32, y: i32, k: u32, px: f32, py: f32) {
             let in0 = edge_in(select(s0, ce0, a0), inclusive & 1u);
             let in1 = edge_in(select(s1, ce1, a1), inclusive & 2u);
             let in2 = edge_in(select(c2, ce2, a2), inclusive & 4u);
-            if (!in0 || !in1 || !in2) {
+            if (!(TWO && known_cover) && (!in0 || !in1 || !in2)) {
                 return;
             }
             // A sample outside such an edge is covered only when its console pixel is, i.e. when the pixel's centre is inside
@@ -1555,7 +1568,7 @@ fn shade_at(p: u32, s: Setup, x: i32, y: i32, k: u32, px: f32, py: f32) {
             let out0 = a0 && !edge_in(s0, inclusive & 1u);
             let out1 = a1 && !edge_in(s1, inclusive & 2u);
             let out2 = a2 && !edge_in(c2, inclusive & 4u);
-            if ((out0 || out1 || out2) && !(edge_in(ce0, inclusive & 1u) && edge_in(ce1, inclusive & 2u) && edge_in(ce2, inclusive & 4u))) {
+            if (!(TWO && known_cover) && (out0 || out1 || out2) && !(edge_in(ce0, inclusive & 1u) && edge_in(ce1, inclusive & 2u) && edge_in(ce2, inclusive & 4u))) {
                 return;
             }
             let extended = out0 || out1 || out2;
@@ -1700,6 +1713,7 @@ fn shade_at(p: u32, s: Setup, x: i32, y: i32, k: u32, px: f32, py: f32) {
     plot(s, x, y, k, at);
 }
 
+//[not for drawing
 @compute @workgroup_size(64)
 fn decode(@builtin(global_invocation_id) gid: vec3<u32>) {
     let i = gid.x + gid.y * 64u * 1024u;
@@ -1718,7 +1732,7 @@ fn snapshot(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (i >= prm(1u)) {
         return;
     }
-    scratch[i] = atomicLoad(&vram[prm(0u) * SCALE * SCALE + i]);
+    scratch[i] = vram_get(prm(0u) * SCALE * SCALE + i);
 }
 
 @compute @workgroup_size(64)
@@ -1727,9 +1741,10 @@ fn resolve(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (i >= 1048576u) {
         return;
     }
-    scratch[i] = atomicLoad(&vram[i * SCALE * SCALE]);
+    scratch[i] = vram_get(i * SCALE * SCALE);
 }
 
+//]
 @compute @workgroup_size(TILE, TILE)
 fn raster(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id) lid: vec3<u32>) {
     let index = wid.x + wid.y * 1024u;
@@ -1782,4 +1797,232 @@ fn raster(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id) l
     if (ONCE) {
         once_flush(k);
     }
+}
+
+// ---------------------------------------------------------------- raster_two
+// The same pictures as raster, for a chip that runs many threads in step (a phone's). There a shape costs all threads of a tile its whole
+// working out, also when one of them is under it, and a scene of small triangles is mostly that. So a thread first goes over the tile's
+// shapes and only notes the ones that can change its pixel (is it covered, does the depth let it through), then works out its own few,
+// each thread its first, its second and so on together. A shape that covers the pixel for certain and mixes with nothing below drops all
+// noted before it: what lies under it is never textured.
+struct Cover {
+    hit: bool,
+    z: u32,
+}
+
+// Whether shape p covers the pixel, by the same sums as shade_at, and its depth. For a line or a point only its box is looked at here.
+fn cover_at(p: u32, kind: u32, textured: bool, x: i32, y: i32, px: f32, py: f32) -> Cover {
+    if (kind == 1u) {
+        if (SCALE > 1u) {
+            let x0 = fat(p + 4u);
+            let y0 = fat(p + 5u);
+            let dx = fat(p + 6u);
+            let dy = fat(p + 7u);
+            let cx = f32(x);
+            let cy = f32(y);
+            if (cx < min(x0, x0 + dx) || cx >= max(x0, x0 + dx) || cy < min(y0, y0 + dy) || cy >= max(y0, y0 + dy)) {
+                return Cover(false, 0u);
+            }
+        }
+        return Cover(true, data[p + 24u]);
+    }
+    if (kind != 0u) {
+        return Cover(true, 0u);
+    }
+    let x0 = fat(p + 4u);
+    let y0 = fat(p + 5u);
+    let x1 = fat(p + 6u);
+    let y1 = fat(p + 7u);
+    let x2 = fat(p + 8u);
+    let y2 = fat(p + 9u);
+    let inv = fat(p + 10u);
+    let inclusive = data[p + 27u];
+    let s0 = cross2(x1 - px, y2 - py, x2 - px, y1 - py) * inv;
+    let s1 = cross2(x2 - px, y0 - py, x0 - px, y2 - py) * inv;
+    let c2 = cross2(x0 - px, y1 - py, x1 - px, y0 - py) * inv;
+    let dz1 = fat(p + 25u);
+    let dz2 = fat(p + 26u);
+    var w0 = s0;
+    var w1 = s1;
+    let flat = y0 == y1 || y1 == y2 || y2 == y0;
+    let upright = x0 == x1 || x1 == x2 || x2 == x0;
+    if (SCALE > 1u && textured && flat && upright && dz1 == 0.0 && dz2 == 0.0) {  // half of an upright rectangle: see shade_at
+        let cx = f32(x);
+        let cy = f32(y);
+        let a0 = x1 == x2 || y1 == y2;
+        let a1 = x2 == x0 || y2 == y0;
+        let a2 = x0 == x1 || y0 == y1;
+        let ce0 = cross2(x1 - cx, y2 - cy, x2 - cx, y1 - cy) * inv;
+        let ce1 = cross2(x2 - cx, y0 - cy, x0 - cx, y2 - cy) * inv;
+        let ce2 = cross2(x0 - cx, y1 - cy, x1 - cx, y0 - cy) * inv;
+        let centre = edge_in(ce0, inclusive & 1u) && edge_in(ce1, inclusive & 2u) && edge_in(ce2, inclusive & 4u);
+        if (!edge_in(select(s0, ce0, a0), inclusive & 1u) || !edge_in(select(s1, ce1, a1), inclusive & 2u) || !edge_in(select(c2, ce2, a2), inclusive & 4u)) {
+            return Cover(false, 0u);
+        }
+        let outside = (a0 && !edge_in(s0, inclusive & 1u)) || (a1 && !edge_in(s1, inclusive & 2u)) || (a2 && !edge_in(c2, inclusive & 4u));
+        if (outside && !centre) {
+            return Cover(false, 0u);
+        }
+        return Cover(true, data[p + 24u]);  // one depth
+    }
+    if (!edge_in(s0, inclusive & 1u) || !edge_in(s1, inclusive & 2u) || !edge_in(c2, inclusive & 4u)) {
+        return Cover(false, 0u);
+    }
+    return Cover(true, z_at(p, sum2(dz1, dz2, w1, 1.0 - w0 - w1)));
+}
+
+const KEEP: u32 = 8u;  // shapes a thread notes before it works them out (more only make it go round again)
+const SURE: u32 = 0x10000u;
+var<private> noted: array<u32, 8>;
+
+@compute @workgroup_size(TILE, TILE)
+fn raster_two(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id) lid: vec3<u32>) {
+    let index = wid.x + wid.y * 1024u;
+    if (index >= prm(3u)) {
+        return;
+    }
+    let tile = prm(0u) + index * 2u;
+    let origin = data[tile];
+    let sx = (origin & 0xFFFFu) * TILE + lid.x;
+    let sy = (origin >> 16u) * TILE + lid.y;
+    let x = i32(sx / SCALE);
+    let y = i32(sy / SCALE);
+    let k = (sy % SCALE) * SCALE + sx % SCALE;
+    let px = f32(x) + f32(sx % SCALE) / f32(SCALE);
+    let py = f32(y) + f32(sy % SCALE) / f32(SCALE);
+    let first = data[tile + 1u];
+    let count = data[tile + 3u] - first;
+    let lists = prm(4u);
+    let prims = prm(1u);
+    let setups = prm(2u);
+    snapshot_lo = prm(5u);
+    snapshot_hi = prm(6u);
+    if (count == 0u) {
+        return;
+    }
+    // The frame and the depth buffer are one for the whole batch.
+    {
+        let at = setups + data[prims + ((data[lists + (first >> 1u)] >> ((first & 1u) * 16u)) & 0xFFFFu) * PRIM_WORDS] * SETUP_WORDS;
+        pix_fl = addr(fmt_at(at + 30u), u32(x), u32(y));
+        pix_zl = addr(fmt_at(at + 35u), u32(x), u32(y));
+    }
+    var i = 0u;
+    var s: Setup;
+    var s_of = 0xFFFFFFFFu;
+    loop {
+        // First: which shapes matter here. The depth at this pixel is known to lie in low..high: they differ only after a shape whose own
+        // test needs its texture (alpha test, destination alpha).
+        var n = 0u;
+        var low = 0u;
+        var high = 0u;
+        var have = false;      // low and high are set
+        var depth_noted = false;  // a noted shape writes depth
+        var last = 0xFFFFFFFFu;
+        var flags = 0u;
+        var modes = 0u;
+        var mask = 0u;
+        var zmax = 0u;
+        var scax = 0u;
+        var scay = 0u;
+        for (; i < count && n < KEEP; i = i + 1u) {
+            let h = first + i;
+            let q = (data[lists + (h >> 1u)] >> ((h & 1u) * 16u)) & 0xFFFFu;
+            let p = prims + q * PRIM_WORDS;
+            let si = data[p];
+            if (si != last) {
+                last = si;
+                let at = setups + si * SETUP_WORDS;
+                flags = data[at];
+                mask = data[at + 4u];
+                modes = data[at + 7u];
+                scax = data[at + 10u];
+                scay = data[at + 11u];
+                zmax = data[at + 23u];
+            }
+            let lo = data[p + 2u];
+            let hi = data[p + 3u];
+            if (x < i32(max(lo & 0xFFFFu, scax & 0xFFFFu)) || y < i32(max(lo >> 16u, scay & 0xFFFFu)) || x > i32(min(hi & 0xFFFFu, scax >> 16u)) || y > i32(min(hi >> 16u, scay >> 16u))) {
+                continue;
+            }
+            let scan = (modes >> 28u) & 3u;
+            if ((scan == 2u && (y & 1) == 0) || (scan == 3u && (y & 1) != 0)) {
+                continue;
+            }
+            let zte = (flags & F_ZTE) != 0u;
+            let ztst = (modes >> 8u) & 3u;
+            if (zte && ztst == 0u) {
+                continue;
+            }
+            let kind = data[p + 1u] & 0xFFu;
+            let c = cover_at(p, kind, (flags & F_TME) != 0u, x, y, px, py);
+            if (!c.hit) {
+                continue;
+            }
+            let zwrite = zte && (flags & F_ZMSK) == 0u;
+            var certain = kind < 2u;  // it is drawn here whatever its colour turns out to be
+            if (!LITE) {
+                certain = certain && (flags & F_DATE) == 0u && ((flags & F_ATE) == 0u || (modes & 7u) == 1u);
+            }
+            var through = true;       // the depth test lets it through for certain
+            if (zte && kind < 2u) {
+                let z = min(c.z, zmax);
+                if (!have) {
+                    low = once_depth(pix_zl, k) & zmax;
+                    high = low;
+                    have = true;
+                }
+                if (ztst == 2u) {
+                    if (z < low) {
+                        continue;
+                    }
+                    through = z >= high;
+                } else if (ztst == 3u) {
+                    if (z <= low) {
+                        continue;
+                    }
+                    through = z > high;
+                }
+                if (zwrite) {
+                    if (certain && through) {
+                        low = z;
+                        high = z;
+                    } else {
+                        high = max(high, z);
+                        if (ztst == 1u) {
+                            low = min(low, z);
+                        }
+                    }
+                }
+            } else if (zwrite) {  // a line or a point: anything may be there after it
+                low = 0u;
+                high = 0xFFFFFFFFu;
+                have = true;
+            }
+            certain = certain && through;
+            if (certain && (flags & F_ABE) == 0u && mask == 0u && (zwrite || !depth_noted)) {
+                n = 0u;
+                depth_noted = false;
+            }
+            depth_noted = depth_noted || zwrite;
+            noted[n] = q | select(0u, SURE, through && kind < 2u) ;
+            n = n + 1u;
+        }
+        // Then the noted ones, in their order, as raster draws them.
+        for (var j = 0u; j < n; j = j + 1u) {
+            let e = noted[j];
+            let p = prims + (e & 0xFFFFu) * PRIM_WORDS;
+            let si = data[p];
+            if (si != s_of) {
+                s = load_setup(setups + si * SETUP_WORDS);
+                s_of = si;
+            }
+            known_depth = (e & SURE) != 0u;
+            known_cover = true;
+            shade_at(p, s, x, y, k, px, py);
+        }
+        if (i >= count) {
+            break;
+        }
+    }
+    once_flush(k);
 }

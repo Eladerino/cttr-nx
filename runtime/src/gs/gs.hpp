@@ -105,6 +105,7 @@ void note_present_forwarded(std::uint32_t post_ms);
 std::uint32_t present_frame();  // the emulation frame the picture that is being presented belongs to (drawing thread)
 Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_present, double budget_ms);
 double gpu_busy_ms();
+const char *draw_programs(bool next);
 std::uint64_t primitives_drawn();
 void stats();
 
