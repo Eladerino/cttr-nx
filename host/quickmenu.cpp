@@ -943,6 +943,8 @@ constexpr Entry kCheatsPage[] = {{Command::none, "WARNINGS", "ADVERTENCIAS", "",
     {Command::widescreen, nullptr, nullptr, "", 0},
     {Command::picture_fill, nullptr, nullptr, "", 0},
     {Command::look, nullptr, nullptr, "", 0},
+    {Command::strong_edges, nullptr, nullptr, "", 0},
+    {Command::full_colours, nullptr, nullptr, "", 0},
     {Command::sharp_2d, nullptr, nullptr, "", 0},
     {Command::deinterlace, nullptr, nullptr, "", 0},
     {Command::mipmaps, nullptr, nullptr, "", 0},
@@ -1093,6 +1095,7 @@ Kind kind_of(Command c) {
     case Command::rumble: case Command::prompts: case Command::audio_stretch: case Command::fullscreen:
     case Command::touch_swap: case Command::touch_press: case Command::touch_follow: case Command::touch_hide:
     case Command::touch_names: case Command::touch_race: case Command::speed_log: case Command::chip_draw:
+    case Command::strong_edges: case Command::full_colours:
         return Kind::toggle;
     case Command::look: case Command::scale: case Command::sharp_2d: case Command::deadzone: case Command::invert:
     case Command::button_layout: case Command::pace: case Command::renderer: case Command::gpu_clock: case Command::menu_language:
@@ -1112,6 +1115,8 @@ bool toggle_on(Command c, const Values &v) {
     case Command::widescreen: return v.widescreen_on;
     case Command::deinterlace: return v.deinterlace_on;
     case Command::mipmaps: return v.mipmaps_on;
+    case Command::strong_edges: return v.strong_edges_on;
+    case Command::full_colours: return v.full_colours_on;
     case Command::decode: return v.decode_on;
     case Command::gpu_stat: return v.gpu_stat_on;
     case Command::raster_skip: return v.raster_skip_on;
@@ -1203,6 +1208,8 @@ std::string entry_label(Command c, const Values &v, bool quit_armed) {
     case Command::speed_log: return tr("Log the speed", "Registrar la velocidad");
     case Command::chip_draw: return tr("Fast drawing", "Dibujo rápido");
     case Command::picture_fill: return tr("Picture size", "Tamaño de imagen");
+    case Command::strong_edges: return tr("Anti-aliasing", "Antialiasing");
+    case Command::full_colours: return tr("Smoother colours", "Colores suaves");
     case Command::touch_reach: return tr("Push distance", "Recorrido del stick");
     case Command::touch_dead: return tr("Dead zone", "Zona muerta");
     case Command::touch_curve: return tr("Stick response", "Respuesta del stick");
@@ -1417,6 +1424,8 @@ std::string help_text(Command c) {
     case Command::scale:
         if (kAndroid) return tr("How finely the game is painted. 2x is four times the points of a PS2 picture, 3x nine times. Higher is sharper and asks more of the phone. It changes when the game starts again.", "Con cuánto detalle se pinta el juego. 2x son cuatro veces los puntos de una imagen de PS2, 3x nueve veces. Más es más nítido y pide más al teléfono. Cambia cuando el juego se inicia otra vez.");
         return tr("The inner resolution. 1x is the safe value; each step costs a lot of GPU time.", "La resolución interna. 1x es el valor seguro; cada paso cuesta mucho tiempo de GPU.");
+    case Command::strong_edges: return tr("Smooths the stairs along slanted edges, more than Picture look does by itself. Small letters get a touch softer. Applies at once.", "Suaviza los escalones de los bordes inclinados, más que el estilo de imagen por sí solo. Las letras pequeñas quedan un poco más suaves. Se aplica al momento.");
+    case Command::full_colours: return tr("Skies and glows show fewer steps between shades than on the PS2. It needs Fast drawing. Applies at once.", "Los cielos y los brillos muestran menos escalones entre tonos que en la PS2. Necesita el dibujo rápido. Se aplica al momento.");
     case Command::mipmaps: return tr("Smaller copies of textures for things far away, which keeps distant ground from shimmering.", "Copias pequeñas de las texturas para lo lejano, para que el suelo a lo lejos no parpadee.");
     case Command::sharp_2d: return tr("How sharp text and menus look when the picture is enlarged.", "Cómo de nítidos se ven los textos y menús al ampliar la imagen.");
     case Command::decode: return tr("Decodes textures ahead of time on the GPU. Off is for testing.", "Decodifica las texturas por adelantado en la GPU. Apagado es para pruebas.");

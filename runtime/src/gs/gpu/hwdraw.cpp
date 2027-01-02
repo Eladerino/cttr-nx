@@ -49,6 +49,7 @@
 #ifndef __EMSCRIPTEN__
 
 #include "ps2/os.hpp"
+#include "ps2/video.hpp"
 #include "../gs.hpp"
 #include "hwcache.hpp"
 
@@ -3971,6 +3972,9 @@ bool scaled_shape(std::vector<Vtx> &out, const std::uint32_t *r, const std::uint
     return true;
 }
 
+// The player's choice (ps2/video.hpp, changes at once): a 16-bit picture is read and shown with the 8 bits a colour the card keeps, not cut to the 5 the chip stored.
+bool full_colours() { return (ps2::video_options() & ps2::kFullColours) != 0; }
+
 bool batch(const LiveBatch &b) {
     const std::uint32_t nset = b.setup_count;
     depth_range(b.zpsm);
@@ -4193,7 +4197,7 @@ bool batch(const LiveBatch &b) {
         std::memcpy(w, b.setups + static_cast<std::size_t>(i) * kSetupWords, kSetupWords * 4);
         w[24] = 0xFFFFFFFFu;
         w[40] = looks[i].alpha_out ? 1u : 0u;
-        w[41] = (fed[i] ? 3u : 0u) | (looks[i].merge ? 4u : 0u);  // the shader reads this setup's texels from the picture bound as src_tex, and those past its edge from memory; bit 2: it keeps the bits masked by word 4
+        w[41] = (fed[i] ? 3u : 0u) | (looks[i].merge ? 4u : 0u) | (full_colours() ? 8u : 0u);  // bit 3: full_colours; the shader reads this setup's texels from the picture bound as src_tex, and those past its edge from memory; bit 2: it keeps the bits masked by word 4
     }
     const std::uint32_t run_first = static_cast<std::uint32_t>(LV.runs.size());
     Run cur;
@@ -4563,6 +4567,7 @@ bool live_display(const LiveDisplay &d, const std::uint32_t *params, std::uint32
     LOp &o = push_op(LOp::Display, best->g.get());
     std::array<std::uint32_t, 64> r{};
     for (std::uint32_t i = 0; i < count && i < 64; ++i) r[i] = params[i];
+    if (sixteen && full_colours()) r[2] = 0;  // hw_display cuts a 16-bit picture to 5 bits a colour; not this one
     LV.params.push_back(r);
     o.param = static_cast<std::uint32_t>(LV.params.size() - 1);
     o.x = (d.width * live_scale() + 7) / 8;

@@ -66,6 +66,7 @@ enum class Command {
     touch_reset,    // every row of the touch page and the pad's layout, back to how they came (asked once, like Quit)
     restart,        // the game ends and starts again, for the rows that wait for that (asked once); shown while one does
     speed_log,      // PS2_FRAME_TIMER: where each refresh's time goes, written to the log from the next start
+    strong_edges, full_colours,  // PS2_STRONG_EDGES, PS2_FULL_COLOURS: how the picture looks (ps2/video.hpp); apply at once
     picture_fill,   // PS2_PICTURE_FILL: the whole picture with bars, stretched, or cut to fill the screen; applies at once
     // which button of a controller works each of the PS2 pad's, in keymap::kPadMapKey's order
     pad_cross, pad_circle, pad_square, pad_triangle, pad_l1, pad_r1, pad_l2, pad_r2, pad_l3, pad_r3,
@@ -106,6 +107,7 @@ struct Values {
     int touch_opacity = 80;  // percent
     int touch_more[touch_settings::kCount] = {};  // touch_settings::Id
     int pad_map[10] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9};  // the controller's button for each (keymap::kPadMapWord)
+    bool strong_edges_on = false, full_colours_on = false;
     int picture_fill = 0;    // 0 the whole picture, 1 stretched, 2 cut
     bool restart_wanted = false;  // a changed row waits for the next start
     bool speed_log_on = false;

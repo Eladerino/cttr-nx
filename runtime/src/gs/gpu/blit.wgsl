@@ -184,6 +184,66 @@ fn edge_aa(uv: vec2<f32>, center: vec3<f32>) -> vec3<f32> {
     return center + (select(b, a, lb < low || lb > high) - plain);
 }
 
+// Strong antialiasing (bit 3): for a pixel beside an edge, the whole step of the staircase it lies on is measured, both ways along the edge, and the pixel takes as much of its
+// neighbour across the edge as the slanted line behind that step would cover of it. So edges that are nearly level or upright, which edge_aa leaves alone, come out smooth as
+// well. Single dots and thin lines get a little of a small blur instead. Written from the public descriptions of post-process antialiasing by edge search, not from source code.
+const STEP_FAR: i32 = 30;  // source pixels looked at each way, in strides that grow
+
+fn pixel_luma(p: vec2<i32>) -> f32 { return luma(scene_texel(p.x, p.y)); }
+
+// How far the edge between `c` and its neighbour `across` goes on along `along`: the distance to where it ends, and by how much the brightness differs there.
+fn edge_end(c: vec2<i32>, across: vec2<i32>, along: vec2<i32>, middle: f32, limit: f32) -> vec2<f32> {
+    var before = 0;
+    var k = 1;
+    var off = 0.0;
+    loop {
+        let p = c + along * k;
+        off = 0.5 * (pixel_luma(p) + pixel_luma(p + across)) - middle;
+        if (abs(off) >= limit || k >= STEP_FAR) { break; }
+        before = k;
+        k = k + select(select(4, 2, k < 14), 1, k < 6);
+    }
+    return vec2<f32>(0.5 * f32(before + k), off);
+}
+
+fn strong_edges(uv: vec2<f32>, center: vec3<f32>) -> vec3<f32> {
+    let size = vec2<f32>(f32(blit.width), f32(blit.height));
+    let c = vec2<i32>(floor(uv * size));
+    let m = pixel_luma(c);
+    let n = pixel_luma(c + vec2<i32>(0, -1));
+    let s = pixel_luma(c + vec2<i32>(0, 1));
+    let w = pixel_luma(c + vec2<i32>(-1, 0));
+    let e = pixel_luma(c + vec2<i32>(1, 0));
+    let high = max(m, max(max(n, s), max(w, e)));
+    let range = high - min(m, min(min(n, s), min(w, e)));
+    if (range < max(0.03, high * 0.1)) { return center; }
+    let nw = pixel_luma(c + vec2<i32>(-1, -1));
+    let ne = pixel_luma(c + vec2<i32>(1, -1));
+    let sw = pixel_luma(c + vec2<i32>(-1, 1));
+    let se = pixel_luma(c + vec2<i32>(1, 1));
+    let level = 2.0 * abs(n + s - 2.0 * m) + abs(ne + se - 2.0 * e) + abs(nw + sw - 2.0 * w);
+    let upright = 2.0 * abs(w + e - 2.0 * m) + abs(nw + ne - 2.0 * n) + abs(sw + se - 2.0 * s);
+    let flat = level >= upright;  // the edge runs across the screen
+    let one = select(w, n, flat);
+    let other = select(e, s, flat);
+    let back = abs(one - m) >= abs(other - m);
+    let side = select(1, -1, back);
+    let across = select(vec2<i32>(side, 0), vec2<i32>(0, side), flat);
+    let along = select(vec2<i32>(0, 1), vec2<i32>(1, 0), flat);
+    let beyond = select(other, one, back);
+    let middle = 0.5 * (m + beyond);
+    let limit = abs(m - beyond) * 0.25;
+    let a = edge_end(c, across, -along, middle, limit);
+    let b = edge_end(c, across, along, middle, limit);
+    let near = select(b, a, a.x < b.x);
+    var part = 0.0;
+    if (abs(near.y) >= limit && (near.y < 0.0) != (m < middle)) { part = 0.5 - near.x / (a.x + b.x); }
+    let blur = clamp(abs((2.0 * (n + s + w + e) + nw + ne + sw + se) / 12.0 - m) / range, 0.0, 1.0);
+    let soft = blur * blur * (3.0 - 2.0 * blur);
+    part = max(part, soft * soft * 0.5);
+    return center + scene(uv + vec2<f32>(across) * part / size) - scene(uv);
+}
+
 // A plain smooth blend of the four source pixels around p (in source pixels, from the corner of the first).
 fn smooth_at(p: vec2<f32>) -> vec3<f32> {
     let origin = floor(p);
@@ -228,6 +288,10 @@ fn fs(in: VertexOut) -> @location(0) vec4<f32> {
     } else {
         c = scene(uv);
     }
-    if ((blit.options & 1u) != 0u) { c = edge_aa(uv, c); }
+    if ((blit.options & 8u) != 0u) {
+        c = strong_edges(uv, c);
+    } else if ((blit.options & 1u) != 0u) {
+        c = edge_aa(uv, c);
+    }
     return vec4<f32>(clamp(c, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
 }

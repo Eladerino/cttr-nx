@@ -218,6 +218,19 @@ bool g_fps_overlay = false;
 double g_fps_now = 0.0;
 double g_pictures_now = 0.0;  // Android's counter: new pictures a second (0 when the game never changes the shown buffer) and the speed
 int g_speed_now = 0;          // in percent, 100 at the console's own
+// The looks of the picture that go into ps2::video_options with the look's own bits. On where nothing was chosen on a phone, off elsewhere.
+bool picture_switch(const char *key) {
+    const std::string v = ps2::os::env(key);
+#ifdef __ANDROID__
+    return v != "0";
+#else
+    return v == "1";
+#endif
+}
+void apply_video_options() {
+    ps2::set_video_options(static_cast<std::uint32_t>(g_look) | (picture_switch("PS2_STRONG_EDGES") ? ps2::kStrongEdges : 0u) | (picture_switch("PS2_FULL_COLOURS") ? ps2::kFullColours : 0u));
+}
+
 #ifdef __ANDROID__
 // Picture size (PS2_PICTURE_FILL: whole, stretch or cut). A phone's screen is wider than 16:9, so the whole picture has bars.
 int picture_fill() {
@@ -710,7 +723,7 @@ void load_keys() {
 #endif
     if (!g_look_forced && config.look >= 0) g_look = config.look;
     g_keys.look = g_look;
-    ps2::set_video_options(static_cast<std::uint32_t>(g_look));
+    apply_video_options();
     remember_keys_time();
     std::fprintf(stderr, "[keys] %s: %s%zu problem%s; mouse stick %s\n", g_keys_path.c_str(), have ? "read, " : "defaults, ", problems.size(),
                  problems.size() == 1 ? "" : "s", g_keys.mouse_stick == 0 ? "off" : g_keys.mouse_stick == 1 ? "left" : "right");
@@ -1203,7 +1216,7 @@ void rewrite_keys_file(const std::function<std::string(const std::string &)> &ch
 void cycle_look(int step = 1) {
     g_look = (g_look + step + keymap::kLookCount) % keymap::kLookCount;
     g_keys.look = g_look;
-    ps2::set_video_options(static_cast<std::uint32_t>(g_look));
+    apply_video_options();
     g_notice_text = std::string("Picture look (F2): ") + keymap::look_name(g_look);
     g_notice_until = SDL_GetTicks() + 4000;
     refresh_title();
@@ -1269,6 +1282,8 @@ void menu_paint(bool show_again = true) {
         for (int i = 0; i < touch_settings::kCount; ++i) v.touch_more[i] = g_keys.touch_more[i];
         for (int i = 0; i < keymap::kPadMapCount; ++i) v.pad_map[i] = g_keys.pad_map[i];
         v.picture_fill = picture_fill();
+        v.strong_edges_on = picture_switch("PS2_STRONG_EDGES");
+        v.full_colours_on = picture_switch("PS2_FULL_COLOURS");
 #endif
         // The config.txt rows (class B: they take effect at the next start). The values are the store's, read
         // through the config layer on Switch and the process environment elsewhere — the same reads the
@@ -1742,6 +1757,12 @@ void menu_command(quickmenu::Command c, int step) {
         for (int i = 0; i < keymap::kPadMapCount; ++i) g_keys.pad_map[i] = i;
         write_pad_map();
         break;
+    case Command::strong_edges: case Command::full_colours: {
+        const char *const key = c == Command::strong_edges ? "PS2_STRONG_EDGES" : "PS2_FULL_COLOURS";
+        menu_set_config(key, picture_switch(key) ? "0" : "1");
+        apply_video_options();
+        break;
+    }
     case Command::picture_fill: {
         static const char *const kWords[] = {"whole", "stretch", "cut"};
         menu_set_config("PS2_PICTURE_FILL", kWords[(picture_fill() + (step < 0 ? 2 : 1)) % 3]);

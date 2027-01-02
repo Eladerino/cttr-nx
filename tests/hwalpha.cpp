@@ -11,6 +11,7 @@
 //
 // "Level" is one step of the frame's own format: 1/255 in a 32-bit or 24-bit frame, 1/31 (8/255) in a 16-bit frame.
 // Shapes the card path leaves to the painter (PS2_GPU_HW_MATCH=1 is on, so the painter leaves them out as well) are counted, not compared.
+#include "ps2/video.hpp"
 #include "gs/gpu/gpu.hpp"
 #include "gs/gpu/hwdraw.hpp"
 #include "gs/gs.hpp"
@@ -615,10 +616,11 @@ int main(int argc, char **argv) {
             setenv("PS2_GPU_HW_MATCH", "0", 1);
             setenv("PS2_GPU_HW_DIFF", "0", 1);
         }
+        else if (a == "--options" && i + 1 < argc) ps2::set_video_options(static_cast<std::uint32_t>(std::atoi(argv[++i])));  // ps2/video.hpp: 16 is full colours
         else if (a == "--eager") setenv("PS2_GPU_HW_EAGER", "1", 1);
         else if (a == "--lazy") setenv("PS2_GPU_HW_EAGER", "0", 1);
         else {
-            std::fprintf(stderr, "usage: ps2hwalpha [--cases N] [--seed S] [--family a,b] [--row text] [--shapes N] [--why] [--eager|--lazy]\n");
+            std::fprintf(stderr, "usage: ps2hwalpha [--cases N] [--seed S] [--family a,b] [--row text] [--shapes N] [--why] [--eager|--lazy] [--options N]\n");
             return 2;
         }
     }

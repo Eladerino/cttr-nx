@@ -170,10 +170,14 @@ fn raw_axes(t: Tex, ax: Axis, ay: Axis) -> u32 {
 // A texel of a picture the card holds (hw.cpp: same base address, same width, a format whose texel can be rebuilt from the four channels). The channels are
 // the raw texel as graphics memory would hold it: 32-bit colour as it is; 16-bit colour cut to 5/5/5/1 bits (what the chip stores, so a picture that was
 // blended in 8 bits reads as the chip would read it); then the usual convert() of the texture's own format (24-bit: texture alpha, 16-bit: expand16).
-fn target_raw(t: Tex, x: i32, y: i32) -> u32 {
+fn target_channels(x: i32, y: i32) -> vec4<u32> {
     let here = vec2<i32>(x, y) * i32(SCALE) + vec2<i32>(i32(sample_k % SCALE), i32(sample_k / SCALE));
     let p = min(here, vec2<i32>(textureDimensions(src_tex)) - vec2<i32>(1, 1));  // only reached past the edge with PS2_GPU_HW_OVERSHOOT=1
-    let c = vec4<u32>(clamp(textureLoad(src_tex, p, 0) * 255.0 + vec4<f32>(0.5), vec4<f32>(0.0), vec4<f32>(255.0)));
+    return vec4<u32>(clamp(textureLoad(src_tex, p, 0) * 255.0 + vec4<f32>(0.5), vec4<f32>(0.0), vec4<f32>(255.0)));
+}
+
+fn target_raw(t: Tex, x: i32, y: i32) -> u32 {
+    let c = target_channels(x, y);
     if (t.tpsm == 0x02u || t.tpsm == 0x0Au) {
         return ((c.x >> 3u) & 31u) | (((c.y >> 3u) & 31u) << 5u) | (((c.z >> 3u) & 31u) << 10u) | ((c.w >> 7u) << 15u);
     }
@@ -190,17 +194,37 @@ fn target_raw(t: Tex, x: i32, y: i32) -> u32 {
     return c.x | (c.y << 8u) | (c.z << 16u) | (c.w << 24u);
 }
 
+// The texel of a 16-bit picture with all the bits the card kept of it (setup word 41 bit 3, the player's choice): the chip kept 5 of each colour, which shows as steps in a sky
+// or a glow. Alpha stays the chip's one bit.
+var<private> full_colours: bool = false;
+fn full_texel16(c: vec4<u32>, ta0: u32, ta1: u32, aem: bool) -> vec4<f32> {
+    var a = ta0;
+    if (c.a >= 128u) {
+        a = ta1;
+    } else if (aem && ((c.r | c.g | c.b) & 0xF8u) == 0u) {
+        a = 0u;
+    }
+    return vec4<f32>(vec4<u32>(c.rgb, a));
+}
+
 // edge_mem (setup word 41 bit 1): a texel past the picture's edge is read from graphics memory (the card path made sure memory is current there), not clamped to the edge
+fn target_inside(t: Tex, x: u32, y: u32) -> vec4<f32> {
+    if (full_colours && (t.tpsm == 0x02u || t.tpsm == 0x0Au)) {
+        return full_texel16(target_channels(i32(x), i32(y)), t.ta0, t.ta1, t.aem);
+    }
+    return unpack(convert(t, target_raw(t, i32(x), i32(y))));
+}
+
 fn target_texel(t: Tex, x: u32, y: u32, edge_mem: bool) -> vec4<f32> {
     let d = textureDimensions(src_tex) / SCALE;
     if (!edge_mem || (x < d.x && y < d.y)) {
-        return unpack(convert(t, target_raw(t, i32(x), i32(y))));
+        return target_inside(t, x, y);
     }
     // Right of the buffer's width the memory goes on with the same picture, one row of pages lower for every width (pick_source in hwdraw.cpp counts on this)
     let past = x / d.x;
     let below = y + past * select(32u, 64u, t.tpsm == 0x02u || t.tpsm == 0x0Au);
     if (below < d.y) {
-        return unpack(convert(t, target_raw(t, i32(x - past * d.x), i32(below))));
+        return target_inside(t, x - past * d.x, below);
     }
     return texel_axes(t, axis_x(t, x), axis_y(t, y));
 }
@@ -387,6 +411,7 @@ fn shade(in: VOut, dx: vec2<f32>, dy: vec2<f32>) -> Shaded {
         upscaled_source = (in.box.y >> 31u) != 0u;
     }
     let b = in.si * STRIDE;
+    full_colours = (setups[b + 41u] & 8u) != 0u;
     let flags = setups[b];
     let modes = setups[b + 7u];
     var r = i32(in.col.x + 0.001);
@@ -649,10 +674,10 @@ fn keep_masked(in: VOut, c: vec4<f32>) -> vec4<f32> {
     let b = in.si * STRIDE;
     let m = setups[b + 4u];
     let fpsm = setups[b + 3u];
-    return merge_masked(in.pos.xy, c, m, fpsm == 0x02u || fpsm == 0x0Au);
+    return merge_masked(in.pos.xy, c, m, (fpsm == 0x02u || fpsm == 0x0Au) && !full_colours);
 }
 
-fn merge_masked(pos: vec2<f32>, c: vec4<f32>, m: u32, sixteen: bool) -> vec4<f32> {
+fn merge_masked(pos: vec2<f32>, c: vec4<f32>, m: u32, sixteen: bool) -> vec4<f32> {  // (`sixteen`: cut to what a 16-bit picture stores)
     var mask = vec4<u32>(m & 0xFFu, (m >> 8u) & 0xFFu, (m >> 16u) & 0xFFu, m >> 24u);
     var keep = vec4<u32>(255u);
     if (sixteen) {
@@ -722,7 +747,7 @@ struct LOut {
     @builtin(position) pos: vec4<f32>,
     @location(0) col: vec4<f32>,
     @location(1) st: vec4<f32>,  // s, t, q, fog
-    @location(2) @interpolate(flat) tex: vec4<u32>,  // memory base; pages per row, log2 width << 8, log2 height << 12, alpha output << 16; first palette entry; TA0, TA1, AREF, FIX
+    @location(2) @interpolate(flat) tex: vec4<u32>,  // memory base; pages per row, log2 width << 8, log2 height << 12, alpha output << 16, full colours << 17; first palette entry; TA0, TA1, AREF, FIX
     @location(3) @interpolate(flat) more: vec4<u32>,  // region words 18 and 19, fog colour, frame mask
     @location(4) @interpolate(flat) box: vec2<u32>,
 }
@@ -741,7 +766,7 @@ fn vs_lean(v: VIn) -> LOut {
     if (psm == 0x14u || psm == 0x24u || psm == 0x2Cu) {
         cbase += (setups[b + 17u] & 15u) * 16u;
     }
-    o.tex = vec4<u32>(setups[b + 25u], setups[b + 26u] | ((setups[b + 15u] & 0xFu) << 8u) | (((setups[b + 15u] >> 8u) & 0xFu) << 12u) | ((setups[b + 40u] & 1u) << 16u), cbase,
+    o.tex = vec4<u32>(setups[b + 25u], setups[b + 26u] | ((setups[b + 15u] & 0xFu) << 8u) | (((setups[b + 15u] >> 8u) & 0xFu) << 12u) | ((setups[b + 40u] & 1u) << 16u) | (((setups[b + 41u] >> 3u) & 1u) << 17u), cbase,
                       (setups[b + 20u] & 0xFFFFu) | ((setups[b + 8u] & 0xFFu) << 16u) | ((setups[b + 9u] & 0xFFu) << 24u));
     o.more = vec4<u32>(setups[b + 18u], setups[b + 19u], setups[b + 21u], setups[b + 4u]);
     return o;
@@ -855,6 +880,9 @@ fn lean_colour(raw: u32, in: LOut) -> vec4<f32> {
 fn lean_picture(at: vec2<u32>, in: LOut) -> vec4<f32> {
     let c = vec4<u32>(textureLoad(src_tex, vec2<i32>(at), 0) * 255.0 + vec4<f32>(0.5));
     if (LEAN_PSM == 0x02u || LEAN_PSM == 0x0Au) {
+        if (full_colours) {
+            return full_texel16(c, in.tex.w & 0xFFu, (in.tex.w >> 8u) & 0xFFu, (LEAN_FLAGS & F_AEM) != 0u);
+        }
         let rgb = c.rgb & vec3<u32>(0xF8u);
         var a = in.tex.w & 0xFFu;
         if (c.a >= 128u) {
@@ -983,6 +1011,7 @@ fn lean_texel(in: LOut, uv_in: vec2<f32>) -> vec4<f32> {
 }
 
 fn lean_shade(in: LOut, dx: vec2<f32>, dy: vec2<f32>) -> Shaded {
+    full_colours = ((in.tex.y >> 17u) & 1u) != 0u;
     if (SCALE > 1u) {
         let n = vec2<u32>(in.pos.xy) % SCALE;
         sample_k = n.y * SCALE + n.x;
@@ -1079,7 +1108,7 @@ fn fs_lean(in: LOut) -> @location(0) vec4<f32> {
     let s = lean_shade(in, dpdx(in.st.xy), dpdy(in.st.xy));
     let c = vec4<f32>(s.rgb, select(s.alpha, s.factor, ((in.tex.y >> 16u) & 1u) != 0u && !ALPHA_ONLY));
     if (LEAN_MERGE) {
-        return merge_masked(in.pos.xy, c, in.more.w, LEAN_FRAME16);
+        return merge_masked(in.pos.xy, c, in.more.w, LEAN_FRAME16 && !full_colours);
     }
     return c;
 }
