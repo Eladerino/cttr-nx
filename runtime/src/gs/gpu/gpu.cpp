@@ -7008,6 +7008,19 @@ void stages_turn() {
     if (!g_stages_every || !g_timestamps) return;
     const std::uint64_t now = frame_count();
     if (!g_stages_now) {
+        // Where the chip can't keep up for a second (a clash, a big effect) the steps are taken there and then: the regular turn would mostly miss it.
+        static std::uint64_t look = 0, seen = 0, last = 0;
+        static double seen_ms = 0;
+        static int slow = 0;
+        if (now >= look) {
+            const double ms = g_chip_time.ms(), each = now > seen ? (ms - seen_ms) / static_cast<double>(now - seen) : 0.0;
+            slow = seen && each > 17.5 ? slow + 1 : 0;
+            if (slow >= 2 && now >= last + 240 && g_stages_next > now) {
+                std::fprintf(stderr, "[chip] frame %llu: the chip is busy %.1f ms a refresh here, so its steps are timed now\n", static_cast<unsigned long long>(now), each);
+                g_stages_next = last = now, slow = 0;
+            }
+            look = now + 30, seen = now, seen_ms = ms;
+        }
         if (now < g_stages_next) return;
         g_stages_from = now;
         g_stages_now = true;
@@ -7049,7 +7062,7 @@ void stages_turn() {
     if (g_live) {
         static std::uint64_t shown = 0, last = 0;
         const std::uint64_t more = g_dispatches[kDisplay] - shown;
-        hw::live_report(more ? more : now - last);  // (a picture that came from the card's own display step isn't counted here: CTTR has none)
+        hw::live_report(more, now - last);  // it adds the pictures that came from the card's own display step
         shown = g_dispatches[kDisplay], last = now;
     }
 }

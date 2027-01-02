@@ -73,6 +73,9 @@ fn hw_display(@builtin(global_invocation_id) gid: vec3<u32>) {
         sy = gid.y / 2u;
     }
     let t = textureLoad(color_in, vec2<i32>(i32(prm(3u) * SCALE + gid.x), i32(prm(4u) * SCALE + sy)), 0);
-    let o = vec4<u32>(clamp(t * 255.0 + vec4<f32>(0.5), vec4<f32>(0.0), vec4<f32>(255.0)));
+    var o = vec4<u32>(clamp(t * 255.0 + vec4<f32>(0.5), vec4<f32>(0.0), vec4<f32>(255.0)));
+    if (prm(2u) == 0x02u || prm(2u) == 0x0Au) {  // a 16-bit picture: memory keeps 5 bits of each colour (display in gs.wgsl)
+        o = o & vec4<u32>(0xF8u);
+    }
     scratch[prm(8u) + gid.y * w + gid.x] = o.x | (o.y << 8u) | (o.z << 16u) | 0xFF000000u;
 }
