@@ -120,6 +120,19 @@ fn vram_get(w: u32) -> u32 { return atomicLoad(&vram[w]); }
 fn vram_set(w: u32, v: u32) { atomicStore(&vram[w], v); }
 fn vram_flip(w: u32, bits: u32) { atomicXor(&vram[w], bits); }
 
+// The draw programs' records: word n of the shape record at p and of the setup record at `at`. Here they are single words out of `data`. For a
+// phone's chip, where every read is a trip of its own, two_shader (gpu.cpp) puts in other bodies that fetch a record four words at a time into
+// private copies; the *_load functions say when (they do nothing here). `n` is a constant wherever these are called.
+//[records
+fn rec_load_head(p: u32) {}
+fn rec_load_cover(p: u32) {}
+fn rec_load(p: u32) {}
+fn setup_load_head(at: u32) {}
+fn setup_load_all(at: u32) {}
+fn rec(p: u32, n: u32) -> u32 { return data[p + n]; }
+fn sw(at: u32, n: u32) -> u32 { return data[at + n]; }
+//records]
+
 fn prm(i: u32) -> u32 {
     return params.v[i / 4u][i % 4u];
 }
@@ -214,8 +227,8 @@ struct Fmt {
 
 // The three formats of a setup (colour read by the texture, frame, depth) are worked out once per setup by the processor (fmt_words in gpu.cpp)
 // and stored after the setup's 25 fields: worked out here they cost every tile pass the same long switch again.
-fn fmt_at(at: u32) -> Fmt {
-    return Fmt(data[at], data[at + 1u], data[at + 2u], data[at + 3u], data[at + 4u]);
+fn setup_fmt(at: u32, n: u32) -> Fmt {
+    return Fmt(sw(at, n), sw(at, n + 1u), sw(at, n + 2u), sw(at, n + 3u), sw(at, n + 4u));
 }
 
 fn addr(f: Fmt, x: u32, y: u32) -> Loc {
@@ -684,41 +697,42 @@ const F_BILINEAR: u32 = 16384u;
 const F_AEM: u32 = 32768u;
 
 fn load_setup(at: u32) -> Setup {
+    setup_load_all(at);
     var s: Setup;
-    s.flags = data[at];
-    s.fbp = data[at + 1u];
-    s.fbw = data[at + 2u];
-    s.fpsm = data[at + 3u];
-    s.fbmsk = data[at + 4u];
-    s.zbp = data[at + 5u];
-    s.zpsm = data[at + 6u];
-    s.modes = data[at + 7u];
-    s.aref = data[at + 8u];
-    s.fix = data[at + 9u];
-    s.scax0 = i32(data[at + 10u] & 0xFFFFu);
-    s.scax1 = i32(data[at + 10u] >> 16u);
-    s.scay0 = i32(data[at + 11u] & 0xFFFFu);
-    s.scay1 = i32(data[at + 11u] >> 16u);
-    s.tbp = data[at + 12u];
-    s.tbw = data[at + 13u];
-    s.tpsm = data[at + 14u];
-    s.tw = data[at + 15u] & 0xFFu;
-    s.th = data[at + 15u] >> 8u;
-    s.cpsm = data[at + 16u];
-    s.csa = data[at + 17u];
-    s.minu = data[at + 18u] & 0xFFFFu;
-    s.maxu = data[at + 18u] >> 16u;
-    s.minv = data[at + 19u] & 0xFFFFu;
-    s.maxv = data[at + 19u] >> 16u;
-    s.ta0 = data[at + 20u] & 0xFFu;
-    s.ta1 = (data[at + 20u] >> 8u) & 0xFFu;
-    s.fogcol = data[at + 21u];
-    s.clut = data[at + 22u];
-    s.zmax = data[at + 23u];
-    s.dec = data[at + 24u];
-    s.tf = fmt_at(at + 25u);
-    s.ff = fmt_at(at + 30u);
-    s.zf = fmt_at(at + 35u);
+    s.flags = sw(at, 0u);
+    s.fbp = sw(at, 1u);
+    s.fbw = sw(at, 2u);
+    s.fpsm = sw(at, 3u);
+    s.fbmsk = sw(at, 4u);
+    s.zbp = sw(at, 5u);
+    s.zpsm = sw(at, 6u);
+    s.modes = sw(at, 7u);
+    s.aref = sw(at, 8u);
+    s.fix = sw(at, 9u);
+    s.scax0 = i32(sw(at, 10u) & 0xFFFFu);
+    s.scax1 = i32(sw(at, 10u) >> 16u);
+    s.scay0 = i32(sw(at, 11u) & 0xFFFFu);
+    s.scay1 = i32(sw(at, 11u) >> 16u);
+    s.tbp = sw(at, 12u);
+    s.tbw = sw(at, 13u);
+    s.tpsm = sw(at, 14u);
+    s.tw = sw(at, 15u) & 0xFFu;
+    s.th = sw(at, 15u) >> 8u;
+    s.cpsm = sw(at, 16u);
+    s.csa = sw(at, 17u);
+    s.minu = sw(at, 18u) & 0xFFFFu;
+    s.maxu = sw(at, 18u) >> 16u;
+    s.minv = sw(at, 19u) & 0xFFFFu;
+    s.maxv = sw(at, 19u) >> 16u;
+    s.ta0 = sw(at, 20u) & 0xFFu;
+    s.ta1 = (sw(at, 20u) >> 8u) & 0xFFu;
+    s.fogcol = sw(at, 21u);
+    s.clut = sw(at, 22u);
+    s.zmax = sw(at, 23u);
+    s.dec = sw(at, 24u);
+    s.tf = setup_fmt(at, 25u);
+    s.ff = setup_fmt(at, 30u);
+    s.zf = setup_fmt(at, 35u);
     s.mip = 0u;
     s.mip_at = 0u;
     return s;
@@ -1488,21 +1502,21 @@ const PRIM_WORDS: u32 = 28u;
 const SETUP_WORDS: u32 = 40u;
 const MIP_WORDS: u32 = 8u;
 
-fn fat(i: u32) -> f32 {
-    return bitcast<f32>(data[i]);
+fn fat(p: u32, n: u32) -> f32 {
+    return bitcast<f32>(rec(p, n));
 }
 
 fn vertex_attr(p: u32, n: u32) -> vec4<f32> {
-    let c = data[p + 12u + n];
+    let c = rec(p, 12u + n);
     return vec4<f32>(f32(c & 0xFFu), f32((c >> 8u) & 0xFFu), f32((c >> 16u) & 0xFFu), f32(c >> 24u));
 }
 
 fn vertex_tex(p: u32, n: u32) -> vec4<f32> {
-    return vec4<f32>(fat(p + 15u + n * 3u), fat(p + 16u + n * 3u), fat(p + 17u + n * 3u), f32((data[p + 11u] >> (n * 8u)) & 0xFFu));
+    return vec4<f32>(fat(p, 15u + n * 3u), fat(p, 16u + n * 3u), fat(p, 17u + n * 3u), f32((rec(p, 11u) >> (n * 8u)) & 0xFFu));
 }
 
 fn z_at(p: u32, d: f32) -> u32 {
-    let z0 = data[p + 24u];
+    let z0 = rec(p, 24u);
     let step = floor(d);
     if (step >= 0.0) {
         return z0 + u32(min(step, f32(0xFFFFFFFFu - z0)));
@@ -1518,23 +1532,23 @@ fn edge_in(w: f32, inclusive: u32) -> bool {
 fn shade_at(p: u32, s: Setup, x: i32, y: i32, k: u32, px: f32, py: f32) {
     rt_copy = false;
     // word 1: the kind of shape in the low byte, bit 8 when the texture is an upscaled picture the GS drew (gpu.cpp, kUpscaledSource)
-    let kind = data[p + 1u] & 0xFFu;
-    upscaled_source = (data[p + 1u] & 0x100u) != 0u;
+    let kind = rec(p, 1u) & 0xFFu;
+    upscaled_source = (rec(p, 1u) & 0x100u) != 0u;
     var at: Attr;
     sharp_sprite = false;
     switch kind {
         case 0u {
-            let x0 = fat(p + 4u);
-            let y0 = fat(p + 5u);
-            let x1 = fat(p + 6u);
-            let y1 = fat(p + 7u);
-            let x2 = fat(p + 8u);
-            let y2 = fat(p + 9u);
-            let inv = fat(p + 10u);
+            let x0 = fat(p, 4u);
+            let y0 = fat(p, 5u);
+            let x1 = fat(p, 6u);
+            let y1 = fat(p, 7u);
+            let x2 = fat(p, 8u);
+            let y2 = fat(p, 9u);
+            let inv = fat(p, 10u);
             let s0 = cross2(x1 - px, y2 - py, x2 - px, y1 - py) * inv;
             let s1 = cross2(x2 - px, y0 - py, x0 - px, y2 - py) * inv;
             let c2 = cross2(x0 - px, y1 - py, x1 - px, y0 - py) * inv;
-            let inclusive = data[p + 27u];
+            let inclusive = rec(p, 27u);
             // An edge that is exactly horizontal or vertical decides coverage at the console pixel's centre, as a sprite does
             // below: 2D pieces laid side by side for the console's grid (Digital Devil Saga's solar-noise dial is two
             // rectangles, x 27-56.5 and 57-86.5) leave a gap narrower than a pixel that covers no console pixel centre but
@@ -1548,7 +1562,7 @@ fn shade_at(p: u32, s: Setup, x: i32, y: i32, k: u32, px: f32, py: f32) {
             // in hair). So: textured, one depth, one horizontal and one vertical edge.
             let flat = y0 == y1 || y1 == y2 || y2 == y0;
             let upright = x0 == x1 || x1 == x2 || x2 == x0;
-            let level = fat(p + 25u) == 0.0 && fat(p + 26u) == 0.0;
+            let level = fat(p, 25u) == 0.0 && fat(p, 26u) == 0.0;
             let rect = SCALE > 1u && flat && upright && level && has(s, F_TME);
             let a0 = rect && (x1 == x2 || y1 == y2);
             let a1 = rect && (x2 == x0 || y2 == y0);
@@ -1588,13 +1602,13 @@ fn shade_at(p: u32, s: Setup, x: i32, y: i32, k: u32, px: f32, py: f32) {
             let t2 = vertex_tex(p, 2u);
             var t = weighted4(t0, t1, t2, w0, w1, w2);
             t.w = bary1(t0.w, t1.w, t2.w, w1, w2);
-            at = Attr(c.x, c.y, c.z, c.w, t.x, t.y, t.z, t.w, z_at(p, sum2(fat(p + 25u), fat(p + 26u), w1, w2)));
+            at = Attr(c.x, c.y, c.z, c.w, t.x, t.y, t.z, t.w, z_at(p, sum2(fat(p, 25u), fat(p, 26u), w1, w2)));
         }
         case 1u {
-            let x0 = fat(p + 4u);
-            let y0 = fat(p + 5u);
-            let dx = fat(p + 6u);
-            let dy = fat(p + 7u);
+            let x0 = fat(p, 4u);
+            let y0 = fat(p, 5u);
+            let dx = fat(p, 6u);
+            let dy = fat(p, 7u);
             let a = vertex_tex(p, 0u);
             let b = vertex_tex(p, 1u);
             var du = b.x - a.x;
@@ -1657,14 +1671,14 @@ fn shade_at(p: u32, s: Setup, x: i32, y: i32, k: u32, px: f32, py: f32) {
                 ty = (uy - y0) / dy;
             }
             let c = vertex_attr(p, 1u);
-            at = Attr(c.x, c.y, c.z, c.w, lerp1(a.x, b.x, tx), lerp1(a.y, b.y, ty), b.z, b.w, data[p + 24u]);
+            at = Attr(c.x, c.y, c.z, c.w, lerp1(a.x, b.x, tx), lerp1(a.y, b.y, ty), b.z, b.w, rec(p, 24u));
         }
         case 2u {
-            let x0 = fat(p + 4u);
-            let y0 = fat(p + 5u);
-            let x1 = fat(p + 6u);
-            let y1 = fat(p + 7u);
-            let steps = i32(data[p + 8u]);
+            let x0 = fat(p, 4u);
+            let y0 = fat(p, 5u);
+            let x1 = fat(p, 6u);
+            let y1 = fat(p, 7u);
+            let steps = i32(rec(p, 8u));
             let count = max(steps, 1);
             var guess = 0;
             if (abs(x1 - x0) >= abs(y1 - y0)) {
@@ -1700,15 +1714,15 @@ fn shade_at(p: u32, s: Setup, x: i32, y: i32, k: u32, px: f32, py: f32) {
             let e1 = vertex_tex(p, 1u);
             var tex = weighted2(e0, e1, t);
             tex.w = lerp1(e0.w, e1.w, t);
-            at = Attr(c.x, c.y, c.z, c.w, tex.x, tex.y, tex.z, tex.w, z_at(p, fat(p + 25u) * t));
+            at = Attr(c.x, c.y, c.z, c.w, tex.x, tex.y, tex.z, tex.w, z_at(p, fat(p, 25u) * t));
         }
         default {
-            if (x != i32(data[p + 4u]) || y != i32(data[p + 5u])) {
+            if (x != i32(rec(p, 4u)) || y != i32(rec(p, 5u))) {
                 return;
             }
             let c = vertex_attr(p, 0u);
             let t = vertex_tex(p, 0u);
-            at = Attr(c.x, c.y, c.z, c.w, t.x, t.y, t.z, t.w, data[p + 24u]);
+            at = Attr(c.x, c.y, c.z, c.w, t.x, t.y, t.z, t.w, rec(p, 24u));
         }
     }
     plot(s, x, y, k, at);
@@ -1774,7 +1788,8 @@ fn raster(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id) l
     for (var i = 0u; i < count; i = i + 1u) {
         let h = first + i;
         let p = prims + ((data[lists + (h >> 1u)] >> ((h & 1u) * 16u)) & 0xFFFFu) * PRIM_WORDS;
-        let si = data[p];
+        rec_load_head(p);
+        let si = rec(p, 0u);
         if (si != last_setup) {
             s = load_setup(setups + si * SETUP_WORDS);
             if (HAS_MIP && mips != 0xFFFFFFFFu) {
@@ -1785,11 +1800,12 @@ fn raster(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id) l
             pix_zl = addr(s.zf, u32(x), u32(y));
             last_setup = si;
         }
-        let lo = data[p + 2u];
-        let hi = data[p + 3u];
+        let lo = rec(p, 2u);
+        let hi = rec(p, 3u);
         if (x < i32(lo & 0xFFFFu) || y < i32(lo >> 16u) || x > i32(hi & 0xFFFFu) || y > i32(hi >> 16u)) {
             continue;
         }
+        rec_load(p);
         shade_at(p, s, x, y, k, px, py);
         if (ONCE && pix_fl.word == pix_zl.word) {  // the frame and the depth buffer lie on one another (a clear of one through the other): no keeping
             once_flush(k);
@@ -1815,34 +1831,34 @@ struct Cover {
 fn cover_at(p: u32, kind: u32, textured: bool, x: i32, y: i32, px: f32, py: f32) -> Cover {
     if (kind == 1u) {
         if (SCALE > 1u) {
-            let x0 = fat(p + 4u);
-            let y0 = fat(p + 5u);
-            let dx = fat(p + 6u);
-            let dy = fat(p + 7u);
+            let x0 = fat(p, 4u);
+            let y0 = fat(p, 5u);
+            let dx = fat(p, 6u);
+            let dy = fat(p, 7u);
             let cx = f32(x);
             let cy = f32(y);
             if (cx < min(x0, x0 + dx) || cx >= max(x0, x0 + dx) || cy < min(y0, y0 + dy) || cy >= max(y0, y0 + dy)) {
                 return Cover(false, 0u);
             }
         }
-        return Cover(true, data[p + 24u]);
+        return Cover(true, rec(p, 24u));
     }
     if (kind != 0u) {
         return Cover(true, 0u);
     }
-    let x0 = fat(p + 4u);
-    let y0 = fat(p + 5u);
-    let x1 = fat(p + 6u);
-    let y1 = fat(p + 7u);
-    let x2 = fat(p + 8u);
-    let y2 = fat(p + 9u);
-    let inv = fat(p + 10u);
-    let inclusive = data[p + 27u];
+    let x0 = fat(p, 4u);
+    let y0 = fat(p, 5u);
+    let x1 = fat(p, 6u);
+    let y1 = fat(p, 7u);
+    let x2 = fat(p, 8u);
+    let y2 = fat(p, 9u);
+    let inv = fat(p, 10u);
+    let inclusive = rec(p, 27u);
     let s0 = cross2(x1 - px, y2 - py, x2 - px, y1 - py) * inv;
     let s1 = cross2(x2 - px, y0 - py, x0 - px, y2 - py) * inv;
     let c2 = cross2(x0 - px, y1 - py, x1 - px, y0 - py) * inv;
-    let dz1 = fat(p + 25u);
-    let dz2 = fat(p + 26u);
+    let dz1 = fat(p, 25u);
+    let dz2 = fat(p, 26u);
     var w0 = s0;
     var w1 = s1;
     let flat = y0 == y1 || y1 == y2 || y2 == y0;
@@ -1864,7 +1880,7 @@ fn cover_at(p: u32, kind: u32, textured: bool, x: i32, y: i32, px: f32, py: f32)
         if (outside && !centre) {
             return Cover(false, 0u);
         }
-        return Cover(true, data[p + 24u]);  // one depth
+        return Cover(true, rec(p, 24u));  // one depth
     }
     if (!edge_in(s0, inclusive & 1u) || !edge_in(s1, inclusive & 2u) || !edge_in(c2, inclusive & 4u)) {
         return Cover(false, 0u);
@@ -1904,8 +1920,9 @@ fn raster_two(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_i
     // The frame and the depth buffer are one for the whole batch.
     {
         let at = setups + data[prims + ((data[lists + (first >> 1u)] >> ((first & 1u) * 16u)) & 0xFFFFu) * PRIM_WORDS] * SETUP_WORDS;
-        pix_fl = addr(fmt_at(at + 30u), u32(x), u32(y));
-        pix_zl = addr(fmt_at(at + 35u), u32(x), u32(y));
+        setup_load_all(at);
+        pix_fl = addr(setup_fmt(at, 30u), u32(x), u32(y));
+        pix_zl = addr(setup_fmt(at, 35u), u32(x), u32(y));
     }
     var i = 0u;
     var s: Setup;
@@ -1929,19 +1946,21 @@ fn raster_two(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_i
             let h = first + i;
             let q = (data[lists + (h >> 1u)] >> ((h & 1u) * 16u)) & 0xFFFFu;
             let p = prims + q * PRIM_WORDS;
-            let si = data[p];
+            rec_load_head(p);
+            let si = rec(p, 0u);
             if (si != last) {
                 last = si;
                 let at = setups + si * SETUP_WORDS;
-                flags = data[at];
-                mask = data[at + 4u];
-                modes = data[at + 7u];
-                scax = data[at + 10u];
-                scay = data[at + 11u];
-                zmax = data[at + 23u];
+                setup_load_head(at);
+                flags = sw(at, 0u);
+                mask = sw(at, 4u);
+                modes = sw(at, 7u);
+                scax = sw(at, 10u);
+                scay = sw(at, 11u);
+                zmax = sw(at, 23u);
             }
-            let lo = data[p + 2u];
-            let hi = data[p + 3u];
+            let lo = rec(p, 2u);
+            let hi = rec(p, 3u);
             if (x < i32(max(lo & 0xFFFFu, scax & 0xFFFFu)) || y < i32(max(lo >> 16u, scay & 0xFFFFu)) || x > i32(min(hi & 0xFFFFu, scax >> 16u)) || y > i32(min(hi >> 16u, scay >> 16u))) {
                 continue;
             }
@@ -1954,7 +1973,8 @@ fn raster_two(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_i
             if (zte && ztst == 0u) {
                 continue;
             }
-            let kind = data[p + 1u] & 0xFFu;
+            let kind = rec(p, 1u) & 0xFFu;
+            rec_load_cover(p);
             let c = cover_at(p, kind, (flags & F_TME) != 0u, x, y, px, py);
             if (!c.hit) {
                 continue;
@@ -1967,7 +1987,7 @@ fn raster_two(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_i
             var through = true;       // the depth test lets it through for certain
             if (zte && kind < 2u) {
                 let z = min(c.z, zmax);
-                if (!have) {
+                if (!have && (ztst != 1u || (zwrite && !certain))) {  // (never read when no shape looks at it: gpu.cpp counts on that, z_used)
                     low = once_depth(pix_zl, k) & zmax;
                     high = low;
                     have = true;
@@ -1987,6 +2007,7 @@ fn raster_two(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_i
                     if (certain && through) {
                         low = z;
                         high = z;
+                        have = true;
                     } else {
                         high = max(high, z);
                         if (ztst == 1u) {
@@ -2012,7 +2033,8 @@ fn raster_two(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_i
         for (var j = 0u; j < n; j = j + 1u) {
             let e = noted[j];
             let p = prims + (e & 0xFFFFu) * PRIM_WORDS;
-            let si = data[p];
+            rec_load(p);
+            let si = rec(p, 0u);
             if (si != s_of) {
                 s = load_setup(setups + si * SETUP_WORDS);
                 s_of = si;

@@ -16,7 +16,7 @@ fn hw_load(@builtin(global_invocation_id) gid: vec3<u32>) {
     let y = prm(2u) + gid.y;
     var s: Setup;
     s.fpsm = data[prm(0u) + 3u];
-    let c = read_frame(s, addr(fmt_at(prm(0u) + 30u), x, y), 0u);
+    let c = read_frame(s, addr(setup_fmt(prm(0u), 30u), x, y), 0u);
     textureStore(color_out, vec2<i32>(i32(x), i32(y)), vec4<f32>(vec4<u32>(c & 0xFFu, (c >> 8u) & 0xFFu, (c >> 16u) & 0xFFu, c >> 24u)) / 255.0);
 }
 
@@ -31,7 +31,7 @@ fn hw_store(@builtin(global_invocation_id) gid: vec3<u32>) {
     s.fpsm = data[prm(0u) + 3u];
     let t = textureLoad(color_in, vec2<i32>(i32(x), i32(y)), 0);
     let o = vec4<u32>(clamp(t * 255.0 + vec4<f32>(0.5), vec4<f32>(0.0), vec4<f32>(255.0)));
-    write_frame(s, addr(fmt_at(prm(0u) + 30u), x, y), 0u, o.x | (o.y << 8u) | (o.z << 16u) | (o.w << 24u), 0u);
+    write_frame(s, addr(setup_fmt(prm(0u), 30u), x, y), 0u, o.x | (o.y << 8u) | (o.z << 16u) | (o.w << 24u), 0u);
 }
 
 // hw_store_z writes the render target's depth back into the depth buffer's memory (24 bits: the low bits of each word, the top byte stays;
@@ -50,7 +50,7 @@ fn hw_store_z(@builtin(global_invocation_id) gid: vec3<u32>) {
     } else {
         v = u32(clamp(d * 16777216.0, 0.0, 16777215.0));
     }
-    store(addr(fmt_at(prm(0u) + 35u), x, y), 0u, v);
+    store(addr(setup_fmt(prm(0u), 35u), x, y), 0u, v);
 }
 
 // hw_display: the display kernel of gs.wgsl, reading a target's picture instead of graphics memory. Same parameters as `display` (prm 0 to 8);
