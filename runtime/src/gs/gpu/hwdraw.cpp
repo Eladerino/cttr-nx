@@ -33,6 +33,7 @@
 //     new staging allocation per write. PS2_GPU_HW_CAP_MB=<MB> caps the memory held by the card's pictures, which may help to see where the limit is.
 //  3. Tested only on an NVIDIA card (Linux, Vulkan) and an Intel integrated card (Windows, Vulkan). Not tested on AMD or Apple graphics, on Direct3D 12 or on Metal.
 //
+// PS2_GPU_HW_LEAN=0 draws everything with the one full program instead of a small one for each kind of shape (feat_of; the running game's path only, the same picture).
 // Debug switches (all only with PS2_GPU_HW=1): PS2_GPU_HW_LOG=1 (why pictures are written back, what the card draws), PS2_GPU_HW_EAGER=1 (see above), PS2_GPU_HW_TIME=1
 // (processor time of each step), PS2_GPU_HW_MEMLOG=<n> (memory counters), PS2_GPU_HW_DEBUG_NO=<features> (bisecting: shapes with these features go to the painter),
 // PS2_GPU_HW_ONLY=<classes> (only those classes of shape, with PS2_GPU_BENCH), PS2_GPU_HW_ROUND=0 (the card's own blend rounding), PS2_GPU_HW_DUAL=0 (no dual-source
@@ -728,6 +729,7 @@ struct Run {  // consecutive shapes drawn with the same state
     Look look;
     std::uint32_t scissor[4] = {};  // x, y, width, height
     std::uint32_t raw_scissor[2] = {};  // the setup's scissor words 10 and 11 (what makes two shapes one run, the same for batch() and for the checks started in draw())
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> parts;  // the running game's path: where the lean program's features change (first vertex, feat_of)
     std::vector<std::uint8_t> counts;  // vertices of each shape (3 or 6)
     std::vector<std::uint32_t> setups_of;  // the setup (within its batch) of each shape, so a run can be split by the texture source
     // the two-pass alpha test draws every shape's colour first and every shape's depth after, which is the chip's order only when no shape's
@@ -1938,7 +1940,7 @@ struct Gpu {
     WGPUShaderModule render_module = nullptr;
     WGPUComputePipeline load = nullptr, store = nullptr, store_z = nullptr, display = nullptr;  // display: the picture of a target into the display buffer
     WGPUBindGroupLayout store_z_layout = nullptr;
-    std::map<std::uint32_t, WGPURenderPipeline> pipelines;
+    std::map<std::uint64_t, WGPURenderPipeline> pipelines;  // by pipe_key, and in the upper half the lean program's features (feat_of)
     std::map<std::uint64_t, WGPUBindGroup> groups;  // (target drawn on << 32 | target sampled or ~0) -> render bind group
     WGPUTexture dummy = nullptr;
     WGPUTextureView dummy_view = nullptr;
@@ -2013,25 +2015,50 @@ std::uint32_t pipe_key(const Look &l, bool depth_only, bool alpha_only) {
     const bool dual = g_dual && l.alpha_two && !depth_only && !alpha_only;
     return (l.blend ? 1u : 0u) | (l.src << 1) | (l.dst << 4) | (l.op << 7) | (l.ztest << 9) | ((l.zwrite ? 1u : 0u) << 11) | (l.mask << 12) | ((l.two_pass ? 1u : 0u) << 16) | ((depth_only ? 1u : 0u) << 17) | ((alpha_only ? 1u : 0u) << 18) | ((dual ? 1u : 0u) << 19) | (l.premul << 20) | ((l.fix ? 1u : 0u) << 22) | ((l.wrap ? 1u : 0u) << 23);
 }
+// What a lean program is made for (hwdraw.wgsl, LEAN_*), packed: bits 0 to 6 the flags, 7 to 10 the texture's format, 11 a 16-bit palette, 12 to 15 the wrap modes, 16 and 17 the
+// texture function, 18 to 22 the alpha test and what a failed one does, 23 a sprite above scale 1, 28 always (0 = the full program).
+constexpr std::uint32_t kLeanFlags[7] = {2u, 4u, 16u, 64u, 8192u, 16384u, 32768u};
+constexpr std::uint32_t kLeanFormats[9] = {0x00, 0x01, 0x02, 0x0A, 0x13, 0x14, 0x1B, 0x24, 0x2C};
+constexpr std::uint32_t kLeanSprite = 1u << 23, kLean = 1u << 28;
+// The features of a setup's shapes, 0 when they need the full program. What a shape can't show is left out of them, so that fewer programs are made.
+std::uint32_t feat_of(const std::uint32_t *s, const Look &l) {
+    if (l.skip || l.wrap || l.merge || (s[0] & 4096u)) return 0;
+    std::uint32_t f = kLean;
+    const auto flag = [&](int i) { return (s[0] & kLeanFlags[i]) ? 1u << i : 0u; };
+    f |= flag(1);
+    if ((s[0] & 64u) && (s[7] & 7u) != 1u) f |= flag(3) | (s[7] & 7u) << 18 | ((s[7] >> 4) & 3u) << 21;
+    if (!(s[0] & 2u)) return f;
+    f |= flag(0) | flag(2) | flag(4) | flag(5);
+    const std::uint32_t *const at = std::find(std::begin(kLeanFormats), std::end(kLeanFormats), s[14]);
+    if (at == std::end(kLeanFormats)) return 0;
+    const bool indexed = s[14] >= 0x13, sixteen = indexed && s[16] != 0 && s[16] != 1;
+    if (sixteen || (!indexed && s[14] != 0)) f |= flag(6);
+    return f | static_cast<std::uint32_t>(at - std::begin(kLeanFormats)) << 7 | (sixteen ? 1u << 11 : 0u) | ((s[7] >> 24) & 15u) << 12 | ((s[7] >> 20) & 3u) << 16;
+}
+void feat_values(std::uint32_t f, std::uint32_t *v) {
+    v[0] = 0;
+    for (int i = 0; i < 7; ++i) v[0] |= (f >> i & 1u) ? kLeanFlags[i] : 0u;
+    v[1] = kLeanFormats[std::min((f >> 7) & 15u, 8u)], v[2] = (f >> 11) & 1u, v[3] = (f >> 12) & 3u, v[4] = (f >> 14) & 3u, v[5] = (f >> 16) & 3u, v[6] = (f >> 18) & 7u, v[7] = (f >> 21) & 3u, v[8] = (f >> 23) & 1u;
+}
 std::mutex g_scope_mutex;
-std::set<std::uint32_t> g_pending;  // keys whose creation was started
+std::set<std::uint64_t> g_pending;  // keys whose creation was started
 std::uint64_t g_async_ready = 0;    // completions so far: the setup cache asks again when it changed
 std::uint64_t g_async_done = 0, g_async_failed = 0;
 std::string g_pipes_path;
-std::set<std::uint32_t> g_pipes_known;
-void record_pipeline_key(std::uint32_t key) {
+std::set<std::uint64_t> g_pipes_known;
+void record_pipeline_key(std::uint64_t key) {
     if (g_pipes_path.empty() || !g_pipes_known.insert(key).second) return;
     std::ofstream out(g_pipes_path, std::ios::app);
-    char line[16];
-    std::snprintf(line, sizeof line, "%08x\n", key);
+    char line[24];
+    std::snprintf(line, sizeof line, key >> 32 ? "%016llx\n" : "%08llx\n", static_cast<unsigned long long>(key));
     out << line;
 }
 #ifdef PS2_WGPU_DAWN
-struct PipeAnswer { std::uint32_t key; };
+struct PipeAnswer { std::uint64_t key; };
 void pipe_made(WGPUCreatePipelineAsyncStatus status, WGPURenderPipeline p, WGPUStringView message, void *u1, void *);
 #endif
 // background (Dawn): asks for the pipeline and returns nullptr at once; pipe_made hands it over, on the window thread, from a poll.
-WGPURenderPipeline build_pipeline(const Look &l, bool depth_only, bool alpha_only, const std::uint32_t *background = nullptr) {
+WGPURenderPipeline build_pipeline(const Look &l, bool depth_only, bool alpha_only, std::uint32_t feat = 0, const std::uint64_t *background = nullptr) {
     const bool dual = g_dual && l.alpha_two && !depth_only && !alpha_only;
     Context &c = *g_gpu.ctx;
     WGPUVertexAttribute attrs[7] = {};
@@ -2076,7 +2103,7 @@ WGPURenderPipeline build_pipeline(const Look &l, bool depth_only, bool alpha_onl
     ds.format = WGPUTextureFormat_Depth32Float;
     ds.depthWriteEnabled = (depth_only ? true : alpha_only ? false : (l.zwrite && !l.two_pass)) ? WGPUOptionalBool_True : WGPUOptionalBool_False;
     ds.depthCompare = l.ztest == 0 ? WGPUCompareFunction_Always : l.ztest == 1 ? WGPUCompareFunction_GreaterEqual : WGPUCompareFunction_Greater;
-    WGPUConstantEntry k[10];
+    WGPUConstantEntry k[19];
     for (auto &e : k) e = WGPU_CONSTANT_ENTRY_INIT;
     k[0].key = sv("DEPTH_ONLY");
     k[0].value = depth_only ? 1.0 : 0.0;
@@ -2106,15 +2133,21 @@ WGPURenderPipeline build_pipeline(const Look &l, bool depth_only, bool alpha_onl
     k[9].value = live_scale() > 1 ? static_cast<double>(c.sharp) : 0.0;
     WGPUFragmentState fs = WGPU_FRAGMENT_STATE_INIT;
     fs.module = g_gpu.render_module;
-    fs.entryPoint = sv(l.wrap ? "fs_wrap" : dual ? "fs_dual" : "fs");
-    fs.constantCount = 10;
+    if (feat) {  // a lean program: what the setups turn on, as constants
+        static const char *const names[9] = {"LEAN_FLAGS", "LEAN_PSM", "LEAN_CLUT16", "LEAN_WRAP_U", "LEAN_WRAP_V", "LEAN_TFX", "LEAN_ATST", "LEAN_AFAIL", "LEAN_SPRITE"};
+        std::uint32_t values[9];
+        feat_values(feat, values);
+        for (int i = 0; i < 9; ++i) k[10 + i].key = sv(names[i]), k[10 + i].value = static_cast<double>(values[i]);
+    }
+    fs.entryPoint = sv(l.wrap ? "fs_wrap" : feat ? (dual ? "fs_lean_dual" : "fs_lean") : dual ? "fs_dual" : "fs");
+    fs.constantCount = feat ? 19 : 10;
     fs.constants = k;
     fs.targetCount = 1;
     fs.targets = &ct;
     WGPURenderPipelineDescriptor d = WGPU_RENDER_PIPELINE_DESCRIPTOR_INIT;
     d.layout = g_gpu.render_pl;
     d.vertex.module = g_gpu.render_module;
-    d.vertex.entryPoint = sv("vs");
+    d.vertex.entryPoint = sv(feat ? "vs_lean" : "vs");
     d.vertex.constantCount = 1;
     d.vertex.constants = &k[8];
     d.vertex.bufferCount = 1;
@@ -2148,17 +2181,17 @@ WGPURenderPipeline build_pipeline(const Look &l, bool depth_only, bool alpha_onl
 
 // The pipelines of the live path are made by one worker thread (wgpu-native's own wgpuDeviceCreateRenderPipelineAsync is not implemented in this release: it panics), the finished ones are taken over by the window thread.
 // Dawn has the call, and it is the one to use there: its device is not made for two threads at once (gpu.cpp's submit thread is off for that reason), but its own workers are.
-struct PipeJob { Look l; bool depth_only, alpha_only; std::uint32_t key; };
+struct PipeJob { Look l; bool depth_only, alpha_only; std::uint64_t key; };
 struct PipeWorker {
     std::mutex m;
     std::condition_variable cv;
     std::deque<PipeJob> jobs;
-    std::vector<std::pair<std::uint32_t, WGPURenderPipeline>> done;
+    std::vector<std::pair<std::uint64_t, WGPURenderPipeline>> done;
     bool started = false;
     void submit(const PipeJob &j) {
         std::lock_guard<std::mutex> lk(m);
 #ifdef PS2_WGPU_DAWN
-        build_pipeline(j.l, j.depth_only, j.alpha_only, &j.key);  // (the answer comes later, from a poll: pipe_made)
+        build_pipeline(j.l, j.depth_only, j.alpha_only, static_cast<std::uint32_t>(j.key >> 32), &j.key);  // (the answer comes later, from a poll: pipe_made)
         return;
 #endif
         jobs.push_back(j);
@@ -2173,7 +2206,7 @@ struct PipeWorker {
                         job = jobs.front();
                         jobs.pop_front();
                     }
-                    WGPURenderPipeline p = build_pipeline(job.l, job.depth_only, job.alpha_only);
+                    WGPURenderPipeline p = build_pipeline(job.l, job.depth_only, job.alpha_only, static_cast<std::uint32_t>(job.key >> 32));
                     std::lock_guard<std::mutex> lk2(m);
                     done.emplace_back(job.key, p);
                 }
@@ -2187,7 +2220,7 @@ PipeWorker *g_pipe_worker = nullptr;  // never destroyed: the process ends with 
 void pipe_made(WGPUCreatePipelineAsyncStatus status, WGPURenderPipeline p, WGPUStringView message, void *u1, void *) {
     const std::unique_ptr<PipeAnswer> a(static_cast<PipeAnswer *>(u1));
     if (status != WGPUCreatePipelineAsyncStatus_Success) {
-        std::fprintf(stderr, "[hw] pipeline %08x did not build: %.*s\n", a->key, static_cast<int>(message.length == WGPU_STRLEN ? std::strlen(message.data) : message.length), message.data);
+        std::fprintf(stderr, "[hw] pipeline %llx did not build: %.*s\n", static_cast<unsigned long long>(a->key), static_cast<int>(message.length == WGPU_STRLEN ? std::strlen(message.data) : message.length), message.data);
         p = nullptr;
     }
     std::lock_guard<std::mutex> lk(g_pipe_worker->m);
@@ -2198,7 +2231,7 @@ void pipe_made(WGPUCreatePipelineAsyncStatus status, WGPURenderPipeline p, WGPUS
 // The window thread takes the finished pipelines over.
 void drain_pipelines() {
     if (!g_pipe_worker) return;
-    std::vector<std::pair<std::uint32_t, WGPURenderPipeline>> got;
+    std::vector<std::pair<std::uint64_t, WGPURenderPipeline>> got;
     {
         std::lock_guard<std::mutex> lk(g_pipe_worker->m);
         got.swap(g_pipe_worker->done);
@@ -2211,8 +2244,8 @@ void drain_pipelines() {
     }
 }
 
-WGPURenderPipeline pipeline_for(const Look &l, bool depth_only, bool alpha_only = false, bool async = false) {
-    const std::uint32_t key = pipe_key(l, depth_only, alpha_only);
+WGPURenderPipeline pipeline_for(const Look &l, bool depth_only, bool alpha_only = false, bool async = false, std::uint32_t feat = 0) {
+    const std::uint64_t key = pipe_key(l, depth_only, alpha_only) | static_cast<std::uint64_t>(feat) << 32;
     if (const auto it = g_gpu.pipelines.find(key); it != g_gpu.pipelines.end()) return it->second;
     if (async) {
         if (g_pending.count(key)) return nullptr;
@@ -2222,7 +2255,7 @@ WGPURenderPipeline pipeline_for(const Look &l, bool depth_only, bool alpha_only 
         g_pipe_worker->submit(PipeJob{l, depth_only, alpha_only, key});
         return nullptr;
     }
-    WGPURenderPipeline p = build_pipeline(l, depth_only, alpha_only);
+    WGPURenderPipeline p = build_pipeline(l, depth_only, alpha_only, feat);
     g_gpu.pipelines[key] = p;
     return p;
 }
@@ -2244,7 +2277,8 @@ bool build_layouts(Context &c) {
         rl[i] = WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT;
         rl[i].binding = static_cast<std::uint32_t>(i);
     }
-    rl[0].visibility = rl[1].visibility = WGPUShaderStage_Fragment;
+    rl[0].visibility = static_cast<WGPUShaderStage>(WGPUShaderStage_Vertex | WGPUShaderStage_Fragment);  // vs_lean hands the setup's numbers on
+    rl[1].visibility = WGPUShaderStage_Fragment;
     rl[0].buffer.type = rl[1].buffer.type = WGPUBufferBindingType_ReadOnlyStorage;
     rl[2].visibility = static_cast<WGPUShaderStage>(WGPUShaderStage_Vertex | WGPUShaderStage_Fragment);  // the fragment stage reads view.z (the depth load)
     rl[2].buffer.type = WGPUBufferBindingType_Uniform;
@@ -3300,6 +3334,25 @@ Tgt &target_of(std::uint32_t fbp, std::uint32_t fbw, std::uint32_t fpsm, const s
 std::uint64_t g_waited_routes = 0;  // setups the painter drew only because their pipelines were still being made
 bool g_async_pipes = false;  // PS2_GPU_HW_ASYNC=0 builds a pipeline on first use and waits for it
 bool g_route_waits = false;  // the last pipelines_ok answered false only because a pipeline is still being made
+// ---- the lean programs (feat_of): asked for once a few hundred corners were drawn with the same features, a few at a time; the full program draws meanwhile
+bool g_lean = true;  // PS2_GPU_HW_LEAN=0: the full program draws everything
+constexpr std::uint32_t kLeanMost = 256;  // programs made in a run, the recorded ones included
+std::uint32_t g_lean_made = 0;
+std::deque<std::uint64_t> g_lean_recorded;  // the programs of the last runs that are still to be asked for (feed_lean)
+std::map<std::uint64_t, std::uint32_t> g_lean_asked;  // corners drawn so far, by key, until the program is asked for
+std::uint64_t g_lean_drawn = 0, g_full_drawn = 0;  // corners, for the speed log
+WGPURenderPipeline lean_for(const Look &l, bool depth_only, bool alpha_only, std::uint32_t feat, std::uint32_t vertices) {
+    const std::uint64_t key = pipe_key(l, depth_only, alpha_only) | static_cast<std::uint64_t>(feat) << 32;
+    if (const auto it = g_gpu.pipelines.find(key); it != g_gpu.pipelines.end()) return it->second;
+    if (!g_async_pipes) return pipeline_for(l, depth_only, alpha_only, false, feat);
+    if (!g_lean_recorded.empty()) return nullptr;  // the recorded ones first: this one is most likely among them
+    if (g_lean_made >= kLeanMost || g_pending.size() >= 4 || g_pending.count(key)) return nullptr;
+    std::uint32_t &seen = g_lean_asked[key];
+    if ((seen += vertices) < 300) return nullptr;
+    g_lean_asked.erase(key);
+    ++g_lean_made;
+    return pipeline_for(l, depth_only, alpha_only, true, feat);
+}
 // 1 ready, 0 failed, -1 still being made
 int pipe_state(const Look &l, bool depth_only, bool alpha_only) {
     if (pipeline_for(l, depth_only, alpha_only, g_async_pipes)) return 1;
@@ -3316,6 +3369,28 @@ bool pipelines_ok(const Look &l) {
     return worst == 1;
 }
 
+// Asks for the pipeline of a recorded key; false when it isn't this device's, or is there or on its way already.
+bool make_recorded(std::uint64_t key) {
+    const std::uint32_t k = static_cast<std::uint32_t>(key), feat = static_cast<std::uint32_t>(key >> 32);
+    Look l;
+    l.ok = true;
+    l.blend = k & 1u, l.src = (k >> 1) & 7u, l.dst = (k >> 4) & 7u, l.op = (k >> 7) & 3u, l.ztest = (k >> 9) & 3u, l.zwrite = (k >> 11) & 1u, l.mask = (k >> 12) & 15u, l.two_pass = (k >> 16) & 1u;
+    const bool depth_only = (k >> 17) & 1u, alpha_only = (k >> 18) & 1u, dual = (k >> 19) & 1u;
+    l.alpha_two = dual;  // the key only holds "dual" (alpha_two with dual-source blending); a key made without it has alpha_only set or alpha_two is not part of it
+    l.premul = (k >> 20) & 3u, l.fix = (k >> 22) & 1u, l.wrap = (k >> 23) & 1u;
+    if (pipe_key(l, depth_only, alpha_only) != k) return false;  // made on a device without dual-source blending: not this one's key
+    if (g_gpu.pipelines.count(key) || g_pending.count(key)) return false;
+    pipeline_for(l, depth_only, alpha_only, true, feat);
+    return true;
+}
+// The lean programs of the last runs, two at a time, while the game starts and runs: a pipeline the painter stands in for must not wait behind all of them.
+void feed_lean() {
+    while (!g_lean_recorded.empty() && g_pending.size() < 2) {
+        if (g_lean_made < kLeanMost && make_recorded(g_lean_recorded.front())) ++g_lean_made;
+        g_lean_recorded.pop_front();
+    }
+}
+
 // The recorded keys (games/<name>/hw/pipelines.txt, beside the recorded vector programs; PS2_HW_PIPELINES=<file> names another): one 8-digit hex key per line, the fields of pipe_key.
 void load_pipeline_keys() {
     std::string path = os::env("PS2_HW_PIPELINES");
@@ -3329,24 +3404,16 @@ void load_pipeline_keys() {
     }
     g_pipes_path = path;
     std::ifstream in(path);
-    std::vector<std::uint32_t> keys;
+    std::vector<std::uint64_t> keys;
     for (std::string line; std::getline(in, line);) {
         char *end = nullptr;
-        const unsigned long k = std::strtoul(line.c_str(), &end, 16);
-        if (end != line.c_str()) keys.push_back(static_cast<std::uint32_t>(k));
+        const unsigned long long k = std::strtoull(line.c_str(), &end, 16);
+        if (end != line.c_str()) keys.push_back(k);
     }
-    for (const std::uint32_t k : keys) g_pipes_known.insert(k);
+    for (const std::uint64_t k : keys) g_pipes_known.insert(k);
     unsigned made = 0;
-    for (const std::uint32_t k : keys) {
-        Look l;
-        l.ok = true;
-        l.blend = k & 1u, l.src = (k >> 1) & 7u, l.dst = (k >> 4) & 7u, l.op = (k >> 7) & 3u, l.ztest = (k >> 9) & 3u, l.zwrite = (k >> 11) & 1u, l.mask = (k >> 12) & 15u, l.two_pass = (k >> 16) & 1u;
-        const bool depth_only = (k >> 17) & 1u, alpha_only = (k >> 18) & 1u, dual = (k >> 19) & 1u;
-        l.alpha_two = dual;  // the key only holds "dual" (alpha_two with dual-source blending); a key made without it has alpha_only set or alpha_two is not part of it
-        l.premul = (k >> 20) & 3u, l.fix = (k >> 22) & 1u, l.wrap = (k >> 23) & 1u;
-        if (pipe_key(l, depth_only, alpha_only) != k) continue;  // made on a device without dual-source blending: not this one's key
-        if (!g_gpu.pipelines.count(k)) pipeline_for(l, depth_only, alpha_only, true), ++made;
-    }
+    for (const std::uint64_t k : keys)
+        if (!(k >> 32)) made += make_recorded(k);
     // at the start the list is waited for, so that the first frames are drawn as they will be every time
     const auto limit = std::chrono::steady_clock::now() + kAnswerLimit;
     while (!g_pending.empty()) {
@@ -3361,6 +3428,9 @@ void load_pipeline_keys() {
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
     if (made) std::fprintf(stderr, "[hw-live] %u card pipelines made ahead from %s\n", made, path.c_str());
+    for (const std::uint64_t k : keys)
+        if (g_lean && (k >> 32)) g_lean_recorded.push_back(k);
+    if (!g_lean_recorded.empty()) std::fprintf(stderr, "[hw-live] %zu lean draw programs of the last runs come in the background: the full one draws until then\n", g_lean_recorded.size());
 }
 
 }  // namespace live
@@ -3743,6 +3813,24 @@ bool paints_over(const LiveBatch &b, const std::vector<Look> &looks, const Rect 
     return false;
 }
 
+// The features of one shape: its setup's, and above scale 1 the rules for sprites. A texture drawn at the scale needs the full program (gs.wgsl, sample_upscaled), and so does
+// a copy at almost one texel to a pixel (place_texel's rt_copy; the margins here are a little wider than the shader's).
+std::uint32_t lean_shape(const std::uint32_t *r, const std::uint32_t *s, std::uint32_t kind, std::uint32_t feat) {
+    if (!(feat & 1u) || live_scale() == 1) return feat;  // no texture
+    if (r[1] & 0x100u) return 0;
+    if (kind == 0) return feat;
+    if (s[14] <= 2 || s[14] == 0x0A) {
+        const float q = f(r[20]), dx = f(r[6]), dy = f(r[7]);
+        float du = std::fabs(f(r[18]) - f(r[15])), dv = std::fabs(f(r[19]) - f(r[16]));
+        if (s[0] & 16u) du /= 16.0f, dv /= 16.0f;
+        else du = du / (q == 0.0f ? 1.0f : std::fabs(q)) * static_cast<float>(1u << (s[15] & 15u)), dv = dv / (q == 0.0f ? 1.0f : std::fabs(q)) * static_cast<float>(1u << ((s[15] >> 8) & 15u));
+        const float a = dx != 0.0f ? du / std::fabs(dx) : 0.0f, c = dy != 0.0f ? dv / std::fabs(dy) : 0.0f;
+        const auto near_one = [](float v) { return std::fabs(v - 1.0f) <= 0.06f; };
+        if (near_one(a) && near_one(c) && !(a >= 1.0f && c >= 1.0f)) return 0;
+    }
+    return feat | kLeanSprite;
+}
+
 // Above the internal scale 1 a sprite, and half of an upright rectangle made of two triangles, covers whole pixels of the console: the ones whose first sample lies inside
 // (shade_at in gs.wgsl). So the corners go to the edges of those pixels, with the coordinates the shape has there. False: a shape that is drawn as it is.
 bool scaled_shape(std::vector<Vtx> &out, const std::uint32_t *r, const std::uint32_t *s, std::uint32_t kind, std::uint32_t si, bool fed) {
@@ -4046,6 +4134,11 @@ bool batch(const LiveBatch &b) {
         std::uint32_t v[4];
         bool ok;
     };
+    static std::vector<std::uint32_t> feats;
+    feats.assign(nset, 0);
+    if (g_lean)
+        for (std::uint32_t i = 0; i < nset; ++i)
+            if (!fed[i]) feats[i] = feat_of(b.setups + static_cast<std::size_t>(i) * kSetupWords, looks[i]);
     static std::vector<Box> boxes;
     boxes.resize(nset);
     for (std::uint32_t i = 0; i < nset; ++i) {
@@ -4113,6 +4206,10 @@ bool batch(const LiveBatch &b) {
         }
         const std::uint32_t si = base + r[0];
         const std::size_t before = LV.vertices.size();
+        if (g_lean) {
+            const std::uint32_t feat = lean_shape(r, b.setups + static_cast<std::size_t>(r[0]) * kSetupWords, kind, feats[r[0]]);
+            if (cur.parts.empty() || cur.parts.back().second != feat) cur.parts.emplace_back(static_cast<std::uint32_t>(before), feat);
+        }
         if (live_scale() > 1 && scaled_shape(LV.vertices, r, b.setups + static_cast<std::size_t>(r[0]) * kSetupWords, kind, si, fed[r[0]] != 0)) {
         } else if (kind == 0) {
             for (int k = 0; k < 3; ++k) {
@@ -4205,6 +4302,7 @@ int live_route(const std::uint32_t *s) {
     if (!LV.on) return 0;
     if (!s[2] || s[2] * 64 > 4096) return 0;
     if (!g_pending.empty()) drain_pipelines();  // pipelines the worker finished
+    if (!g_lean_recorded.empty()) feed_lean();
     const Look l = classify(s, decodable_of(s));
     g_pre_last = -1;
     g_route_waits = false;
@@ -4864,11 +4962,28 @@ WGPUComputePassEncoder live_encode(WGPUCommandEncoder enc, std::uint32_t upto, W
                     cur_bc = r.look.constant;
                 }
                 const auto draw = [&](bool depth_only, bool alpha_only, std::uint32_t first, std::uint32_t vertices) {
-                    if (WGPURenderPipeline p = pipeline_for(r.look, depth_only, alpha_only)) {
+                    WGPURenderPipeline const full = pipeline_for(r.look, depth_only, alpha_only);
+                    if (!full) return;
+                    const auto emit = [&](WGPURenderPipeline p, std::uint32_t from, std::uint32_t to) {
                         if (p != cur_pipe) wgpuRenderPassEncoderSetPipeline(rp, p), cur_pipe = p;
-                        wgpuRenderPassEncoderDraw(rp, vertices, 1, first, 0);
+                        wgpuRenderPassEncoderDraw(rp, to - from, 1, from, 0);
                         ++LV.st.draws;
+                    };
+                    const std::uint32_t end = first + vertices;
+                    if (r.parts.empty()) return emit(full, first, end);
+                    // a lean program for each stretch of shapes with the same features; stretches that come out with the same program are one draw
+                    WGPURenderPipeline last = nullptr;
+                    std::uint32_t from = first;
+                    for (std::size_t at = 0; at < r.parts.size(); ++at) {
+                        const std::uint32_t lo = std::max(first, r.parts[at].first), hi = at + 1 < r.parts.size() ? std::min(end, r.parts[at + 1].first) : end;
+                        if (lo >= hi) continue;
+                        WGPURenderPipeline p = r.parts[at].second ? lean_for(r.look, depth_only, alpha_only, r.parts[at].second, hi - lo) : nullptr;
+                        (p ? g_lean_drawn : g_full_drawn) += hi - lo;
+                        if (!p) p = full;
+                        if (last && p != last) emit(last, from, lo), from = lo;
+                        last = p;
                     }
+                    if (last) emit(last, from, end);
                 };
                 const auto piece = [&](std::uint32_t first, std::uint32_t vertices) {
                     if (r.look.alpha_two && !g_dual) draw(false, true, first, vertices);  // the alpha channel first (it only tests depth), then colour (which writes it)
@@ -5056,6 +5171,12 @@ void live_report(std::uint64_t pictures, std::uint64_t refreshes) {
     std::sort(px.begin(), px.end(), [](const auto &a, const auto &b) { return a.first > b.first; });
     for (std::size_t i = 0; i < px.size() && i < 8; ++i) std::fprintf(stderr, "[card]   %.2f screens a picture written back for a texture: %s\n", static_cast<double>(px[i].first) / screen, px[i].second.c_str());
     for (std::size_t i = 0; i < rows.size() && i < 12; ++i) std::fprintf(stderr, "[card]   %.1f a picture: %s\n", static_cast<double>(rows[i].first) / n, rows[i].second.c_str());
+    if (g_lean) {
+        static std::uint64_t lean = 0, full = 0;
+        const std::uint64_t a = g_lean_drawn - lean, c = g_full_drawn - full;
+        if (a + c) std::fprintf(stderr, "[card]   lean draw programs: %.1f %% of the shapes, %u programs asked for so far\n", 100.0 * static_cast<double>(a) / static_cast<double>(a + c), g_lean_made);
+        lean = g_lean_drawn, full = g_full_drawn;
+    }
     last = s;
 }
 
@@ -5301,6 +5422,7 @@ bool live_init(Context &ctx) {
     td.usage = WGPUTextureUsage_TextureBinding;
     LV.dummy_tex = memlog::new_texture(ctx.device, &td);
     LV.dummy_view = wgpuTextureCreateView(LV.dummy_tex, nullptr);
+    g_lean = os::env("PS2_GPU_HW_LEAN") != "0";
     g_async_pipes = os::env("PS2_GPU_HW_ASYNC") != "0";
     if (g_async_pipes) load_pipeline_keys();
     LV.on = true;

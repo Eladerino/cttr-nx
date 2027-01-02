@@ -590,11 +590,16 @@ fn shade(in: VOut, dx: vec2<f32>, dy: vec2<f32>) -> Shaded {
             }
         }
     }
+    return finish(r, g, bl, a, i32(setups[b + 9u]), (flags & F_FBA) != 0u, keep_alpha);
+}
+
+// The end of a pixel: the colour as the card's blender needs it, the stored alpha and the blend factor.
+fn finish(r: i32, g: i32, bl: i32, a: i32, fix: i32, fba: bool, keep_alpha: bool) -> Shaded {
     var s: Shaded;
     var levels = vec3<f32>(f32(r & 255), f32(g & 255), f32(bl & 255));
     s.factor = f32(min(a, 128)) / 128.0;
     if (BMODE != 0u) {
-        let cf = select(a, i32(setups[b + 9u]), BFAC == 1u);  // the chip's factor, 0x80 = 1.0
+        let cf = select(a, fix, BFAC == 1u);  // the chip's factor, 0x80 = 1.0
         if (BMODE >= 2u) {
             // The forms Cs * C added to or taken from the target: the product is computed here as the chip does ((Cs * C) >> 7, taken from below or above) and the card only
             // adds it (its factors are one), so nothing is rounded by the card. A product over 255 saturates the same way in the card.
@@ -611,7 +616,7 @@ fn shade(in: VOut, dx: vec2<f32>, dy: vec2<f32>) -> Shaded {
         }
     }
     s.rgb = levels / 255.0;
-    s.alpha = f32((a & 255) | select(0, 128, (flags & F_FBA) != 0u)) / 255.0;  // FBA forces the stored alpha's top bit
+    s.alpha = f32((a & 255) | select(0, 128, fba)) / 255.0;  // FBA forces the stored alpha's top bit
     s.awrite = select(1.0, 0.0, keep_alpha);
     return s;
 }
@@ -683,6 +688,287 @@ fn fs_sums_out(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     return vec4<f32>(vec3<f32>(c), f32(t.a & 255u)) / 255.0;
 }
 
+// ---- The lean programs. One pipeline per combination of what a shape's setup turns on: everything fs() asks the setup at run time is a constant here (LEAN_*, feat_of in
+// hwdraw.cpp), the few numbers left come with the vertices (vs_lean) and not from `setups` for every pixel, and a texel's place in its page is worked out instead of looked
+// up. The arithmetic is that of shade(), to the bit. Not for textures that are pictures of the card or were drawn at the scale, copies at almost one to one, partial
+// frame masks and wrap-around sums: those stay with the full program. (The idea is celosia-nx's lean shaders; the code is not.)
+override LEAN_FLAGS: u32 = 0u;  // setup word 0: F_TME, F_FGE, F_FST, F_ATE, F_TCC, F_BILINEAR, F_AEM
+override LEAN_PSM: u32 = 0u;  // the texture's format: 00 01 02 0A 13 14 1B 24 2C
+override LEAN_CLUT16: bool = false;  // its palette holds 16-bit colours
+override LEAN_WRAP_U: u32 = 0u;
+override LEAN_WRAP_V: u32 = 0u;
+override LEAN_TFX: u32 = 0u;
+override LEAN_ATST: u32 = 0u;
+override LEAN_AFAIL: u32 = 0u;
+override LEAN_SPRITE: bool = false;  // above scale 1: the texture coordinates follow place_texel
+
+struct LOut {
+    @builtin(position) pos: vec4<f32>,
+    @location(0) col: vec4<f32>,
+    @location(1) st: vec4<f32>,  // s, t, q, fog
+    @location(2) @interpolate(flat) tex: vec4<u32>,  // memory base; pages per row, log2 width << 8, log2 height << 12, alpha output << 16; first palette entry; TA0, TA1, AREF, FIX
+    @location(3) @interpolate(flat) more: vec4<u32>,  // region words 18 and 19, fog colour
+    @location(4) @interpolate(flat) box: vec2<u32>,
+}
+
+@vertex
+fn vs_lean(v: VIn) -> LOut {
+    var o: LOut;
+    let half = 0.5 / f32(SCALE);
+    o.pos = vec4<f32>((v.pos.x + half) / view.x * 2.0 - 1.0, 1.0 - (v.pos.y + half) / view.y * 2.0, v.z, 1.0);
+    o.col = v.col;
+    o.st = vec4<f32>(v.st, v.fog);
+    o.box = v.box;
+    let b = v.si * STRIDE;
+    let psm = setups[b + 14u];
+    var cbase = setups[b + 22u] * CLUT_ENTRIES;
+    if (psm == 0x14u || psm == 0x24u || psm == 0x2Cu) {
+        cbase += (setups[b + 17u] & 15u) * 16u;
+    }
+    o.tex = vec4<u32>(setups[b + 25u], setups[b + 26u] | ((setups[b + 15u] & 0xFu) << 8u) | (((setups[b + 15u] >> 8u) & 0xFu) << 12u) | ((setups[b + 40u] & 1u) << 16u), cbase,
+                      (setups[b + 20u] & 0xFFFFu) | ((setups[b + 8u] & 0xFFu) << 16u) | ((setups[b + 9u] & 0xFFu) << 24u));
+    o.more = vec4<u32>(setups[b + 18u], setups[b + 19u], setups[b + 21u], 0u);
+    return o;
+}
+
+// The place of a texel in its page (bytes; half bytes for format 14) is the exclusive or of a part that depends on x and one that depends on y: the tables of gs.cpp, bit by bit.
+fn lean_column(x: u32) -> u32 {
+    if (LEAN_PSM == 0x13u) {
+        return ((x & 0x8u) >> 2u) ^ ((x & 0x1u) << 2u) ^ ((x & 0x6u) << 3u) ^ ((x & 0x10u) << 4u) ^ ((x & 0x20u) << 5u) ^ ((x & 0x40u) << 6u);
+    }
+    if (LEAN_PSM == 0x14u) {
+        return ((x & 0x18u) >> 2u) ^ ((x & 0x1u) << 3u) ^ ((x & 0x6u) << 4u) ^ ((x & 0x20u) << 5u) ^ ((x & 0x40u) << 6u);
+    }
+    if (LEAN_PSM == 0x02u) {
+        return ((x & 0x8u) >> 2u) ^ ((x & 0x1u) << 2u) ^ ((x & 0x6u) << 3u) ^ ((x & 0x10u) << 5u) ^ ((x & 0x20u) << 6u);
+    }
+    if (LEAN_PSM == 0x0Au) {
+        return ((x & 0x8u) >> 2u) ^ ((x & 0x1u) << 2u) ^ ((x & 0x6u) << 3u) ^ ((x & 0x10u) << 5u) ^ ((x & 0x20u) << 7u);
+    }
+    return ((x & 0x1u) << 2u) ^ ((x & 0x6u) << 3u) ^ ((x & 0x8u) << 5u) ^ ((x & 0x10u) << 6u) ^ ((x & 0x20u) << 7u);
+}
+
+fn lean_row(y: u32) -> u32 {
+    if (LEAN_PSM == 0x13u) {
+        return ((y & 0x2u) >> 1u) ^ ((y & 0x5u) << 3u) ^ ((y & 0xeu) << 4u) ^ ((y & 0x10u) << 5u) ^ ((y & 0x20u) << 6u);
+    }
+    if (LEAN_PSM == 0x14u) {
+        return ((y & 0x2u) >> 1u) ^ ((y & 0x5u) << 4u) ^ ((y & 0x1eu) << 5u) ^ ((y & 0x20u) << 6u) ^ ((y & 0x40u) << 7u);
+    }
+    if (LEAN_PSM == 0x02u) {
+        return ((y & 0x1u) << 3u) ^ ((y & 0xeu) << 5u) ^ ((y & 0x10u) << 6u) ^ ((y & 0x20u) << 7u);
+    }
+    if (LEAN_PSM == 0x0Au) {
+        return ((y & 0x1u) << 3u) ^ ((y & 0x2eu) << 5u) ^ ((y & 0x10u) << 7u);
+    }
+    return ((y & 0x1u) << 3u) ^ ((y & 0x6u) << 5u) ^ ((y & 0x8u) << 6u) ^ ((y & 0x10u) << 7u);
+}
+
+fn lean_page_x(x: u32) -> u32 {
+    if (LEAN_PSM == 0x13u || LEAN_PSM == 0x14u) {
+        return (x >> 7u) * 8192u;
+    }
+    return (x >> 6u) * 8192u;
+}
+
+fn lean_page_y(in: LOut, y: u32) -> u32 {
+    var phs = 5u;
+    if (LEAN_PSM == 0x14u) {
+        phs = 7u;
+    } else if (LEAN_PSM == 0x02u || LEAN_PSM == 0x0Au || LEAN_PSM == 0x13u) {
+        phs = 6u;
+    }
+    return in.tex.x + (y >> phs) * (in.tex.y & 0xFFu) * 8192u;
+}
+
+fn lean_raw(page: u32, n: u32) -> u32 {
+    if (LEAN_PSM == 0x14u) {
+        let a = page + (n >> 1u);
+        return (vram[((a & 0x3FFFFFu) >> 2u) * SCALE * SCALE + sample_k] >> ((a & 3u) * 8u + (n & 1u) * 4u)) & 0xFu;
+    }
+    let a = page + n;
+    let w = vram[((a & 0x3FFFFFu) >> 2u) * SCALE * SCALE + sample_k];
+    if (LEAN_PSM == 0x13u) {
+        return (w >> ((a & 3u) * 8u)) & 0xFFu;
+    }
+    if (LEAN_PSM == 0x02u || LEAN_PSM == 0x0Au) {
+        return (w >> ((a & 2u) * 8u)) & 0xFFFFu;
+    }
+    if (LEAN_PSM == 0x1Bu) {
+        return w >> 24u;
+    }
+    if (LEAN_PSM == 0x24u) {
+        return (w >> 24u) & 0xFu;
+    }
+    if (LEAN_PSM == 0x2Cu) {
+        return w >> 28u;
+    }
+    return w;
+}
+
+fn lean_expand16(c: u32, in: LOut) -> u32 {
+    var a = in.tex.w & 0xFFu;
+    if ((c & 0x8000u) != 0u) {
+        a = (in.tex.w >> 8u) & 0xFFu;
+    } else if ((LEAN_FLAGS & F_AEM) != 0u && (c & 0x7FFFu) == 0u) {
+        a = 0u;
+    }
+    return ((c & 0x1Fu) << 3u) | ((c & 0x3E0u) << 6u) | ((c & 0x7C00u) << 9u) | (a << 24u);
+}
+
+fn lean_colour(raw: u32, in: LOut) -> vec4<f32> {
+    var c = raw;
+    if (LEAN_PSM >= 0x13u) {
+        c = clut[in.tex.z + raw];
+        if (LEAN_CLUT16) {
+            c = lean_expand16(c, in);
+        }
+    } else if (LEAN_PSM == 0x02u || LEAN_PSM == 0x0Au) {
+        c = lean_expand16(raw, in);
+    } else if (LEAN_PSM == 0x01u) {
+        var a = in.tex.w & 0xFFu;
+        if ((LEAN_FLAGS & F_AEM) != 0u && (raw & 0xFFFFFFu) == 0u) {
+            a = 0u;
+        }
+        c = (raw & 0xFFFFFFu) | (a << 24u);
+    }
+    return unpack(c);
+}
+
+fn lean_texel(in: LOut, uv_in: vec2<f32>) -> vec4<f32> {
+    let uv = uv_in;
+    let size = vec2<i32>(i32(1u << ((in.tex.y >> 8u) & 0xFu)), i32(1u << ((in.tex.y >> 12u) & 0xFu)));
+    let mn = vec2<u32>(in.more.x & 0xFFFFu, in.more.y & 0xFFFFu);
+    let mx = vec2<u32>(in.more.x >> 16u, in.more.y >> 16u);
+    if ((LEAN_FLAGS & F_BILINEAR) == 0u) {
+        let x = u32(wrap_coord(i32(floor(uv.x + 0.0003)), size.x, LEAN_WRAP_U, mn.x, mx.x));
+        let y = u32(wrap_coord(i32(floor(uv.y + 0.0003)), size.y, LEAN_WRAP_V, mn.y, mx.y));
+        return lean_colour(lean_raw(lean_page_x(x) + lean_page_y(in, y), lean_column(x) ^ lean_row(y)), in);
+    }
+    let at = uv - vec2<f32>(0.5);
+    let c0 = vec2<i32>(floor(at));
+    let xa = u32(wrap_coord(c0.x, size.x, LEAN_WRAP_U, mn.x, mx.x));
+    let xb = u32(wrap_coord(c0.x + 1, size.x, LEAN_WRAP_U, mn.x, mx.x));
+    let ya = u32(wrap_coord(c0.y, size.y, LEAN_WRAP_V, mn.y, mx.y));
+    let yb = u32(wrap_coord(c0.y + 1, size.y, LEAN_WRAP_V, mn.y, mx.y));
+    var fr = at - vec2<f32>(c0);
+    if (SCALE > 1u && LEAN_SPRITE && sharp_sprite) {
+        fr = vec2<f32>(sharpen(fr.x), sharpen(fr.y));
+    }
+    let pxa = lean_page_x(xa);
+    let pxb = lean_page_x(xb);
+    let pya = lean_page_y(in, ya);
+    let pyb = lean_page_y(in, yb);
+    let cxa = lean_column(xa);
+    let cxb = lean_column(xb);
+    let rya = lean_row(ya);
+    let ryb = lean_row(yb);
+    let r00 = lean_raw(pxa + pya, cxa ^ rya);
+    let r10 = lean_raw(pxb + pya, cxb ^ rya);
+    let r01 = lean_raw(pxa + pyb, cxa ^ ryb);
+    let r11 = lean_raw(pxb + pyb, cxb ^ ryb);
+    let top = mix(lean_colour(r00, in), lean_colour(r10, in), fr.x);
+    let bottom = mix(lean_colour(r01, in), lean_colour(r11, in), fr.x);
+    return floor(clamp(mix(top, bottom, fr.y) + vec4<f32>(0.5), vec4<f32>(0.0), vec4<f32>(255.0)));
+}
+
+fn lean_shade(in: LOut, dx: vec2<f32>, dy: vec2<f32>) -> Shaded {
+    if (SCALE > 1u) {
+        let n = vec2<u32>(in.pos.xy) % SCALE;
+        sample_k = n.y * SCALE + n.x;
+    }
+    var c = vec4<i32>(in.col + vec4<f32>(0.001));
+    if ((LEAN_FLAGS & F_TME) != 0u) {
+        let size = vec2<f32>(f32(1u << ((in.tex.y >> 8u) & 0xFu)), f32(1u << ((in.tex.y >> 12u) & 0xFu)));
+        var uv: vec2<f32>;
+        var q = 1.0;
+        if ((LEAN_FLAGS & F_FST) != 0u) {
+            uv = in.st.xy / 16.0;
+        } else {
+            q = select(in.st.z, 1.0, in.st.z == 0.0);
+            uv = in.st.xy / q * size;
+        }
+        if (SCALE > 1u && LEAN_SPRITE) {
+            var step = vec2<f32>(dx.x, dy.y) * f32(SCALE);
+            if ((LEAN_FLAGS & F_FST) != 0u) {
+                step = step / 16.0;
+            } else {
+                step = step / q * size;
+            }
+            var v: VOut;
+            v.pos = in.pos;
+            v.box = in.box;
+            uv = place_texel(v, uv, step, (LEAN_FLAGS & F_BILINEAR) != 0u, LEAN_PSM <= 2u || LEAN_PSM == 0x0Au);
+        }
+        let t = vec4<i32>(lean_texel(in, uv));
+        let tcc = (LEAN_FLAGS & F_TCC) != 0u;
+        if (LEAN_TFX == 1u) {
+            c = vec4<i32>(t.rgb, select(c.a, t.a, tcc));
+        } else {
+            var rgb = (t.rgb * c.rgb) >> vec3<u32>(7u);
+            var a = c.a;
+            if (LEAN_TFX == 0u) {
+                if (tcc) {
+                    a = clamp((t.a * c.a) >> 7u, 0, 255);
+                }
+            } else {
+                rgb = rgb + vec3<i32>(c.a);
+                if (tcc) {
+                    a = select(t.a, clamp(t.a + c.a, 0, 255), LEAN_TFX == 2u);
+                }
+            }
+            c = vec4<i32>(clamp(rgb, vec3<i32>(0), vec3<i32>(255)), a);
+        }
+    }
+    if ((LEAN_FLAGS & F_FGE) != 0u) {
+        let f = i32(in.st.w + 0.001);
+        let fc = vec3<i32>(vec3<u32>(in.more.z & 0xFFu, (in.more.z >> 8u) & 0xFFu, (in.more.z >> 16u) & 0xFFu));
+        c = vec4<i32>((f * c.rgb + (255 - f) * fc) >> vec3<u32>(8u), c.a);
+    }
+    let a = c.a;
+    var keep_alpha = false;
+    if ((LEAN_FLAGS & F_ATE) != 0u) {
+        let aref = i32((in.tex.w >> 16u) & 0xFFu);
+        var ok = a != aref;
+        if (LEAN_ATST == 0u) {
+            ok = false;
+        } else if (LEAN_ATST == 1u) {
+            ok = true;
+        } else if (LEAN_ATST == 2u) {
+            ok = a < aref;
+        } else if (LEAN_ATST == 3u) {
+            ok = a <= aref;
+        } else if (LEAN_ATST == 4u) {
+            ok = a == aref;
+        } else if (LEAN_ATST == 5u) {
+            ok = a >= aref;
+        } else if (LEAN_ATST == 6u) {
+            ok = a > aref;
+        }
+        if (!ok) {
+            keep_alpha = LEAN_AFAIL == 3u;
+            if (DEPTH_ONLY) {
+                if (LEAN_AFAIL != 2u) {
+                    discard;
+                }
+            } else if (ALPHA_ONLY) {
+                if (LEAN_AFAIL != 1u) {
+                    discard;
+                }
+            } else if (LEAN_AFAIL == 0u || (LEAN_AFAIL == 2u && LEAN_ATST != 0u)) {
+                discard;
+            }
+        }
+    }
+    return finish(c.r, c.g, c.b, a, i32(in.tex.w >> 24u), false, keep_alpha);
+}
+
+@fragment
+fn fs_lean(in: LOut) -> @location(0) vec4<f32> {
+    let s = lean_shade(in, dpdx(in.st.xy), dpdy(in.st.xy));
+    return vec4<f32>(s.rgb, select(s.alpha, s.factor, ((in.tex.y >> 16u) & 1u) != 0u && !ALPHA_ONLY));
+}
+
 //DUAL_BEGIN
 // Dual-source blending: output 0 is colour and the RAW alpha, output 1 is the card's blend factor in its three colour channels and the
 // "alpha is written" factor in its alpha channel (1 = new alpha, 0 = keep the old one: a pixel that failed an alpha test whose failure mode keeps the alpha).
@@ -695,6 +981,15 @@ struct DualOut {
 @fragment
 fn fs_dual(in: VOut) -> DualOut {
     let s = shade(in, dpdx(in.st.xy), dpdy(in.st.xy));
+    var o: DualOut;
+    o.c = vec4<f32>(s.rgb, s.alpha);
+    o.f = vec4<f32>(s.factor, s.factor, s.factor, s.awrite);
+    return o;
+}
+
+@fragment
+fn fs_lean_dual(in: LOut) -> DualOut {
+    let s = lean_shade(in, dpdx(in.st.xy), dpdy(in.st.xy));
     var o: DualOut;
     o.c = vec4<f32>(s.rgb, s.alpha);
     o.f = vec4<f32>(s.factor, s.factor, s.factor, s.awrite);
