@@ -64,6 +64,8 @@ struct Cfg {
     int ta0 = 0, ta1 = 0x80, aem = 0;
     std::uint64_t region = 0;  // CLAMP's minu, maxu, minv, maxv (10 bits each), for the region wrap modes
     int feed = 0;  // the texture is a picture drawn just before: 1 another one (drawn at page 8), 2 the frame itself
+    int feed_psm = -1;  // `feed`: the texture's format where it isn't the picture's (24-bit, or the indices in its alpha channel)
+    bool almost = false;  // with one_to_one, sprites: the texture's extent is up to a texel short of the rectangle
     bool past = false;  // `feed`: a texture twice as wide as its buffer, read across the buffer's right edge (the picture again, one row of pages lower)
 };
 
@@ -148,7 +150,7 @@ void set_state(const Cfg &c) {
     x.tex0 = kTbp | (1ull << 14) | (static_cast<std::uint64_t>(c.tpsm) << 20) | (5ull << 26) | (5ull << 30) | ((c.tcc ? 1ull : 0ull) << 34) | (static_cast<std::uint64_t>(c.tfx) << 35) |
              (static_cast<std::uint64_t>(kCbp) << 37);
     x.clamp = static_cast<std::uint64_t>(c.wms) | (static_cast<std::uint64_t>(c.wmt) << 2) | (c.region << 4);
-    if (c.feed) x.tex0 = (c.feed == 1 ? 8ull * 32 : kFbp * 32) | (1ull << 14) | (static_cast<std::uint64_t>(c.fpsm) << 20) | ((c.past ? 7ull : 6ull) << 26) | ((c.past ? 7ull : 6ull) << 30) | ((c.tcc ? 1ull : 0ull) << 34) | (static_cast<std::uint64_t>(c.tfx) << 35);
+    if (c.feed) x.tex0 = (c.feed == 1 ? 8ull * 32 : kFbp * 32) | (1ull << 14) | (static_cast<std::uint64_t>(c.feed_psm >= 0 ? c.feed_psm : c.fpsm) << 20) | ((c.past ? 7ull : 6ull) << 26) | ((c.past ? 7ull : 6ull) << 30) | ((c.tcc ? 1ull : 0ull) << 34) | (static_cast<std::uint64_t>(c.tfx) << 35) | (c.feed_psm > 2 ? static_cast<std::uint64_t>(kCbp) << 37 : 0ull);
     x.tex1 = c.linear ? (1ull << 5) | (1ull << 6) : 0;
     x.alpha = static_cast<std::uint64_t>(c.ba) | (static_cast<std::uint64_t>(c.bb) << 2) | (static_cast<std::uint64_t>(c.bc) << 4) | (static_cast<std::uint64_t>(c.bd) << 6) |
               (static_cast<std::uint64_t>(c.fix) << 32);
@@ -195,7 +197,7 @@ void draw_case(const Cfg &c) {
         case 0x13: upload(kTbp, 1, PSMT8, tw, th, random_bytes(tw * th)); break;
         case 0x14: upload(kTbp, 1, PSMT4, tw, th, random_bytes(tw * th / 2)); break;
         }
-        if (c.tpsm == 0x13 || c.tpsm == 0x14) upload(kCbp, 1, PSMCT32, 16, 16, random_bytes(16 * 16 * 4, 3));
+        if (c.tpsm == 0x13 || c.tpsm == 0x14 || c.feed_psm > 2) upload(kCbp, 1, PSMCT32, 16, 16, random_bytes(16 * 16 * 4, 3));
     }
     gpu::flush();  // ends the upload frame
     gpu::flush();  // starts the capture of the frame with the shapes
@@ -230,7 +232,7 @@ void draw_case(const Cfg &c) {
     }
     State &s = g_s;
     set_state(c);
-    if (c.tme && (c.tpsm == 0x13 || c.tpsm == 0x14)) gpu::load_clut(s.ctx[0].tex0, s.texclut);
+    if (c.tme && (c.tpsm == 0x13 || c.tpsm == 0x14 || c.feed_psm > 2)) gpu::load_clut(s.ctx[0].tex0, s.texclut);
 
     const std::uint32_t zflat = depth_of(c, rnd(0x200000, 0xE00000));
     for (int n = 0; n < (g_shapes_override ? g_shapes_override : c.shapes); ++n) {
@@ -240,6 +242,7 @@ void draw_case(const Cfg &c) {
         if (c.prim == 6) {
             int x0 = static_cast<int>(rnd(2, 40)), y0 = static_cast<int>(rnd(2, 40));
             int w = static_cast<int>(rnd(4, 24)), h = static_cast<int>(rnd(4, 24));
+            if (c.almost) x0 = static_cast<int>(rnd(2, 20)), y0 = static_cast<int>(rnd(2, 20)), w = static_cast<int>(rnd(20, 40)), h = static_cast<int>(rnd(20, 40));
             if (c.probe) x0 = c.probe_x0, y0 = c.probe_y0, w = c.probe_w, h = c.probe_w;
             v[0] = make_vertex(c, x0 * 16 + static_cast<int>(rnd(16)) * 0, y0 * 16, z, false, nullptr);
             v[1] = make_vertex(c, (x0 + w) * 16, (y0 + h) * 16, z, false, nullptr);
@@ -250,8 +253,8 @@ void draw_case(const Cfg &c) {
         for (int i = 0; i < count; ++i) {
             if (c.prim == 6) {
                 const int du = c.one_to_one ? static_cast<int>((v[1].x - v[0].x) / 16) : static_cast<int>(rnd(4, 24)), dv = c.one_to_one ? static_cast<int>((v[1].y - v[0].y) / 16) : static_cast<int>(rnd(4, 24));
-                v[i].u = static_cast<std::uint32_t>((u0 + (i ? du : 0)) * 16);
-                v[i].v = static_cast<std::uint32_t>((v0 + (i ? dv : 0)) * 16);
+                v[i].u = static_cast<std::uint32_t>((u0 + (i ? du : 0)) * 16) - (i && c.almost ? rnd(17) : 0);
+                v[i].v = static_cast<std::uint32_t>((v0 + (i ? dv : 0)) * 16) - (i && c.almost ? rnd(1, 16) : 0);
             } else {
                 v[i].u = rnd(0, 36 * 16);
                 v[i].v = rnd(0, 36 * 16);
@@ -272,7 +275,7 @@ void draw_case(const Cfg &c) {
 int g_dump = 0;
 
 // ---- --painter FILE and --against FILE: the running game's card path instead of the replay. The first run draws every frame with the painter and keeps the frame buffer's and the
-// depth buffer's memory; the second draws the same frames with the card path live and compares. Both read PS2_SCALE, and every sample of a pixel is compared.
+// depth buffer's memory; the second draws the same frames with the card path live and compares. --keep FILE keeps the card path's frames instead (to compare two ways of it). Both read PS2_SCALE, and every sample of a pixel is compared.
 std::FILE *g_live_out = nullptr, *g_live_in = nullptr;
 std::uint64_t g_live_card = 0, g_live_shapes = 0;
 
@@ -525,6 +528,18 @@ std::vector<Row> make_rows() {
                 add("live-past", std::string(fp ? "CT16" : "CT32") + (feed == 1 ? " another picture" : " the frame") + " past its right edge" + (lin ? " bilinear" : " nearest"), [=](Cfg &c) {
                     c.fpsm = fp, c.shapes = 1, c.prim = 6, c.feed = feed, c.linear = lin, c.one_to_one = true, c.tfx = 1, c.zte = false, c.past = true;
                 });
+    for (int psm : {0x01, 0x1B, 0x24, 0x2C})
+        for (int feed : {1, 2})
+            for (int lin = 0; lin < 2; ++lin)
+                add("live-feed", std::string("CT32") + (feed == 1 ? " another picture" : " the frame") + " read as " + (psm == 1 ? "CT24" : psm == 0x1B ? "T8H" : psm == 0x24 ? "T4HL" : "T4HH") + (lin ? " bilinear" : " nearest"), [=](Cfg &c) {
+                    c.shapes = 1, c.prim = 6, c.feed = feed, c.feed_psm = psm, c.linear = lin, c.tfx = 1, c.zte = false, c.aem = 1, c.ta0 = 0x30;
+                });
+    for (int fp : {0, 2})
+        for (int feed = 0; feed < 3; ++feed)
+            for (int lin = 0; lin < 2; ++lin)
+                add("live-copy", std::string(fp ? "CT16" : "CT32") + (feed == 1 ? " another picture" : feed ? " the frame" : " a texture") + " at almost 1:1" + (lin ? " bilinear" : " nearest"), [=](Cfg &c) {
+                    c.fpsm = fp, c.tpsm = fp, c.shapes = 1, c.prim = 6, c.feed = feed, c.linear = lin, c.one_to_one = true, c.almost = true, c.tfx = 1, c.zte = false;
+                });
     for (int wm : {2, 3})
         for (int lin = 0; lin < 2; ++lin)
             for (int past = 0; past < 2; ++past)
@@ -590,10 +605,10 @@ int main(int argc, char **argv) {
         else if (a == "--alpha" && i + 1 < argc) g_alpha_force = std::atoi(argv[++i]);
         else if (a == "--shapes" && i + 1 < argc) g_shapes_override = std::atoi(argv[++i]);
         else if (a == "--dump" && i + 1 < argc) g_dump = std::atoi(argv[++i]);
-        else if ((a == "--painter" || a == "--against") && i + 1 < argc) {
-            (a == "--painter" ? g_live_out : g_live_in) = std::fopen(argv[++i], a == "--painter" ? "wb" : "rb");
+        else if ((a == "--painter" || a == "--against" || a == "--keep") && i + 1 < argc) {
+            (a != "--against" ? g_live_out : g_live_in) = std::fopen(argv[++i], a != "--against" ? "wb" : "rb");
             if (!g_live_out && !g_live_in) return 2;
-            setenv("PS2_GPU_HW", g_live_out ? "0" : "1", 1);
+            setenv("PS2_GPU_HW", a == "--painter" ? "0" : "1", 1);
             setenv("PS2_GPU_HW_SWITCH_MIN", "0", 0);
             setenv("PS2_GPU_HW_ASYNC", "0", 0);  // no shape may go to the painter because its pipeline is still being made
             setenv("PS2_GPU_BENCH", "", 1);
