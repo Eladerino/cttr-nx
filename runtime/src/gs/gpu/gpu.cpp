@@ -6952,7 +6952,9 @@ void stages_turn() {
     if (now < g_stages_from + 2) return;
     g_stages_now = false;
     g_stages_next = now + g_stages_every;
-    const double n = static_cast<double>(now - g_stages_from) * 1e6;
+    // Divided by the pictures shown in that time and not by the refreshes: a picture can take two or three, and its work is in one of them.
+    const std::uint64_t pictures = g_stage_kind[kDisplay].count;
+    const double n = static_cast<double>(pictures ? pictures : now - g_stages_from) * 1e6;
     std::uint64_t all = 0;
     std::string line;
     char part[256];
@@ -6964,7 +6966,7 @@ void stages_turn() {
         std::snprintf(part, sizeof part, "%s %s %.2f (%.1f)", line.empty() ? "" : ",", kEntryPoints[k], static_cast<double>(g_stage_kind[k].ns) / n, static_cast<double>(g_stage_kind[k].count) * 1e6 / n);
         line += part;
     }
-    std::fprintf(stderr, "[chip] frame %llu: %.2f ms per refresh, step by step, ms and how many:%s\n", static_cast<unsigned long long>(now), static_cast<double>(all) / n, line.c_str());
+    std::fprintf(stderr, "[chip] frame %llu: %.2f ms per %s, step by step, ms and how many:%s\n", static_cast<unsigned long long>(now), static_cast<double>(all) / n, pictures ? "picture" : "refresh", line.c_str());
     std::vector<std::pair<std::string, StageCost>> rows(g_stage_raster.begin(), g_stage_raster.end());
     std::sort(rows.begin(), rows.end(), [](const auto &a, const auto &b) { return a.second.ns > b.second.ns; });
     for (std::size_t i = 0; i < rows.size() && i < 8; ++i) {
@@ -8696,11 +8698,9 @@ bool init(Mode m) {
     pld.bindGroupLayouts = &g_layout;
     g_pipeline_layout = wgpuDeviceCreatePipelineLayout(g_device, &pld);
 #ifdef __ANDROID__
-    // On an Adreno 830 at 2x (CTTR's park, 128 blocks of the speed log) "two passes" (2) took 74 % of the chip time of the first set in like
-    // scenes, "plain memory" (1) 89 %. "Short reads" (3) is 2 with the records read four words at a time. With the speed log on, 2 and 3 take
-    // turns, a block each, until a phone has shown which is faster; "ab" has all four take turns.
-    const std::string log_on = os::env("PS2_FRAME_TIMER");
-    const std::string two_asked = !os::env("PS2_RASTER_TWO").empty() ? os::env("PS2_RASTER_TWO") : log_on.empty() || log_on == "0" ? "3" : "23";
+    // On an Adreno 830 at 2x, in like scenes of CTTR's park, "two passes" (2) took 74 % of the chip time of the first set and "plain memory" (1)
+    // 89 % (128 blocks of the speed log). "Short reads" (3), which is 2 with the records read four words at a time, took 126 % of 2 (95 pairs).
+    const std::string two_asked = os::env("PS2_RASTER_TWO").empty() ? "2" : os::env("PS2_RASTER_TWO");
 #else
     const std::string two_asked = os::env("PS2_RASTER_TWO");  // off: measured nowhere but on software drivers, where it is the faster one above 1x
 #endif
