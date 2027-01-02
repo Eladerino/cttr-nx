@@ -46,6 +46,7 @@ struct Context {
     const char *gs_shader;  // gs.wgsl text, the trial's compute helpers are appended to it
     void (*read_vram)(std::vector<std::uint32_t> &out) = nullptr;  // copies graphics memory to the processor (for the judge)
     const std::vector<std::uint32_t> *painter_vram = nullptr;  // graphics memory after the painter's replay of the same frame
+    std::uint32_t sharp = 0;  // PS2_SHARP_2D (SHARP in gs.wgsl)
     const WGPUPassTimestampWrites *(*time_pass)(const char *what) = nullptr;  // the running game: the timestamps of the next pass while a submit is timed step by step, else null
     void (*read_before)(std::vector<std::uint32_t> &out) = nullptr;  // graphics memory as it was before the frame (the copy the replays start from)
 };

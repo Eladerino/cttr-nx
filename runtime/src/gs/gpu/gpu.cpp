@@ -2159,6 +2159,11 @@ void flush_batch() {
                 stamp_pages(pages(b.fbp, b.fbw, b.fpsm, b.minx, b.miny, b.maxx, b.maxy), true);
                 if (b.zwrite) stamp_pages(pages(b.zbp, b.fbw, b.zpsm, b.minx, b.miny, b.maxx, b.maxy), true);
             }
+#else
+            if (g_scale > 1) {  // its pictures are drawn at the scale, like the painter's (kUpscaledSource, and no decoded copies of them)
+                mark_rendered(pages(b.fbp, b.fbw, b.fpsm, b.minx, b.miny, b.maxx, b.maxy));
+                if (b.zwrite) mark_rendered(pages(b.zbp, b.fbw, b.zpsm, b.minx, b.miny, b.maxx, b.maxy));
+            }
 #endif
             reset_batch();
             return;
@@ -8991,6 +8996,7 @@ bool init(Mode m) {
 #ifndef PS2_DEKO
     if (hw::enabled() && !g_bench.configured && os::env("PS2_GPU_HW_LIVE") != "0") {  // PS2_GPU_HW=1 without the bench draws the running game's plain shapes on the card
         hw::Context hc{g_device, g_queue, g_vram, g_tables, g_clut, g_scratch, g_cache, g_layout, {}, kUpload, kLoadClut, kRaster, kDecode, kSnapshot, g_scale, nullptr, bytes_of_vram(), kGsShader};
+        hc.sharp = g_sharp_2d;
         hc.time_pass = [](const char *what) { return step_writes(-1, what); };
         g_live = hw::live_init(hc);
     }
