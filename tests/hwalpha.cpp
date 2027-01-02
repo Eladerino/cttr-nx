@@ -64,6 +64,7 @@ struct Cfg {
     int ta0 = 0, ta1 = 0x80, aem = 0;
     std::uint64_t region = 0;  // CLAMP's minu, maxu, minv, maxv (10 bits each), for the region wrap modes
     int feed = 0;  // the texture is a picture drawn just before: 1 another one (drawn at page 8), 2 the frame itself
+    bool past = false;  // `feed`: a texture twice as wide as its buffer, read across the buffer's right edge (the picture again, one row of pages lower)
 };
 
 struct Stat {
@@ -147,7 +148,7 @@ void set_state(const Cfg &c) {
     x.tex0 = kTbp | (1ull << 14) | (static_cast<std::uint64_t>(c.tpsm) << 20) | (5ull << 26) | (5ull << 30) | ((c.tcc ? 1ull : 0ull) << 34) | (static_cast<std::uint64_t>(c.tfx) << 35) |
              (static_cast<std::uint64_t>(kCbp) << 37);
     x.clamp = static_cast<std::uint64_t>(c.wms) | (static_cast<std::uint64_t>(c.wmt) << 2) | (c.region << 4);
-    if (c.feed) x.tex0 = (c.feed == 1 ? 8ull * 32 : kFbp * 32) | (1ull << 14) | (static_cast<std::uint64_t>(c.fpsm) << 20) | (6ull << 26) | (6ull << 30) | ((c.tcc ? 1ull : 0ull) << 34) | (static_cast<std::uint64_t>(c.tfx) << 35);
+    if (c.feed) x.tex0 = (c.feed == 1 ? 8ull * 32 : kFbp * 32) | (1ull << 14) | (static_cast<std::uint64_t>(c.fpsm) << 20) | ((c.past ? 7ull : 6ull) << 26) | ((c.past ? 7ull : 6ull) << 30) | ((c.tcc ? 1ull : 0ull) << 34) | (static_cast<std::uint64_t>(c.tfx) << 35);
     x.tex1 = c.linear ? (1ull << 5) | (1ull << 6) : 0;
     x.alpha = static_cast<std::uint64_t>(c.ba) | (static_cast<std::uint64_t>(c.bb) << 2) | (static_cast<std::uint64_t>(c.bc) << 4) | (static_cast<std::uint64_t>(c.bd) << 6) |
               (static_cast<std::uint64_t>(c.fix) << 32);
@@ -245,7 +246,7 @@ void draw_case(const Cfg &c) {
         } else {
             for (int i = 0; i < 3; ++i) v[i] = make_vertex(c, static_cast<int>(rnd(2 * 16, 62 * 16)), static_cast<int>(rnd(2 * 16, 62 * 16)), c.flat ? z : depth_of(c, rnd(0x100000, 0xF00000)), false, nullptr);
         }
-        const int u0 = c.probe ? c.probe_u0 : static_cast<int>(rnd(0, 20)), v0 = c.probe ? c.probe_v0 : static_cast<int>(rnd(0, 20));
+        const int u0 = c.probe ? c.probe_u0 : static_cast<int>(c.past ? rnd(36, 90) : rnd(0, 20)), v0 = c.probe ? c.probe_v0 : static_cast<int>(rnd(0, 20));
         for (int i = 0; i < count; ++i) {
             if (c.prim == 6) {
                 const int du = c.one_to_one ? static_cast<int>((v[1].x - v[0].x) / 16) : static_cast<int>(rnd(4, 24)), dv = c.one_to_one ? static_cast<int>((v[1].y - v[0].y) / 16) : static_cast<int>(rnd(4, 24));
@@ -518,6 +519,12 @@ std::vector<Row> make_rows() {
                     add("live-feed", std::string(fp ? "CT16" : "CT32") + (feed == 1 ? " another picture" : " the frame") + (one ? " 1:1" : " stretched") + (lin ? " bilinear" : " nearest"), [=](Cfg &c) {
                         c.fpsm = fp, c.shapes = 1, c.prim = 6, c.feed = feed, c.linear = lin, c.one_to_one = one, c.tfx = 1, c.zte = false;
                     });
+    for (int fp : {0, 2})
+        for (int feed : {1, 2})
+            for (int lin = 0; lin < 2; ++lin)
+                add("live-past", std::string(fp ? "CT16" : "CT32") + (feed == 1 ? " another picture" : " the frame") + " past its right edge" + (lin ? " bilinear" : " nearest"), [=](Cfg &c) {
+                    c.fpsm = fp, c.shapes = 1, c.prim = 6, c.feed = feed, c.linear = lin, c.one_to_one = true, c.tfx = 1, c.zte = false, c.past = true;
+                });
     for (int wm : {2, 3})
         for (int lin = 0; lin < 2; ++lin)
             for (int past = 0; past < 2; ++past)

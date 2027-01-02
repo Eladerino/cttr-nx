@@ -3018,6 +3018,7 @@ struct Stats {
     std::uint64_t painted_over = 0;  // batches that began by painting all they draw on over: nothing was loaded
     std::uint64_t wraps = 0, merges = 0;  // batches with the clamp off, and with a partial frame mask, that the card drew
     std::map<std::string, std::uint64_t> refused;
+    std::map<std::string, std::uint64_t> read_px;  // the pixels written back for textures (by_read), by the reason the texture could not be read from the picture itself
     std::map<std::string, std::pair<std::uint64_t, std::uint64_t>> kinds;  // PS2_GPU_HW_LOG=1: what the card draws (target, depth use, texture, blend), batches and shapes
 };
 
@@ -3624,6 +3625,7 @@ const std::vector<UsedTex> &used_coords(const LiveBatch &b) {
 }
 
 // Which picture (if any) the batch samples instead of a write-back; `fed` marks the setups that sample it, `copy_box` is the box to copy when it is the target T.
+std::string g_read_why;  // the speed log: the first reason why this batch reads its texture from memory (the write-backs it causes are counted under it)
 Tgt *pick_source(const LiveBatch &b, Tgt &T, std::vector<std::uint8_t> &fed, Rect &copy_box, Rect &need, Pg &out_pages) {
     const std::uint32_t nset = b.setup_count;
     Pg rp;
@@ -3648,6 +3650,7 @@ Tgt *pick_source(const LiveBatch &b, Tgt &T, std::vector<std::uint8_t> &fed, Rec
                     char key[200];
                     std::snprintf(key, sizeof key, "feedback not possible: texture %u/%u/%02X %ux%u over picture %u/%u/%02X%s", s[12], s[13], s[14], 1u << (s[15] & 0xFFu), 1u << (s[15] >> 8), t->fbp, t->fbw, t->fpsm, t.get() == &T ? " (self)" : "");
                     ++LV.st.kinds[key].first;
+                    if (g_read_why.empty()) g_read_why = key;
                 }
             }
         }
@@ -3661,7 +3664,7 @@ Tgt *pick_source(const LiveBatch &b, Tgt &T, std::vector<std::uint8_t> &fed, Rec
     bool any = false;
     const auto refuse = [&](const char *why) -> Tgt * {
         ++LV.st.fed_refused;
-        if (g_log || g_report) ++LV.st.kinds[std::string("feedback refused: ") + why].first;
+        if (g_log || g_report) ++LV.st.kinds[g_read_why = std::string("feedback refused: ") + why].first;
         fed.assign(nset, 0);
         copy_box = need = Rect();
         out_pages.reset();
@@ -3675,23 +3678,22 @@ Tgt *pick_source(const LiveBatch &b, Tgt &T, std::vector<std::uint8_t> &fed, Rec
             if (!used_rect(s, used[i], u)) return refuse("texel range unknown");
             // Texels inside the picture's texture are read from it (made current first: a part never loaded, or stale, is loaded from memory). Texels past its edge (the
             // one-texel margin of a strip at the bottom edge, a texture that reaches into the next buffer) are read from memory by the shader (setup word 41 bit 1); they
-            // are none of this picture's pixels as long as their pages hold none of its drawn part (a texel right of the buffer's width lies in the next row of pages).
-            Rect in;
-            in.add(std::max(u.x0, 0), std::max(u.y0, 0), std::min(u.x1, SG.w - 1), std::min(u.y1, SG.h - 1));
-            if (in.empty() || !covers(in, u)) {
-                Rect parts[4];
-                if (u.y1 >= SG.h) parts[0].add(u.x0, SG.h, u.x1, u.y1);
-                if (u.x1 >= SG.w) parts[1].add(SG.w, u.y0, u.x1, std::min(u.y1, SG.h - 1));
-                if (u.y0 < 0 || u.x0 < 0) return refuse("texels before the picture's origin");
-                for (const Rect &p : parts)
-                    if (!p.empty()) pages_of(s[12], s[13], s[14], p.x0, p.y0, p.x1, p.y1, out_pages);
-                if ((out_pages & S->dpages).any()) return refuse("texels past the picture's edge lie in its drawn pages");
-            }
-            if (!in.empty()) {
+            // are none of this picture's pixels as long as their pages hold none of its drawn part. A texel right of the buffer's width is the same picture's again, one row
+            // of pages lower for every width (a glow reads a small picture through a texture wider than its buffer): the shader reads it there, so the part read is a
+            // rectangle for every width.
+            if (u.y0 < 0 || u.x0 < 0) return refuse("texels before the picture's origin");
+            const int rows = static_cast<int>(page_rows(s[14] == 0x1B || s[14] == 0x24 || s[14] == 0x2C ? 0 : s[14]));
+            for (int past = u.x0 / SG.w; past <= u.x1 / SG.w; ++past) {
+                const int x0 = std::max(u.x0 - past * SG.w, 0), x1 = std::min(u.x1 - past * SG.w, SG.w - 1), y0 = u.y0 + past * rows, y1 = u.y1 + past * rows;
+                if (y1 >= SG.h) pages_of(s[12], s[13], s[14], x0, std::max(y0, SG.h), x1, y1, out_pages);
+                Rect in;
+                if (y0 < SG.h) in.add(x0, y0, x1, std::min(y1, SG.h - 1));
+                if (in.empty()) continue;
                 need = unite(need, in);
                 pages_of(s[12], s[13], s[14], in.x0, in.y0, in.x1, in.y1, used_pages);
                 if (self) copy_box = unite(copy_box, in);
             }
+            if ((out_pages & S->dpages).any()) return refuse("texels past the picture's edge lie in its drawn pages");
             fed[i] = 1;
             any = true;
         } else {  // another texture, read from memory: it must not need the picture in memory
@@ -3911,6 +3913,8 @@ bool batch(const LiveBatch &b) {
     Rect copy_box;
     Rect need;
     Pg out_pages;
+    g_read_why.clear();
+    const std::uint64_t read_before = LV.st.by_read.px;
     Tgt *const S = g_feedback && !g_eager ? pick_source(b, T, fed, copy_box, need, out_pages) : nullptr;
     if (!g_feedback || g_eager) {
         for (std::uint32_t i = 0; i < b.read_count; ++i) write_back(pages_bytes(b.reads[2 * i], b.reads[2 * i + 1]), LV.st.by_read);
@@ -3952,8 +3956,10 @@ bool batch(const LiveBatch &b) {
     }
     if (S) {
         write_back(out_pages, LV.st.by_read, S);  // texels past the picture's edge come from memory
+        if (g_read_why.empty()) g_read_why = "another texture, or texels past the picture's edge";
         if (!need.empty()) make_current(*S, need);  // the texels read inside the picture: loaded where never loaded or stale
     }
+    if (g_report && LV.st.by_read.px != read_before) LV.st.read_px[g_read_why.empty() ? "a picture under the texture, no reason noted" : g_read_why] += LV.st.by_read.px - read_before;
     // 2. the pages the batch writes: other pictures over the same memory are written back, then they are stale
     Pg Pc, Pz;
     pages_of(b.fbp, b.fbw, b.fpsm, B.x0, B.y0, B.x1, B.y1, Pc);
@@ -4333,7 +4339,8 @@ void live_painter(const LiveBatch &b) {
 
 bool live_display(const LiveDisplay &d, const std::uint32_t *params, std::uint32_t count) {
     using namespace live;
-    if (!LV.on || d.overlay || (d.psm != 0 && d.psm != 1) || !d.width || !d.height) return false;
+    const bool sixteen = d.psm == 2 || d.psm == 0x0A;
+    if (!LV.on || d.overlay || (d.psm != 0 && d.psm != 1 && !sixteen) || !d.width || !d.height) return false;
     Tm tm(8);
     const int rows = d.halved ? static_cast<int>((d.height + 1) / 2) : static_cast<int>(d.height);
     Rect R;
@@ -4341,7 +4348,7 @@ bool live_display(const LiveDisplay &d, const std::uint32_t *params, std::uint32
     Tgt *best = nullptr;
     for (auto &up : LV.targets) {
         Tgt &t = *up;
-        if (!t.g || t.fbp != d.fbp || t.fbw != d.fbw || (t.fpsm != 0 && t.fpsm != 1) || t.valid.empty() || R.x1 >= t.g->w || R.y1 >= t.g->h) continue;  // the part of the picture the card never held is loaded from memory (make_current)
+        if (!t.g || t.fbp != d.fbp || t.fbw != d.fbw || (sixteen ? t.fpsm != d.psm : t.fpsm != 0 && t.fpsm != 1) || t.valid.empty() || R.x1 >= t.g->w || R.y1 >= t.g->h) continue;  // the part of the picture the card never held is loaded from memory (make_current)
         if (!best || t.seq > best->seq) best = &t;
     }
     if (!best) {
@@ -5001,11 +5008,14 @@ void live_submitted() {
 }
 
 // What the card path did since the last call, per picture, for the speed log (a screen is 640 x 448 pixels).
-void live_report(std::uint64_t pictures) {
+void live_report(std::uint64_t pictures, std::uint64_t refreshes) {
     using namespace live;
-    if (!LV.on || !pictures) return;
+    if (!LV.on) return;
     static Stats last;
     const Stats &s = LV.st;
+    pictures += s.display_card - last.display_card;
+    if (!pictures) pictures = refreshes;
+    if (!pictures) return;
     const double n = static_cast<double>(pictures), screen = 640.0 * 448.0 * n;
     const auto per = [n](std::uint64_t now, std::uint64_t then) { return static_cast<double>(now - then) / n; };
     const auto screens = [screen](std::uint64_t now, std::uint64_t then) { return static_cast<double>(now - then) / screen; };
@@ -5038,6 +5048,13 @@ void live_report(std::uint64_t pictures) {
         if (const std::uint64_t d = v.first - (it == last.kinds.end() ? 0 : it->second.first)) rows.emplace_back(d, k);
     }
     std::sort(rows.begin(), rows.end(), [](const auto &a, const auto &b) { return a.first > b.first; });
+    std::vector<std::pair<std::uint64_t, std::string>> px;
+    for (const auto &[k, v] : s.read_px) {
+        const auto it = last.read_px.find(k);
+        if (const std::uint64_t d = v - (it == last.read_px.end() ? 0 : it->second)) px.emplace_back(d, k);
+    }
+    std::sort(px.begin(), px.end(), [](const auto &a, const auto &b) { return a.first > b.first; });
+    for (std::size_t i = 0; i < px.size() && i < 8; ++i) std::fprintf(stderr, "[card]   %.2f screens a picture written back for a texture: %s\n", static_cast<double>(px[i].first) / screen, px[i].second.c_str());
     for (std::size_t i = 0; i < rows.size() && i < 12; ++i) std::fprintf(stderr, "[card]   %.1f a picture: %s\n", static_cast<double>(rows[i].first) / n, rows[i].second.c_str());
     last = s;
 }
@@ -5340,7 +5357,7 @@ void live_prepare() {}
 WGPUComputePassEncoder live_encode(WGPUCommandEncoder, std::uint32_t, WGPUComputePassEncoder pass) { return pass; }
 void live_submitted() {}
 void live_stats() {}
-void live_report(std::uint64_t) {}
+void live_report(std::uint64_t, std::uint64_t) {}
 std::uint64_t live_clock() { return 0; }
 void live_wgpu_time(bool, std::uint64_t, std::uint64_t, std::uint64_t) {}
 void memlog_report(void *, void *, std::uint64_t) {}

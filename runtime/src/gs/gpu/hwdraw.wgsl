@@ -193,10 +193,16 @@ fn target_raw(t: Tex, x: i32, y: i32) -> u32 {
 // edge_mem (setup word 41 bit 1): a texel past the picture's edge is read from graphics memory (the card path made sure memory is current there), not clamped to the edge
 fn target_texel(t: Tex, x: u32, y: u32, edge_mem: bool) -> vec4<f32> {
     let d = textureDimensions(src_tex) / SCALE;
-    if (edge_mem && (x >= d.x || y >= d.y)) {
-        return texel_axes(t, axis_x(t, x), axis_y(t, y));
+    if (!edge_mem || (x < d.x && y < d.y)) {
+        return unpack(convert(t, target_raw(t, i32(x), i32(y))));
     }
-    return unpack(convert(t, target_raw(t, i32(x), i32(y))));
+    // Right of the buffer's width the memory goes on with the same picture, one row of pages lower for every width (pick_source in hwdraw.cpp counts on this)
+    let past = x / d.x;
+    let below = y + past * select(32u, 64u, t.tpsm == 0x02u || t.tpsm == 0x0Au);
+    if (below < d.y) {
+        return unpack(convert(t, target_raw(t, i32(x - past * d.x), i32(below))));
+    }
+    return texel_axes(t, axis_x(t, x), axis_y(t, y));
 }
 
 fn texel_axes(t: Tex, ax: Axis, ay: Axis) -> vec4<f32> {

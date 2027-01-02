@@ -57,7 +57,7 @@ void live_prepare() {}
 WGPUComputePassEncoder live_encode(WGPUCommandEncoder, std::uint32_t, WGPUComputePassEncoder pass) { return pass; }
 void live_submitted() {}
 void live_stats() {}
-void live_report(std::uint64_t) {}
+void live_report(std::uint64_t, std::uint64_t) {}
 std::uint64_t live_clock() { return 0; }
 void live_wgpu_time(bool, std::uint64_t, std::uint64_t, std::uint64_t) {}
 bool g_memlog = false;
