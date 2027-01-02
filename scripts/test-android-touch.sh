@@ -6,7 +6,7 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 out="$(mktemp -d)"
 trap 'rm -r "${out:?}"' EXIT
 src=android/java/org/cttrnx/test
-javac -Xlint:all -d "$out" "$src"/{PadModel,TouchLayout,TouchStick,StickArea,TouchSettings,TiltSense,ShakeSense}.java tests/android/TouchPadTest.java
+javac -Xlint:all -d "$out" "$src"/{PadModel,TouchLayout,TouchStick,StickArea,TouchSettings,TiltSense,ShakeSense,SharedZip}.java tests/android/TouchPadTest.java
 java -cp "$out" org.cttrnx.test.TouchPadTest
 "${CXX:-c++}" -std=c++20 -Ihost tests/android/swipe_turn.cpp -o "$out/swipe"
 "$out/swipe"

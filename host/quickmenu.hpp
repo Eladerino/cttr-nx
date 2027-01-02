@@ -56,6 +56,7 @@ enum class Command {
     touch_edit,     // asks the app to open the pad's layout editor (the menu closes behind it)
     touch_area,     // the same for the area the floating left stick starts in
     share_logs,     // info page (Android): the last runs' logs to the phone's share sheet
+    share_recordings,  // the same page, while the speed log is on: the vector programs the library lacks, for the next one
     save_out,       // info page (Android): a copy of the memory card to a place the player picks
     save_in,        // info page (Android): a memory card file to play on with, from the next start
     // the rest of the pad's settings, in touch_settings::Id's order (host/touch_settings.hpp)
@@ -69,7 +70,7 @@ enum class Command {
     // which button of a controller works each of the PS2 pad's, in keymap::kPadMapKey's order
     pad_cross, pad_circle, pad_square, pad_triangle, pad_l1, pad_r1, pad_l2, pad_r2, pad_l3, pad_r3,
     pad_reset,      // those ten back to how they came (asked once)
-    chip_draw       // PS2_GPU_HW: the graphics chip's own rasterizer draws the shapes, as on the Switch (1x only), from the next start
+    chip_draw       // PS2_GPU_HW: the graphics chip's own rasterizer draws the shapes, as on the Switch, from the next start
 };
 
 // The row's place in touch_settings::kTable, or -1 for a row that is not one of those.

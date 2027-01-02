@@ -1400,6 +1400,15 @@ void note_window(void *native, std::uint32_t width, std::uint32_t height) {
 #endif
 }
 
+const char *draw_programs(bool next) {
+#ifdef PS2_GPU
+    return gpu::draw_programs(next);
+#else
+    (void)next;
+    return nullptr;
+#endif
+}
+
 double gpu_busy_ms() {
 #ifdef PS2_GPU
     return gpu::busy_ms();

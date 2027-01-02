@@ -14,6 +14,7 @@ struct VIn {
     @location(3) st: vec3<f32>,
     @location(4) fog: f32,
     @location(5) si: u32,
+    @location(6) box: vec2<u32>,
 }
 
 struct VOut {
@@ -22,16 +23,22 @@ struct VOut {
     @location(1) st: vec3<f32>,
     @location(2) fog: f32,
     @location(3) @interpolate(flat) si: u32,
+    @location(4) @interpolate(flat) box: vec2<u32>,  // above scale 1: see place_texel
 }
 
 @group(0) @binding(0) var<storage, read> setups: array<u32>;
 @group(0) @binding(1) var<storage, read> decoded: array<u32>;
 @group(0) @binding(2) var<uniform> view: vec4<f32>;  // target width and height in pixels
-@group(0) @binding(3) var<storage, read> vram: array<u32>;  // graphics memory (the render passes never write it; scale 1 only)
+@group(0) @binding(3) var<storage, read> vram: array<u32>;  // graphics memory (the render passes never write it)
 @group(0) @binding(4) var<storage, read> tables: array<u32>;  // the swizzle tables of gs.wgsl
 @group(0) @binding(5) var<storage, read> clut: array<u32>;  // the palettes, 512 entries per slot
 @group(0) @binding(6) var src_tex: texture_2d<f32>;  // the picture another target holds, when a shape's texture IS that picture (setup word 41 bit 0)
 
+@group(0) @binding(7) var own_tex: texture_2d<f32>;  // the picture drawn on as it was before the batch, for a partial frame mask (setup word 41 bit 2)
+
+override SCALE: u32 = 1u;  // samples of a pixel each way; a picture of the card holds them side by side, memory one after the other (gs.wgsl)
+override SHARP: u32 = 0u;  // PS2_SHARP_2D, as in gs.wgsl
+override SUMS16: bool = false;  // fs_sums_in and fs_sums_out: a 16-bit picture
 override ALPHA_ONLY: bool = false;  // the draw that writes only the alpha channel (raw alpha), for shapes that blend with their alpha as the factor
 override PROBE: u32 = 0u;  // PS2_GPU_HW_PROBE (measuring aid, wrong picture): 1 = nearest sampling only
 override DIRECT: bool = false;  // textures are read from graphics memory here instead of from `decoded`
@@ -55,11 +62,13 @@ const CLUT_ENTRIES: u32 = 512u;
 @vertex
 fn vs(v: VIn) -> VOut {
     var o: VOut;
-    o.pos = vec4<f32>((v.pos.x + 0.5) / view.x * 2.0 - 1.0, 1.0 - (v.pos.y + 0.5) / view.y * 2.0, v.z, 1.0);
+    let half = 0.5 / f32(SCALE);  // the chip samples a pixel at its corner, the card in the middle
+    o.pos = vec4<f32>((v.pos.x + half) / view.x * 2.0 - 1.0, 1.0 - (v.pos.y + half) / view.y * 2.0, v.z, 1.0);
     o.col = v.col;
     o.st = v.st;
     o.fog = v.fog;
     o.si = v.si;
+    o.box = v.box;
     return o;
 }
 
@@ -148,20 +157,22 @@ fn axis_y(t: Tex, y: u32) -> Axis {
 }
 
 // the raw texel (palette index, 16-bit colour or 32-bit colour) at one position, no branches, so the four taps of a bilinear sample can be in flight together
+var<private> sample_k: u32 = 0u;  // which sample of its pixel the fragment is (0 at scale 1): memory is read at the same one
 fn raw_axes(t: Tex, ax: Axis, ay: Axis) -> u32 {
     let f = t.tf;
     let n = tables[f.table + ay.lo + ax.lo];
     let nbit = (f.bits >> 10u) & 1u;
     let a = ax.page + ay.page + (n >> nbit);
     let shift = (f.bits >> 11u) + (a & ((f.bits >> 8u) & 3u)) * 8u + (n & nbit) * 4u;
-    return (vram[(a & 0x3FFFFFu) >> 2u] >> shift) & f.mask;
+    return (vram[((a & 0x3FFFFFu) >> 2u) * SCALE * SCALE + sample_k] >> shift) & f.mask;
 }
 
 // A texel of a picture the card holds (hw.cpp: same base address, same width, a format whose texel can be rebuilt from the four channels). The channels are
 // the raw texel as graphics memory would hold it: 32-bit colour as it is; 16-bit colour cut to 5/5/5/1 bits (what the chip stores, so a picture that was
 // blended in 8 bits reads as the chip would read it); then the usual convert() of the texture's own format (24-bit: texture alpha, 16-bit: expand16).
 fn target_raw(t: Tex, x: i32, y: i32) -> u32 {
-    let p = min(vec2<i32>(x, y), vec2<i32>(textureDimensions(src_tex)) - vec2<i32>(1, 1));  // only reached past the edge with PS2_GPU_HW_OVERSHOOT=1
+    let here = vec2<i32>(x, y) * i32(SCALE) + vec2<i32>(i32(sample_k % SCALE), i32(sample_k / SCALE));
+    let p = min(here, vec2<i32>(textureDimensions(src_tex)) - vec2<i32>(1, 1));  // only reached past the edge with PS2_GPU_HW_OVERSHOOT=1
     let c = vec4<u32>(clamp(textureLoad(src_tex, p, 0) * 255.0 + vec4<f32>(0.5), vec4<f32>(0.0), vec4<f32>(255.0)));
     if (t.tpsm == 0x02u || t.tpsm == 0x0Au) {
         return ((c.x >> 3u) & 31u) | (((c.y >> 3u) & 31u) << 5u) | (((c.z >> 3u) & 31u) << 10u) | ((c.w >> 7u) << 15u);
@@ -181,7 +192,7 @@ fn target_raw(t: Tex, x: i32, y: i32) -> u32 {
 
 // edge_mem (setup word 41 bit 1): a texel past the picture's edge is read from graphics memory (the card path made sure memory is current there), not clamped to the edge
 fn target_texel(t: Tex, x: u32, y: u32, edge_mem: bool) -> vec4<f32> {
-    let d = textureDimensions(src_tex);
+    let d = textureDimensions(src_tex) / SCALE;
     if (edge_mem && (x >= d.x || y >= d.y)) {
         return texel_axes(t, axis_x(t, x), axis_y(t, y));
     }
@@ -270,10 +281,96 @@ struct Shaded {
     awrite: f32,
 }
 
-fn shade(in: VOut) -> Shaded {
+// ---- textures above scale 1, the rules of shade_at, sample, sample_upscaled and sample_scaled in gs.wgsl
+var<private> upscaled_source: bool = false;  // the texture is a picture drawn at the scale
+var<private> sharp_sprite: bool = false;
+var<private> rt_copy: bool = false;
+
+// Where a sprite's sample reads its texture: at its own place in the pixel, held inside the pixels the sprite covers, or for a copy of one texel to a pixel at the
+// pixel's corner. `uv` is the coordinate at the sample, `step` what it changes by in a pixel of the console.
+fn place_texel(in: VOut, uv: vec2<f32>, step: vec2<f32>, bilinear: bool, direct: bool) -> vec2<f32> {
+    let n = vec2<u32>(in.pos.xy);
+    let pixel = vec2<f32>(n / SCALE);
+    let p = pixel + vec2<f32>(n % SCALE) / f32(SCALE);
+    let lo = vec2<f32>(vec2<u32>(in.box.x & 0x7FFFu, in.box.y & 0x7FFFu));
+    let hi = vec2<f32>(vec2<u32>((in.box.x >> 15u) & 0x7FFFu, (in.box.y >> 15u) & 0x7FFFu));
+    let ratio = abs(step);
+    let whole = ratio >= vec2<f32>(0.999);
+    sharp_sprite = SHARP != 0u && all(abs(ratio - 1.0) <= vec2<f32>(0.02));
+    rt_copy = direct && all(abs(ratio - 1.0) <= vec2<f32>(0.05)) && !all(whole);
+    var at = p + vec2<f32>(0.5 / f32(SCALE) - 0.5);
+    if (!bilinear || (direct && !upscaled_source)) {
+        at = select(at, pixel, whole);
+    }
+    if (!upscaled_source) {
+        at = clamp(at, lo, hi);
+    }
+    return uv + (at - p) * step;
+}
+
+fn sharpen(f: f32) -> f32 {
+    return clamp((f - 0.5) * f32(SCALE) * 0.5 * f32(SHARP) + 0.5, 0.0, 1.0);
+}
+
+struct Wrap {
+    size: vec2<i32>,
+    mode: vec2<u32>,
+    mn: vec2<u32>,
+    mx: vec2<u32>,
+}
+
+// One sample of the texture by its position in samples.
+fn tap(tex: Tex, w: Wrap, from_target: bool, edge_mem: bool, h: vec2<i32>) -> vec4<f32> {
+    let n = i32(SCALE);
+    let t = vec2<i32>(select(h.x / n, (h.x - n + 1) / n, h.x < 0), select(h.y / n, (h.y - n + 1) / n, h.y < 0));
+    let was = sample_k;
+    sample_k = u32((h.y - t.y * n) * n + h.x - t.x * n);
+    let x = u32(wrap_coord(t.x, w.size.x, w.mode.x, w.mn.x, w.mx.x));
+    let y = u32(wrap_coord(t.y, w.size.y, w.mode.y, w.mn.y, w.mx.y));
+    var c: vec4<f32>;
+    if (from_target) {
+        c = target_texel(tex, x, y, edge_mem);
+    } else {
+        c = texel_axes(tex, axis_x(tex, x), axis_y(tex, y));
+    }
+    sample_k = was;
+    return c;
+}
+
+fn between(tex: Tex, w: Wrap, from_target: bool, edge_mem: bool, uv: vec2<f32>) -> vec4<f32> {
+    let h = vec2<i32>(floor(uv));
+    let fr = uv - vec2<f32>(h);
+    let top = mix(tap(tex, w, from_target, edge_mem, h), tap(tex, w, from_target, edge_mem, h + vec2<i32>(1, 0)), fr.x);
+    let bottom = mix(tap(tex, w, from_target, edge_mem, h + vec2<i32>(0, 1)), tap(tex, w, from_target, edge_mem, h + vec2<i32>(1, 1)), fr.x);
+    return mix(top, bottom, fr.y);
+}
+
+// A copy of a picture at almost one to one: on the picture's own samples, with the console's filter as wide as it is there.
+fn copy_texel(tex: Tex, w: Wrap, from_target: bool, edge_mem: bool, uv: vec2<f32>, bilinear: bool) -> vec4<f32> {
+    let n = i32(SCALE);
+    if (!bilinear) {
+        return tap(tex, w, from_target, edge_mem, vec2<i32>(floor(uv * f32(SCALE))));
+    }
+    let at = uv * f32(SCALE) - 0.5;
+    var acc = vec4<f32>(0.0);
+    for (var my = 1 - n; my < n; my = my + 1) {
+        for (var mx = 1 - n; mx < n; mx = mx + 1) {
+            acc = acc + f32((n - abs(mx)) * (n - abs(my))) * between(tex, w, from_target, edge_mem, at + vec2<f32>(f32(mx), f32(my)));
+        }
+    }
+    return floor(clamp(acc / f32(n * n * n * n) + vec4<f32>(0.5), vec4<f32>(0.0), vec4<f32>(255.0)));
+}
+
+// `dx`, `dy`: how the texture coordinates change from one sample to the next (the entry points take them before anything else: derivatives need that)
+fn shade(in: VOut, dx: vec2<f32>, dy: vec2<f32>) -> Shaded {
     if (DEPTH_ONLY && PROBE == 3u) {  // measuring aid (wrong picture): the depth draw does nothing, so what is left is the cost of the triangles themselves
         var none: Shaded;
         return none;
+    }
+    if (SCALE > 1u) {
+        let n = vec2<u32>(in.pos.xy) % SCALE;
+        sample_k = n.y * SCALE + n.x;
+        upscaled_source = (in.box.y >> 31u) != 0u;
     }
     let b = in.si * STRIDE;
     let flags = setups[b];
@@ -314,9 +411,30 @@ fn shade(in: VOut) -> Shaded {
         let from_target = DIRECT && (setups[b + 41u] & 1u) != 0u;
         let edge_mem = (setups[b + 41u] & 2u) != 0u;
         var t: vec4<f32>;
-        if ((flags & F_BILINEAR) == 0u || PROBE == 1u) {
-            let x = u32(wrap_coord(i32(floor(u)), sw, mu, minu, maxu));
-            let y = u32(wrap_coord(i32(floor(vv)), sh, mv, minv, maxv));
+        let bilinear = (flags & F_BILINEAR) != 0u && PROBE != 1u;
+        if (SCALE > 1u) {
+            if ((in.box.x >> 31u) != 0u) {
+                var step = vec2<f32>(dx.x, dy.y) * f32(SCALE);
+                if ((flags & F_FST) != 0u) {
+                    step = step / 16.0;
+                } else {
+                    step = step / select(in.st.z, 1.0, in.st.z == 0.0) * vec2<f32>(f32(1u << tw), f32(1u << th));
+                }
+                let psm = setups[b + 14u];
+                let placed = place_texel(in, vec2<f32>(u, vv), step, bilinear, psm <= 2u || psm == 0x0Au || psm >= 0x30u);
+                u = placed.x;
+                vv = placed.y;
+            }
+        }
+        let wraps = Wrap(vec2<i32>(sw, sh), vec2<u32>(mu, mv), vec2<u32>(minu, minv), vec2<u32>(maxu, maxv));
+        if (SCALE > 1u && rt_copy) {
+            t = copy_texel(tex, wraps, from_target, edge_mem, vec2<f32>(u, vv), bilinear);
+        } else if (SCALE > 1u && bilinear && upscaled_source) {
+            t = floor(clamp(between(tex, wraps, from_target, edge_mem, vec2<f32>(u, vv) * f32(SCALE) - 0.5) + vec4<f32>(0.5), vec4<f32>(0.0), vec4<f32>(255.0)));
+        } else if (!bilinear) {
+            // a texel's edge often lies exactly on a pixel (a sprite drawn 1:1): the card's interpolation may come out a hair below it
+            let x = u32(wrap_coord(i32(floor(u + 0.0003)), sw, mu, minu, maxu));
+            let y = u32(wrap_coord(i32(floor(vv + 0.0003)), sh, mv, minv, maxv));
             if (from_target) {
                 t = target_texel(tex, x, y, edge_mem);
             } else if (DIRECT) {
@@ -333,8 +451,12 @@ fn shade(in: VOut) -> Shaded {
             let xb = u32(wrap_coord(x0 + 1, sw, mu, minu, maxu));
             let ya = u32(wrap_coord(y0, sh, mv, minv, maxv));
             let yb = u32(wrap_coord(y0 + 1, sh, mv, minv, maxv));
-            let fx = uu - f32(x0);
-            let fy = vf - f32(y0);
+            var fx = uu - f32(x0);
+            var fy = vf - f32(y0);
+            if (SCALE > 1u && sharp_sprite) {
+                fx = sharpen(fx);
+                fy = sharpen(fy);
+            }
             var t00: vec4<f32>;
             var t10: vec4<f32>;
             var t01: vec4<f32>;
@@ -491,12 +613,68 @@ fn shade(in: VOut) -> Shaded {
 @fragment
 fn fs(in: VOut) -> @location(0) vec4<f32> {
     // the output alpha: the card's blend factor when the draw blends with the shape's alpha (the chip counts 0x80 as 1.0), else the alpha itself
-    let s = shade(in);
+    let s = shade(in, dpdx(in.st.xy), dpdy(in.st.xy));
     var out_a = s.alpha;
     if ((setups[in.si * STRIDE + 40u] & 1u) != 0u && !ALPHA_ONLY) {
         out_a = s.factor;
     }
+    if ((setups[in.si * STRIDE + 41u] & 4u) != 0u) {
+        return keep_masked(in, vec4<f32>(s.rgb, out_a));
+    }
     return vec4<f32>(s.rgb, out_a);
+}
+
+// A frame mask that splits a channel: the new bits where it is clear, the picture's old ones where it is set (write_frame of gs.wgsl; a 16-bit picture keeps the
+// top 5 bits of a colour and the top one of alpha).
+fn keep_masked(in: VOut, c: vec4<f32>) -> vec4<f32> {
+    let b = in.si * STRIDE;
+    let m = setups[b + 4u];
+    let fpsm = setups[b + 3u];
+    var mask = vec4<u32>(m & 0xFFu, (m >> 8u) & 0xFFu, (m >> 16u) & 0xFFu, m >> 24u);
+    var keep = vec4<u32>(255u);
+    if (fpsm == 0x02u || fpsm == 0x0Au) {
+        keep = vec4<u32>(0xF8u, 0xF8u, 0xF8u, 0x80u);
+    }
+    let new8 = vec4<u32>(clamp(c * 255.0 + vec4<f32>(0.5), vec4<f32>(0.0), vec4<f32>(255.0)));
+    let old8 = vec4<u32>(clamp(textureLoad(own_tex, vec2<i32>(in.pos.xy), 0) * 255.0 + vec4<f32>(0.5), vec4<f32>(0.0), vec4<f32>(255.0)));
+    return vec4<f32>(((new8 & ~mask) | (old8 & mask)) & keep) / 255.0;
+}
+
+// ---- Cd + (Cs * C >> 7) and Cd + (-Cs * C >> 7) with the clamp off. The chip keeps the low 8 bits of each step, and a sum modulo 256 does not depend on the order.
+// So the colours go into a picture of half floats (fs_sums_in), the card's blender adds every shape's term (fs_wrap), and fs_sums_out writes the sums back modulo 256. A 16-bit
+// picture holds its colours in steps of 8, and (8 d + v) >> 3 = d + (v >> 3), so there everything is counted in steps, modulo 32. Alpha: the last shape's own.
+@fragment
+fn fs_wrap(in: VOut) -> @location(0) vec4<f32> {
+    let s = shade(in, dpdx(in.st.xy), dpdy(in.st.xy));
+    let b = in.si * STRIDE;
+    let modes = setups[b + 7u];
+    let a = i32(s.alpha * 255.0 + 0.5);
+    let c = select(a, i32(setups[b + 9u]), ((modes >> 16u) & 3u) == 2u);
+    var v = vec3<i32>(s.rgb * 255.0 + vec3<f32>(0.5)) * c;
+    if (((modes >> 12u) & 3u) == 2u) {
+        v = -v;
+    }
+    v = v >> vec3<u32>(7u);
+    let fpsm = setups[b + 3u];
+    if (fpsm == 0x02u || fpsm == 0x0Au) {
+        v = (v >> vec3<u32>(3u)) & vec3<i32>(31);
+    } else {
+        v = v & vec3<i32>(255);
+    }
+    return vec4<f32>(vec3<f32>(v), f32(a));
+}
+
+@fragment
+fn fs_sums_in(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    let c = floor(textureLoad(src_tex, vec2<i32>(pos.xy), 0) * 255.0 + vec4<f32>(0.5));
+    return vec4<f32>(select(c.rgb, floor(c.rgb / 8.0), SUMS16), c.a);
+}
+
+@fragment
+fn fs_sums_out(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    let t = vec4<u32>(textureLoad(src_tex, vec2<i32>(pos.xy), 0) + vec4<f32>(0.5));
+    let c = select(t.rgb & vec3<u32>(255u), (t.rgb & vec3<u32>(31u)) << vec3<u32>(3u), SUMS16);
+    return vec4<f32>(vec3<f32>(c), f32(t.a & 255u)) / 255.0;
 }
 
 //DUAL_BEGIN
@@ -510,7 +688,7 @@ struct DualOut {
 
 @fragment
 fn fs_dual(in: VOut) -> DualOut {
-    let s = shade(in);
+    let s = shade(in, dpdx(in.st.xy), dpdy(in.st.xy));
     var o: DualOut;
     o.c = vec4<f32>(s.rgb, s.alpha);
     o.f = vec4<f32>(s.factor, s.factor, s.factor, s.awrite);
@@ -532,7 +710,9 @@ fn fs_load_z(@builtin(position) pos: vec4<f32>) -> @builtin(frag_depth) f32 {
     let b = u32(view.z + 0.5) * STRIDE;
     var t: Tex;
     t.tf = Fmt(setups[b + 35u], setups[b + 36u], setups[b + 37u], setups[b + 38u], setups[b + 39u]);
-    let raw = raw_axes(t, axis_x(t, u32(pos.x)), axis_y(t, u32(pos.y)));
+    let at = vec2<u32>(pos.xy);
+    sample_k = (at.y % SCALE) * SCALE + at.x % SCALE;
+    let raw = raw_axes(t, axis_x(t, at.x / SCALE), axis_y(t, at.y / SCALE));
     if (setups[b + 6u] == 0x30u) {
         return f32(raw) / 4294967296.0;  // the low bits of large depths are rounded
     }

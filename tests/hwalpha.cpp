@@ -62,6 +62,8 @@ struct Cfg {
     int snap = 0;  // coordinates: 0 sixteenths of a pixel, 1 whole pixels, 2 half pixels (the edge cases of the coverage rule)
     int alpha_max = 0x80;  // vertex alpha range
     int ta0 = 0, ta1 = 0x80, aem = 0;
+    std::uint64_t region = 0;  // CLAMP's minu, maxu, minv, maxv (10 bits each), for the region wrap modes
+    int feed = 0;  // the texture is a picture drawn just before: 1 another one (drawn at page 8), 2 the frame itself
 };
 
 struct Stat {
@@ -144,7 +146,8 @@ void set_state(const Cfg &c) {
              ((c.zte ? 1ull : 0ull) << 16) | (static_cast<std::uint64_t>(c.ztst) << 17);
     x.tex0 = kTbp | (1ull << 14) | (static_cast<std::uint64_t>(c.tpsm) << 20) | (5ull << 26) | (5ull << 30) | ((c.tcc ? 1ull : 0ull) << 34) | (static_cast<std::uint64_t>(c.tfx) << 35) |
              (static_cast<std::uint64_t>(kCbp) << 37);
-    x.clamp = static_cast<std::uint64_t>(c.wms) | (static_cast<std::uint64_t>(c.wmt) << 2);
+    x.clamp = static_cast<std::uint64_t>(c.wms) | (static_cast<std::uint64_t>(c.wmt) << 2) | (c.region << 4);
+    if (c.feed) x.tex0 = (c.feed == 1 ? 8ull * 32 : kFbp * 32) | (1ull << 14) | (static_cast<std::uint64_t>(c.fpsm) << 20) | (6ull << 26) | (6ull << 30) | ((c.tcc ? 1ull : 0ull) << 34) | (static_cast<std::uint64_t>(c.tfx) << 35);
     x.tex1 = c.linear ? (1ull << 5) | (1ull << 6) : 0;
     x.alpha = static_cast<std::uint64_t>(c.ba) | (static_cast<std::uint64_t>(c.bb) << 2) | (static_cast<std::uint64_t>(c.bc) << 4) | (static_cast<std::uint64_t>(c.bd) << 6) |
               (static_cast<std::uint64_t>(c.fix) << 32);
@@ -211,6 +214,19 @@ void draw_case(const Cfg &c) {
         g_clear_rgba = v[1].r | (static_cast<std::uint32_t>(v[1].g) << 8) | (static_cast<std::uint32_t>(v[1].b) << 16) | (static_cast<std::uint32_t>(v[1].a) << 24);
         gpu::draw(g_s, v, 2);
     }
+    if (c.feed) {  // a picture to read: triangles over the clear (2), or over a clear of a picture at page 8 (1)
+        Cfg k;
+        k.fpsm = c.fpsm, k.tme = false, k.zte = false, k.prim = 6;
+        for (int n = 0; n < 9; ++n) {
+            if (n == 1) k.prim = 3;
+            set_state(k);
+            if (c.feed == 1) g_s.ctx[0].frame = (g_s.ctx[0].frame & ~0x1FFull) | 8;
+            Vertex v[3];
+            for (int i = 0; i < 3; ++i) v[i] = make_vertex(k, static_cast<int>(rnd(0, 64 * 16)), static_cast<int>(rnd(0, 64 * 16)), 0, false, nullptr);
+            if (!n) v[0] = make_vertex(k, 0, 0, 0, false, nullptr), v[1] = make_vertex(k, kSize * 16, kSize * 16, 0, false, nullptr);
+            if (n || c.feed == 1) gpu::draw(g_s, v, n ? 3 : 2);
+        }
+    }
     State &s = g_s;
     set_state(c);
     if (c.tme && (c.tpsm == 0x13 || c.tpsm == 0x14)) gpu::load_clut(s.ctx[0].tex0, s.texclut);
@@ -254,7 +270,41 @@ void draw_case(const Cfg &c) {
 
 int g_dump = 0;
 
+// ---- --painter FILE and --against FILE: the running game's card path instead of the replay. The first run draws every frame with the painter and keeps the frame buffer's and the
+// depth buffer's memory; the second draws the same frames with the card path live and compares. Both read PS2_SCALE, and every sample of a pixel is compared.
+std::FILE *g_live_out = nullptr, *g_live_in = nullptr;
+std::uint64_t g_live_card = 0, g_live_shapes = 0;
+
 // Fold one frame's comparison into `st`.
+void compare(const Cfg &c, Stat &st);
+void compare_live(const Cfg &c, Stat &st) {
+    std::vector<std::uint32_t> vram, clut;
+    std::uint32_t scale = 1;
+    gpu::read_state(vram, scale, clut);
+    constexpr std::size_t kKept = 4 * 2048;  // the first four pages
+    vram.resize(kKept * scale * scale);
+    if (g_live_out) {
+        std::fwrite(vram.data(), 4, vram.size(), g_live_out);
+        ++st.cases;
+        return;
+    }
+    std::vector<std::uint32_t> want(vram.size());
+    if (std::fread(want.data(), 4, want.size(), g_live_in) != want.size()) {
+        std::fprintf(stderr, "the painter's file ends early\n");
+        std::_Exit(2);
+    }
+    hw::DiffResult &R = hw::diff_result();
+    const std::uint32_t n = scale * scale;
+    for (std::uint32_t k = 0; k < n; ++k) {
+        R = hw::DiffResult{};
+        R.valid = true;
+        R.painter.assign(kMemorySize / 4, 0), R.card.assign(kMemorySize / 4, 0);
+        for (std::size_t w = 0; w < kKept; ++w) R.painter[w] = want[w * n + k], R.card[w] = vram[w * n + k];
+        R.before = R.painter;
+        compare(c, st);
+    }
+}
+
 void compare(const Cfg &c, Stat &st) {
     hw::DiffResult &R = hw::diff_result();
     ++st.cases;
@@ -444,6 +494,41 @@ std::vector<Row> make_rows() {
     for (int cl = 0; cl < 2; ++cl)
         for (int bl = 0; bl < 2; ++bl)
             add("clamp", std::string(cl ? "clamp" : "wrap") + (bl ? " with blend" : " plain"), [=](Cfg &c) { c.colclamp = cl, c.abe = bl, c.ba = 0, c.bb = 2, c.bc = 0, c.bd = 1; });
+    // ---- what only the running game's card path takes (--painter / --against; the replay leaves the first two to the painter)
+    for (int fp : {0, 2})
+        for (int prim : {3, 6})
+            for (int sub = 0; sub < 2; ++sub)
+                for (int fac : {0, 2})
+                    for (int tme = 0; tme < 2; ++tme)
+                        add("live-wrap", std::string(fp ? "CT16 " : "CT32 ") + (prim == 3 ? "triangles" : "sprites") + (sub ? " (0-Cs)*" : " (Cs-0)*") + kFac[fac] + "+Cd" + (tme ? " textured" : ""), [=](Cfg &c) {
+                            c.fpsm = fp, c.prim = prim, c.tme = tme, c.colclamp = false, c.abe = true, c.ba = sub ? 2 : 0, c.bb = sub ? 0 : 2, c.bc = fac, c.bd = 1, c.zmsk = true, c.shapes = fp ? 24 : 7;
+                            c.alpha_max = 0xFF;
+                        }, [](Cfg &c) { c.fix = static_cast<int>(rnd(1, 0xFF)); });
+    for (int fp = 0; fp < 3; ++fp)
+        for (int feed = 0; feed < 3; ++feed)
+            add("live-mask", std::string(fp == 0 ? "CT32" : fp == 1 ? "CT24" : "CT16") + " random mask, one shape" + (feed == 1 ? ", texture another picture" : feed ? ", texture the frame" : ""), [=](Cfg &c) {
+                c.fpsm = fp, c.shapes = 1, c.prim = feed ? 6 : 3, c.feed = feed, c.one_to_one = feed != 0, c.zte = !feed;
+            }, [](Cfg &c) { c.fbmask = rnd(0x10000) | rnd(0x10000) << 16; });
+    for (int fp : {0, 2})
+        add("live-mask", std::string(fp ? "CT16" : "CT32") + " random mask, six sprites", [=](Cfg &c) { c.fpsm = fp, c.shapes = 6, c.prim = 6, c.one_to_one = true; }, [](Cfg &c) { c.fbmask = rnd(0x10000) | rnd(0x10000) << 16; });
+    for (int fp : {0, 2})
+        for (int feed : {1, 2})
+            for (int lin = 0; lin < 2; ++lin)
+                for (int one = 0; one < 2; ++one)
+                    add("live-feed", std::string(fp ? "CT16" : "CT32") + (feed == 1 ? " another picture" : " the frame") + (one ? " 1:1" : " stretched") + (lin ? " bilinear" : " nearest"), [=](Cfg &c) {
+                        c.fpsm = fp, c.shapes = 1, c.prim = 6, c.feed = feed, c.linear = lin, c.one_to_one = one, c.tfx = 1, c.zte = false;
+                    });
+    for (int wm : {2, 3})
+        for (int lin = 0; lin < 2; ++lin)
+            for (int past = 0; past < 2; ++past)
+                add("live-region", std::string(wm == 2 ? "region clamp" : "region repeat") + (past ? " past the size" : "") + (lin ? " bilinear" : " nearest"), [=](Cfg &c) { c.wms = c.wmt = wm, c.linear = lin; }, [=](Cfg &c) {
+                    std::uint64_t lo[2], hi[2];
+                    for (int i = 0; i < 2; ++i) {
+                        if (wm == 2) lo[i] = static_cast<std::uint64_t>(rnd(0, 16)), hi[i] = static_cast<std::uint64_t>(rnd(17, past ? 60 : 31));
+                        else lo[i] = past ? 15 : 7, hi[i] = static_cast<std::uint64_t>(rnd(4)) * (past ? 16 : 8);
+                    }
+                    c.region = lo[0] | hi[0] << 10 | lo[1] << 20 | hi[1] << 30;
+                });
     // FBA and shapes
     for (int f = 0; f < 2; ++f) add("fba", f ? "FBA on" : "FBA off", [=](Cfg &c) { c.fba = f; });
     for (int prim : {3, 6})
@@ -498,6 +583,16 @@ int main(int argc, char **argv) {
         else if (a == "--alpha" && i + 1 < argc) g_alpha_force = std::atoi(argv[++i]);
         else if (a == "--shapes" && i + 1 < argc) g_shapes_override = std::atoi(argv[++i]);
         else if (a == "--dump" && i + 1 < argc) g_dump = std::atoi(argv[++i]);
+        else if ((a == "--painter" || a == "--against") && i + 1 < argc) {
+            (a == "--painter" ? g_live_out : g_live_in) = std::fopen(argv[++i], a == "--painter" ? "wb" : "rb");
+            if (!g_live_out && !g_live_in) return 2;
+            setenv("PS2_GPU_HW", g_live_out ? "0" : "1", 1);
+            setenv("PS2_GPU_HW_SWITCH_MIN", "0", 0);
+            setenv("PS2_GPU_HW_ASYNC", "0", 0);  // no shape may go to the painter because its pipeline is still being made
+            setenv("PS2_GPU_BENCH", "", 1);
+            setenv("PS2_GPU_HW_MATCH", "0", 1);
+            setenv("PS2_GPU_HW_DIFF", "0", 1);
+        }
         else if (a == "--eager") setenv("PS2_GPU_HW_EAGER", "1", 1);
         else if (a == "--lazy") setenv("PS2_GPU_HW_EAGER", "0", 1);
         else {
@@ -536,8 +631,10 @@ int main(int argc, char **argv) {
             if (g_csv) c.prim = 6, c.iip = false, c.tme = false, c.shapes = 1;
             hw::diff_result() = hw::DiffResult{};
             draw_case(c);
-            compare(c, st);
+            if (g_live_out || g_live_in) compare_live(c, st);
+            else compare(c, st);
         }
+        if (g_live_out) continue;
         std::string why;
         for (const auto &[k, v] : st.why) why += (why.empty() ? "" : ", ") + k + " " + std::to_string(v);
         std::printf("| %s | %s | %llu | %s | %llu | %s | %s | %s | %s | %d | %s | %s | %llu (%llu) |%s\n", row.cfg.family.c_str(), row.cfg.row.c_str(),
@@ -557,5 +654,7 @@ int main(int argc, char **argv) {
     std::printf("| all | %llu | %s | %llu | %s | %s | %s | %s | %s | %s |\n", static_cast<unsigned long long>(total.cases), pct(total.shapes_card, total.shapes).c_str(),
                 static_cast<unsigned long long>(total.touched), pct(total.exact, total.touched).c_str(), pct(total.d1, total.touched).c_str(), pct(total.d8, total.touched).c_str(),
                 pct(total.bad, total.touched).c_str(), pct(total.a_exact, total.a_touched).c_str(), zs(total).c_str());
+    if (g_live_out) std::fclose(g_live_out);
+    if (g_live_in) gpu::stats();  // prints what the card drew and what the painter kept
     return 0;
 }

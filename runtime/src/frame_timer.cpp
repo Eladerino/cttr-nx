@@ -230,8 +230,9 @@ void refresh() {
     static double chip_seen = 0;
     const double chip_ms = ps2::gpu_busy_ms(), chip_now = (chip_ms - chip_seen) / n;
     chip_seen = chip_ms;
-    char chip[64] = "";
-    if (chip_now > 0) std::snprintf(chip, sizeof chip, ", graphics chip busy %.2f ms", chip_now);
+    char chip[96] = "";
+    const char *const programs = ps2::draw_programs(true);  // with PS2_RASTER_TWO=ab the next block is drawn by the next ones
+    if (chip_now > 0) std::snprintf(chip, sizeof chip, ", graphics chip busy %.2f ms%s%s", chip_now, programs ? ", drawn by: " : "", programs ? programs : "");
     const double seconds = wall_ms / 1000.0;
     std::fprintf(stderr, "[timer] frame %llu: %.1f refreshes/s (%.0f%% speed), %.1f new pictures/s, %.1f shown/s; the game's own code keeps the console %.0f%% busy; busiest thread: %s, %.0f%% working\n",
                  static_cast<unsigned long long>(frames_run()), n / seconds, 100.0 * n / seconds / (g_options.pal ? 50.0 : 60.0), static_cast<double>(counts[kNewPictures]) / seconds,

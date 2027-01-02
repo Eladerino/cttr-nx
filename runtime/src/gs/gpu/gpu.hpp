@@ -49,6 +49,8 @@ bool has_surface();
 bool present(const DisplaySource &src);
 double busy_ms();            // what the chip worked since the start, where it can say so
 std::uint64_t repeats_left_out();  // refreshes present() did not hand over, because the screen had their picture (repeat.hpp)
+void gather_uploads(bool on);  // on as it comes; off, uploads and palette loads reach the chip in the order they came (tests/raster_two.cpp)
+const char *draw_programs(bool next);  // the set of draw programs in use (PS2_RASTER_TWO), null when there is only one; `next`: a block of the speed log has ended
 std::uint32_t scale();       // the resolution painted at: PS2_SCALE, or less when the graphics chip cannot hold that
 std::uint32_t scale_limit(); // the largest it can hold (4 until init() has asked it)
 void stats();

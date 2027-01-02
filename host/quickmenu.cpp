@@ -1004,6 +1004,7 @@ constexpr Entry kCheatsPage[] = {{Command::none, "WARNINGS", "ADVERTENCIAS", "",
     {Command::session, nullptr, nullptr, "", 0},
     {Command::share_logs, nullptr, nullptr, "", 0},
     {Command::speed_log, nullptr, nullptr, "", 0},
+    {Command::share_recordings, nullptr, nullptr, "", 0},
     {Command::none, "YOUR SAVE", "TU PARTIDA", "", 0},
     {Command::save_out, nullptr, nullptr, "", 0},
     {Command::save_in, nullptr, nullptr, "", 0},
@@ -1057,6 +1058,7 @@ std::vector<Entry> page_rows(int page, const Values &v) {
         // rows that do nothing the way the pad is set now stay out of the way
         if ((e.cmd == Command::touch_follow || e.cmd == Command::touch_hide || e.cmd == Command::touch_area) && v.touch_more[touch_settings::kStick] != 0) continue;
         if (e.cmd == Command::touch_swipe_speed && v.touch_right != 0) continue;
+        if (e.cmd == Command::share_recordings && !v.speed_log_on) continue;
         if (e.cmd == Command::touch_gas && v.touch_more[touch_settings::kRace] == 0) continue;
         if (e.cmd == Command::restart && !v.restart_wanted) continue;
         if (kAndroid && for_testing(e.cmd) && !v.testing && testing_as_it_came(v)) continue;
@@ -1162,6 +1164,7 @@ std::string entry_label(Command c, const Values &v, bool quit_armed) {
     case Command::touch_edit: return tr("Edit layout", "Editar disposición");
     case Command::touch_area: return tr("Stick area", "Zona del stick");
     case Command::share_logs: return tr("Share logs", "Compartir registros");
+    case Command::share_recordings: return tr("Share recordings", "Compartir grabaciones");
     case Command::save_out: return tr("Copy save out", "Sacar copia de la partida");
     case Command::save_in: return tr("Bring a save in", "Traer una partida");
     case Command::touch_size: return tr("Button size", "Tamaño de botones");
@@ -1377,7 +1380,7 @@ std::string help_text(Command c) {
     case Command::touch_reset: return tr("Puts every row of this page back to how it came, and every on-screen button back in its place. It asks once more before it does.", "Devuelve cada opción de esta página a como vino, y cada botón en pantalla a su sitio. Pregunta una vez antes de hacerlo.");
     case Command::pad_reset: return tr("Puts the ten buttons above back to how they came: each where a PlayStation pad has it.", "Devuelve los diez botones de arriba a como vinieron: cada uno donde lo tiene un mando de PlayStation.");
     case Command::speed_log: return tr("Writes down where each moment of the game's work goes, to find what holds it back. Turn it on, restart, play for a few minutes, then Share logs. It costs next to nothing.", "Anota en qué se va cada momento del trabajo del juego, para ver qué lo frena. Actívalo, reinicia, juega unos minutos y luego Compartir registros. Apenas cuesta nada.");
-    case Command::chip_draw: return tr("The graphics chip draws the game's shapes with its own hardware, as the Switch version does, and a program paints only what that can't. New here, and at 1x only: at a higher resolution it stays out. It changes when the game starts again.", "El chip gráfico dibuja las formas del juego con su propio hardware, como la versión de Switch, y un programa pinta solo lo que eso no puede. Es nuevo aquí y solo a 1x: con más resolución no actúa. Cambia cuando el juego se inicia otra vez.");
+    case Command::chip_draw: return tr("The graphics chip draws the game's shapes with its own hardware, as the Switch version does, and a program paints only what that can't. New here, and meant for 2x and up, where it should help the most. It changes when the game starts again.", "El chip gráfico dibuja las formas del juego con su propio hardware, como la versión de Switch, y un programa pinta solo lo que eso no puede. Es nuevo aquí y pensado para 2x o más, donde más debería ayudar. Cambia cuando el juego se inicia otra vez.");
     case Command::picture_fill: return tr("Whole shows all of it, with bars where your screen is wider. Stretch pulls it to the edges. Cut to fill keeps its shape and loses a little at the top and bottom. Applies at once.", "Entera la muestra toda, con barras donde tu pantalla es más ancha. Estirar la lleva a los bordes. Recortar mantiene su forma y pierde un poco arriba y abajo. Se aplica al momento.");
     case Command::touch_reach: return tr("How far your thumb travels for a full push. Short turns with a small move, Long is easier to steer finely with.", "Cuánto se mueve el pulgar para un empuje completo. Corto gira con poco, Largo permite girar más fino.");
     case Command::touch_dead: return tr("How far the thumb may rest from the middle before the stick moves. Raise it if the car pulls to one side.", "Cuánto puede descansar el pulgar fuera del centro antes de que el stick se mueva. Súbela si el coche se va a un lado.");
@@ -1429,6 +1432,7 @@ std::string help_text(Command c) {
     case Command::touch_opacity: return tr("How solid the on-screen pad is drawn. Lower lets more of the game show through it. Applies at once.", "Cuán sólido se dibuja el mando en pantalla. Más bajo deja ver más el juego a través de él. Se aplica al momento.");
     case Command::touch_edit: return tr("Move and size the on-screen buttons. The menu closes and the pad's own tools open over the game; Done there brings the game back.", "Mueve y ajusta los botones en pantalla. El menú se cierra y se abren las herramientas del mando sobre el juego; Hecho ahí devuelve el juego.");
     case Command::share_logs: return tr("Packs the logs of the last three runs and opens the phone's share sheet. They hold what the game did, nothing of the game itself.", "Reúne los registros de las tres últimas partidas y abre el menú de compartir del teléfono. Dicen qué hizo el juego, nada del juego en sí.");
+    case Command::share_recordings: return tr("Packs the parts of the game this build still runs the slow way, so the next one can run them fast. They are pieces of your game: send them only to your own computer.", "Reúne las partes del juego que esta versión aún ejecuta de forma lenta, para que la próxima las ejecute rápido. Son trozos de tu juego: envíalas solo a tu propio ordenador.");
     case Command::save_out: return tr("Copies your memory card to a file where you choose. CTTR on Switch and PC reads the same file, and so does PCSX2.", "Copia tu tarjeta de memoria a un archivo donde elijas. CTTR en Switch y PC lee el mismo archivo, y PCSX2 también.");
     case Command::save_in: return tr("Picks a memory card file (.ps2) to play on with, from the next start. The card you have now is kept beside it.", "Elige un archivo de tarjeta de memoria (.ps2) para seguir con él desde el próximo inicio. La tarjeta actual se guarda al lado.");
     case Command::touch_area: return tr("Choose how much of the screen the left stick can start in. The menu closes; drag the sides of the box, then Done.", "Elige en qué parte de la pantalla puede empezar el stick izquierdo. El menú se cierra; arrastra los lados del cuadro y luego Hecho.");

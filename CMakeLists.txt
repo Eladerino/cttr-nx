@@ -250,6 +250,13 @@ if(NOT EMSCRIPTEN)
     endif()
 endif()
 
+# The draw programs for a phone's graphics chip (PS2_RASTER_TWO) paint the same pictures: ninja ps2rastertwotest, then `PS2_SCALE=2 ./ps2rastertwotest`
+if(NOT EMSCRIPTEN)
+    add_executable(ps2rastertwotest EXCLUDE_FROM_ALL tests/raster_two.cpp)
+    target_include_directories(ps2rastertwotest PRIVATE runtime/src)
+    target_link_libraries(ps2rastertwotest PRIVATE ps2runtime)
+endif()
+
 # Differential test of the experimental card path (hwdraw.cpp) against the painter: ninja ps2hwalpha. Links the runtime (the draw path is the game's own).
 if(NOT EMSCRIPTEN AND EXISTS "${PS2_WGPU_DIR}/lib/libwgpu_native.a")
     add_executable(ps2hwalpha EXCLUDE_FROM_ALL tests/hwalpha.cpp)

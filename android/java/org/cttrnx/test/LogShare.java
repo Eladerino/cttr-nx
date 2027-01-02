@@ -18,66 +18,46 @@ import android.provider.OpenableColumns;
 import android.widget.Toast;
 
 import java.io.File;
-import java.io.FileInputStream;
 import java.io.FileNotFoundException;
-import java.io.FileOutputStream;
 import java.io.IOException;
-import java.io.InputStream;
-import java.util.zip.ZipEntry;
-import java.util.zip.ZipOutputStream;
 
 /**
- * Share logs: the last three runs' logs in one zip, for the phone's share sheet. The provider answers for that one file and nothing
- * else, is not exported, and a share lets the receiver read only what it was handed.
+ * Two zips for the phone's share sheet: the last three runs' logs, and the vector programs the runner recorded for the next library.
+ * They are apart because the recordings are pieces of the game and the logs are not (SharedZip.java says what goes in). The provider
+ * answers for those two files and nothing else, is not exported, and a share lets the receiver read only what it was handed.
  */
 public final class LogShare extends ContentProvider {
-    private static final String NAME = "cttr-logs.zip";
-    private static final String[] LOGS = {"stderr.log", "stdout.log", "stderr.1.log", "stdout.1.log", "stderr.2.log", "stdout.2.log"};
-    private static final long FILE_MOST = 8 << 20;  // the end of a log that ran away
+    private static final String LOGS = "cttr-logs.zip", RECORDINGS = "cttr-recordings.zip";
 
-    static void share(Activity activity) {
+    static void share(Activity activity) { share(activity, LOGS, "Share logs", "No logs yet"); }
+
+    static void shareRecordings(Activity activity) { share(activity, RECORDINGS, "Share recordings", "Nothing new was recorded"); }
+
+    private static void share(Activity activity, String name, String title, String none) {
         try {
-            if (!pack(activity)) {
-                Toast.makeText(activity, "No logs yet", Toast.LENGTH_SHORT).show();
+            File base = activity.getExternalFilesDir(null);
+            if (base == null) base = activity.getFilesDir();
+            final File zip = zip(activity, name);
+            if (name.equals(LOGS) ? !SharedZip.logs(base, zip) : SharedZip.recordings(base, zip) == 0) {
+                Toast.makeText(activity, none, Toast.LENGTH_SHORT).show();
                 return;
             }
-            final Uri uri = new Uri.Builder().scheme("content").authority(activity.getPackageName() + ".logs").appendPath(NAME).build();
+            final Uri uri = new Uri.Builder().scheme("content").authority(activity.getPackageName() + ".logs").appendPath(name).build();
             final Intent send = new Intent(Intent.ACTION_SEND).setType("application/zip")
                 .putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-            send.setClipData(ClipData.newRawUri("logs", uri));
-            activity.startActivity(Intent.createChooser(send, "Share logs"));
+            send.setClipData(ClipData.newRawUri(title, uri));
+            activity.startActivity(Intent.createChooser(send, title));
         } catch (IOException | ActivityNotFoundException e) {
-            Toast.makeText(activity, "Could not share the logs: " + e.getMessage(), Toast.LENGTH_LONG).show();
+            Toast.makeText(activity, title + ": " + e.getMessage(), Toast.LENGTH_LONG).show();
         }
     }
 
-    private static File zip(Context context) { return new File(context.getCacheDir(), NAME); }
+    private static File zip(Context context, String name) { return new File(context.getCacheDir(), name); }
 
-    /** Only the files named above: nothing of the game's goes along. */
-    private static boolean pack(Context context) throws IOException {
-        File base = context.getExternalFilesDir(null);
-        if (base == null) base = context.getFilesDir();
-        boolean any = false;
-        try (ZipOutputStream out = new ZipOutputStream(new FileOutputStream(zip(context)))) {
-            final byte[] buffer = new byte[64 << 10];
-            for (String name : LOGS) {
-                final File file = new File(base, name);
-                if (!file.isFile() || file.length() == 0) continue;
-                out.putNextEntry(new ZipEntry(name));
-                try (InputStream in = new FileInputStream(file)) {
-                    long over = file.length() - FILE_MOST;
-                    while (over > 0) {
-                        final long skipped = in.skip(over);
-                        if (skipped <= 0) break;
-                        over -= skipped;
-                    }
-                    for (int n; (n = in.read(buffer)) > 0;) out.write(buffer, 0, n);
-                }
-                out.closeEntry();
-                any = true;
-            }
-        }
-        return any;
+    /** The one of the two that `uri` asks for, or null. */
+    private static String asked(Uri uri) {
+        final String name = uri.getLastPathSegment();
+        return LOGS.equals(name) ? LOGS : RECORDINGS.equals(name) ? RECORDINGS : null;
     }
 
     @Override
@@ -86,15 +66,17 @@ public final class LogShare extends ContentProvider {
     @Override
     public ParcelFileDescriptor openFile(Uri uri, String mode) throws FileNotFoundException {
         final Context context = getContext();
-        if (context == null || !"r".equals(mode) || !NAME.equals(uri.getLastPathSegment())) throw new FileNotFoundException(String.valueOf(uri));
-        return ParcelFileDescriptor.open(zip(context), ParcelFileDescriptor.MODE_READ_ONLY);
+        final String name = asked(uri);
+        if (context == null || !"r".equals(mode) || name == null) throw new FileNotFoundException(String.valueOf(uri));
+        return ParcelFileDescriptor.open(zip(context, name), ParcelFileDescriptor.MODE_READ_ONLY);
     }
 
     /** The name and size, which share targets ask for. */
     @Override
     public Cursor query(Uri uri, String[] columns, String where, String[] args, String order) {
         final MatrixCursor c = new MatrixCursor(new String[] {OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE});
-        if (getContext() != null) c.addRow(new Object[] {NAME, zip(getContext()).length()});
+        final String name = asked(uri);
+        if (getContext() != null && name != null) c.addRow(new Object[] {name, zip(getContext(), name).length()});
         return c;
     }
 

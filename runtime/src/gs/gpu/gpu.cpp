@@ -28,6 +28,7 @@
 #include <cstring>
 #include <ctime>
 #include <deque>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -237,6 +238,23 @@ std::mutex g_raster_mip_lock;
 WGPUComputePipeline g_raster_once = nullptr, g_raster_lite = nullptr;  // the cut-down draw programs (ONCE, and ONCE with LITE, in gs.wgsl)
 std::atomic<bool> g_raster_cut_ready{false};
 std::thread *g_raster_cut_thread = nullptr;  // never destroyed either
+// The draw programs of the second text (two_shader): their own layout, in which all but graphics memory is read only, and their own group.
+// PS2_RASTER_TWO: 0 the programs above, 1 the same way of drawing with plain memory, 2 raster_two (gs.wgsl), 3 raster_two with the records read
+// four words at a time, and raster with them for what needs shared words; ab: one after the other, a block of the speed log each, and the log
+// says which; 23: 2 and 3 in turns.
+WGPUBindGroupLayout g_two_layout = nullptr;
+WGPUPipelineLayout g_two_pipeline_layout = nullptr;
+WGPUBindGroup g_two_group = nullptr;
+constexpr int kTwoKinds = 4;                  // PS2_RASTER_TWO=0 to 3
+constexpr const char *kTwoNames[kTwoKinds] = {"cut-down", "plain memory", "two passes", "short reads"};
+WGPUComputePipeline g_two_raster[kTwoKinds][2] = {};  // [PS2_RASTER_TWO][ONCE alone, with LITE]
+WGPUComputePipeline g_fours_raster[2] = {};   // PS2_RASTER_TWO=3, the batches without ONCE: [the whole program, with LITE]
+std::atomic<int> g_two{0};                    // the one asked for
+int g_two_first = 0;                          // where the turns start again
+int g_two_now = 0;                            // the one of this submit
+std::atomic<bool> g_two_turns{false};
+std::atomic<unsigned> g_errors{0};            // what the graphics library complained about so far (on_error)
+unsigned g_two_errors = 0;                    // the count before the second set was made
 #endif  // !PS2_DEKO
 
 struct Command {
@@ -280,6 +298,10 @@ WGPUComputePipeline pipeline_of(const Command &c) {
         // PS2_RASTER_LITE: 0 the plain program for every batch, else the most cut-down one that fits (the Switch's setting of the same name).
         // They are built in the background; until then the plain one draws the same picture.
         if (!g_raster_cut_ready.load(std::memory_order_acquire)) return g_pipelines[kRaster];
+        if (g_two_now && c.once)
+            if (WGPUComputePipeline two = g_two_raster[g_two_now][c.tc]) return two;
+        if (g_two_now == 3 && !c.once)
+            if (WGPUComputePipeline fours = g_fours_raster[c.lite]) return fours;
         if (c.tc && g_raster_lite) return g_raster_lite;
         if (c.once && g_raster_once) return g_raster_once;
         return g_pipelines[kRaster];
@@ -294,6 +316,113 @@ WGPUComputePipeline pipeline_of(const Command &c) {
         }
     }
     return g_raster_mip ? g_raster_mip : g_pipelines[kRaster];
+}
+
+// Whether pipeline_of's answer is one of the second text's, which take their own group.
+bool is_two(const Command &c, WGPUComputePipeline program) {
+    return g_two_now && !c.mip && c.pipeline == kRaster && program == (c.once ? g_two_raster[g_two_now][c.tc] : g_two_now == 3 ? g_fours_raster[c.lite] : nullptr) && program;
+}
+
+// gs.wgsl for the draw programs alone. Atomic words are what the uploads need, whose threads share them; to a phone's chip they are slow,
+// and so is a buffer that could be written while it is read. With ONCE a thread's pixel is its own, so memory can be plain words here, and
+// what only the other programs write (palettes, copies, decoded textures) is read only. Empty when the text is not as expected.
+// `plain` false: for the batches whose threads do share words (16-bit frames and the like): memory stays atomic, the rest is the same.
+// `fours`: the records of the shapes and setups are read four words at a time (the second body of rec, sw and the *_load functions of
+// gs.wgsl). A shape's record and its setup are 68 words, every thread reads most of them for every shape it draws, and they were a read
+// each: a picture-wide rectangle, one shape, cost an Adreno 830 5 ms at 2x. Records lie on multiples of four words (flush_batch, place_shapes).
+constexpr const char *kFours = R"(
+@group(0) @binding(8) var<storage, read> fours: array<vec4<u32>>;
+var<private> rec_now: array<vec4<u32>, 7>;
+var<private> rec_head_of: u32 = 0xFFFFFFFFu;
+var<private> rec_cover_of: u32 = 0xFFFFFFFFu;
+var<private> rec_all_of: u32 = 0xFFFFFFFFu;
+var<private> setup_now: array<vec4<u32>, 10>;
+var<private> setup_head_of: u32 = 0xFFFFFFFFu;
+var<private> setup_all_of: u32 = 0xFFFFFFFFu;
+fn rec_load_head(p: u32) {
+    if (rec_head_of == p) {
+        return;
+    }
+    rec_now[0] = fours[p >> 2u];
+    rec_head_of = p;
+    rec_cover_of = 0xFFFFFFFFu;
+    rec_all_of = 0xFFFFFFFFu;
+}
+fn rec_load_cover(p: u32) {
+    rec_load_head(p);
+    if (rec_cover_of == p) {
+        return;
+    }
+    let at = p >> 2u;
+    rec_now[1] = fours[at + 1u];
+    rec_now[2] = fours[at + 2u];
+    rec_now[6] = fours[at + 6u];
+    rec_cover_of = p;
+}
+fn rec_load(p: u32) {
+    rec_load_cover(p);
+    if (rec_all_of == p) {
+        return;
+    }
+    let at = p >> 2u;
+    rec_now[3] = fours[at + 3u];
+    rec_now[4] = fours[at + 4u];
+    rec_now[5] = fours[at + 5u];
+    rec_all_of = p;
+}
+fn setup_load_head(at: u32) {
+    if (setup_head_of == at) {
+        return;
+    }
+    let f = at >> 2u;
+    setup_now[0] = fours[f];
+    setup_now[1] = fours[f + 1u];
+    setup_now[2] = fours[f + 2u];
+    setup_now[5] = fours[f + 5u];
+    setup_head_of = at;
+    setup_all_of = 0xFFFFFFFFu;
+}
+fn setup_load_all(at: u32) {
+    setup_load_head(at);
+    if (setup_all_of == at) {
+        return;
+    }
+    let f = at >> 2u;
+    setup_now[3] = fours[f + 3u];
+    setup_now[4] = fours[f + 4u];
+    setup_now[6] = fours[f + 6u];
+    setup_now[7] = fours[f + 7u];
+    setup_now[8] = fours[f + 8u];
+    setup_now[9] = fours[f + 9u];
+    setup_all_of = at;
+}
+fn rec(p: u32, n: u32) -> u32 { return rec_now[n >> 2u][n & 3u]; }
+fn sw(at: u32, n: u32) -> u32 { return setup_now[n >> 2u][n & 3u]; }
+)";
+std::string two_shader(const char *text, bool plain, bool fours) {
+    std::string t(text);
+    const auto swap = [&t](const char *from, const char *to) {
+        const std::size_t at = t.find(from);
+        if (at == std::string::npos) return false;
+        t.replace(at, std::strlen(from), to);
+        return true;
+    };
+    bool ok = swap("var<storage, read_write> clut:", "var<storage, read> clut:") && swap("var<storage, read_write> scratch:", "var<storage, read> scratch:") &&
+              swap("var<storage, read_write> decoded:", "var<storage, read> decoded:");
+    if (plain)
+        ok = ok && swap("var<storage, read_write> vram: array<atomic<u32>>;", "var<storage, read_write> vram: array<u32>;") && swap("{ return atomicLoad(&vram[w]); }", "{ return vram[w]; }") &&
+             swap("{ atomicStore(&vram[w], v); }", "{ vram[w] = v; }") && swap("{ atomicXor(&vram[w], bits); }", "{ vram[w] = vram[w] ^ bits; }");
+    if (fours && ok) {
+        const std::size_t from = t.find("//[records\n"), to = t.find("//records]");
+        ok = from != std::string::npos && to != std::string::npos && from < to;
+        if (ok) t.replace(from, to - from, kFours);
+    }
+    for (std::size_t from; ok && (from = t.find("//[not for drawing")) != std::string::npos;) {
+        const std::size_t to = t.find("//]", from);
+        if (to == std::string::npos) ok = false;
+        else t.erase(from, to + 3 - from);
+    }
+    return ok ? t : std::string();
 }
 
 #endif  // PS2_DEKO
@@ -468,6 +597,22 @@ std::FILE *g_profile_out = nullptr;
 std::uint64_t g_profile_from = 0, g_profile_to = 0;
 WGPUQuerySet g_profile_queries = nullptr;
 WGPUBuffer g_profile_resolve = nullptr, g_profile_read = nullptr;
+
+// PS2_GPU_STAGES=<refreshes>: once in that many refreshes, two of them are timed on the graphics chip a step at a time, and the log gets what each
+// kind of work cost ([chip] lines). Those two wait for the chip, a hitch of a picture or so. With the speed log on a phone it is on (1200), 0 is off.
+// g_stages_now changes only at the end of a submit, so all of a submit's commands are noted or none.
+#ifndef PS2_DEKO
+std::uint64_t g_stages_every = 0, g_stages_next = 0, g_stages_from = 0;
+bool g_stages_now = false;
+struct StageCost {
+    std::uint64_t ns = 0, count = 0, shapes = 0, tiles = 0;
+};
+StageCost g_stage_kind[kPipelines], g_stage_card;
+std::map<std::string, StageCost> g_stage_raster;  // the draw commands by what they draw and with which program
+bool noting_commands() { return g_profile_out || g_stages_now; }
+#else
+bool noting_commands() { return g_profile_out != nullptr; }
+#endif
 
 std::vector<Command> g_commands;
 std::vector<std::array<std::uint32_t, kParamStride / 4>> g_param_records;
@@ -1074,7 +1219,9 @@ bool cache_insert(std::uint64_t key, const std::uint8_t *bytes, std::size_t n, s
             if (!evict_front()) return false;
         g_cache_head = 0;
     }
-    while (!g_cache_ring.empty() && g_cache_ring.front().offset < g_cache_head + words)
+    // Only what lies where this entry goes: until the ring has gone round once the oldest entry is behind the head, and it stays. (Without the first
+    // test every new entry threw all others out, and the second one of a submit made a submit of its own.)
+    while (!g_cache_ring.empty() && g_cache_ring.front().offset >= g_cache_head && g_cache_ring.front().offset < g_cache_head + words)
         if (!evict_front()) return false;
     offset = g_cache_head;
     std::uint32_t *to = g_cache_copy.data() + offset;
@@ -1098,6 +1245,11 @@ std::uint32_t arena_append(const void *bytes, std::size_t size) {
     to[words - 1] = 0;
     std::memcpy(to, bytes, size);
     return offset;
+}
+
+// The next thing in the arena starts on a multiple of four words: what the draw programs read four words at a time (two_shader, `fours`).
+void arena_to_four() {
+    while (g_arena.size() & 3u) *g_arena.grow(1) = 0;
 }
 
 float u2f(std::uint32_t u) {
@@ -1837,7 +1989,7 @@ void note_raster(std::uint32_t prims, std::uint32_t tiles, std::uint32_t entries
             }
         }
     }
-    if (!g_profile_out) return;
+    if (!noting_commands()) return;
     const Batch &b = g_batch;
     const std::uint32_t *first = b.setups.data();
     std::uint32_t textured = 0;
@@ -1957,7 +2109,7 @@ void finish_tiles(bool all) {
 }
 
 // The tile helper may build the lists (tiles.hpp); see flush_batch.
-bool tiles_to_helper() { return tiles::threaded() && !g_live && !g_bench.capturing && !g_profile_out && !hw::enabled(); }
+bool tiles_to_helper() { return tiles::threaded() && !g_live && !g_bench.capturing && !noting_commands() && !hw::enabled(); }
 
 void flush_batch() {
     Batch &b = g_batch;
@@ -2007,6 +2159,11 @@ void flush_batch() {
                 stamp_pages(pages(b.fbp, b.fbw, b.fpsm, b.minx, b.miny, b.maxx, b.maxy), true);
                 if (b.zwrite) stamp_pages(pages(b.zbp, b.fbw, b.zpsm, b.minx, b.miny, b.maxx, b.maxy), true);
             }
+#else
+            if (g_scale > 1) {  // its pictures are drawn at the scale, like the painter's (kUpscaledSource, and no decoded copies of them)
+                mark_rendered(pages(b.fbp, b.fbw, b.fpsm, b.minx, b.miny, b.maxx, b.maxy));
+                if (b.zwrite) mark_rendered(pages(b.zbp, b.fbw, b.zpsm, b.minx, b.miny, b.maxx, b.maxy));
+            }
 #endif
             reset_batch();
             return;
@@ -2029,6 +2186,7 @@ void flush_batch() {
                             : tiles_to_helper() && prims >= tiles::kMinJob && tiles::backlog() < tiles::kMaxBacklog ? tiles::start(b.prims.data(), prims) : nullptr;
     plan_decodes(prims);
     const std::uint32_t prim_offset = static_cast<std::uint32_t>(b.prims.begin);  // the records stay where draw() wrote them (g_shapes, kept by commit() below); place_shapes adds the arena's size at submit
+    arena_to_four();
     const std::uint32_t setup_offset = arena_append(b.setups.data(), b.setups.size() * 4);
     // The mipmap table only when a setup of the batch has one (the draw program then reads it for every setup; prm 9 is ~0 otherwise)
     const std::uint32_t mip_offset = b.any_mip && b.mips.size() / kMipWords == b.setups.size() / kSetupWords ? arena_append(b.mips.data(), b.mips.size() * 4) : 0xFFFFFFFFu;
@@ -2076,8 +2234,13 @@ void flush_batch() {
     }
     bool lite = b.fpsm == 0u && mip_offset == 0xFFFFFFFFu;
     for (std::size_t si = 0; lite && si < b.setups.size() / kSetupWords; ++si) lite = (b.setups[si * kSetupWords] & 0x95C0u) == 0u;
-    bool once = b.fpsm == 0u && mip_offset == 0xFFFFFFFFu && (!b.zte || b.zpsm == 0x30u || b.zpsm == 0x31u);
-    if (once && b.zte) {  // the frame and the depth buffer lie on one another: one thread's depth is another's colour, so nothing is kept
+    bool z_used = false;  // some shape looks at the depth buffer or writes it. 2D work mostly has the test on and set to "always", with no write.
+    for (std::size_t si = 0; b.zte && !z_used && si < b.setups.size() / kSetupWords; ++si) {
+        const std::uint32_t *w = b.setups.data() + si * kSetupWords;
+        z_used = (w[0] & 512u) && (!(w[0] & 32u) || ((w[7] >> 8) & 3u) >= 2u);
+    }
+    bool once = b.fpsm == 0u && mip_offset == 0xFFFFFFFFu && (!z_used || b.zpsm == 0x30u || b.zpsm == 0x31u);
+    if (once && z_used) {  // the frame and the depth buffer lie on one another: one thread's depth is another's colour, so nothing is kept
         const Range c = region(b.fbp, b.fbw, b.fpsm, b.minx, b.miny, b.maxx, b.maxy), z = region(b.zbp, b.fbw, b.zpsm, b.minx, b.miny, b.maxx, b.maxy);
         once = !c.overlaps(z.lo, z.hi);
     }
@@ -2161,16 +2324,85 @@ bool batch_conflict(const Range &r, bool clut) {
     return false;
 }
 
+// Uploads and palette loads come in turns (texture, palette, texture, palette), and each turn was a dispatch the chip waits for the one before to
+// end: about 100 of a CTTR park refresh's 120. An upload may go before the palette loads ahead of it when it writes nothing they read; the
+// palette loads then follow in their own order, which their slots need. (Uploads keep their order among themselves, and emit_pre cuts between
+// two that touch the same pixels.)
+bool g_gather = true;
+
+// The 256-byte blocks of graphics memory the uploads (or palette loads) gone over so far touch. Their ranges are whole pages of 8 KB, and a game
+// packs a texture and its palette into one page: by the ranges nearly every one of them would be in the way of the next.
+struct BlockSet {
+    std::uint32_t mark[16384] = {}, now = 1;
+    void clear() { ++now; }
+    static std::uint32_t at(std::uint32_t b) { return b & 16383u; }
+};
+// Calls fn for each block; false when the rectangle wraps round the 2048 x 2048 space (then the ranges have to do).
+template <class F>
+bool pre_blocks(const PreOp &p, F &&fn) {
+    std::uint32_t f[5];
+    std::uint32_t x0 = p.x0, y0 = p.y0, x1 = p.x1, y1 = p.y1;
+    if (p.clut) {  // as load_clut: a 16 x 16 square, or a row of 256 (word 4, CSM2)
+        const bool row = p.rec[4] != 0;
+        x0 = row ? p.rec[8] * 16 : 0, y0 = row ? p.rec[9] : 0;
+        x1 = x0 + (row ? 255 : 15), y1 = y0 + (row ? 0 : 15);
+        fmt_words(p.rec[3], p.rec[2], row ? p.rec[7] : 1, f);
+    } else {
+        fmt_words(p.rec[2], p.rec[0], p.rec[1], f);
+    }
+    if (x1 > 2047 || y1 > 2047) return false;
+    for_cells(f, x0, y0, x1, y1, [&](std::uint32_t b, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t) { fn(BlockSet::at(b)); });
+    return true;
+}
+bool pre_touches(const BlockSet &set, const PreOp &p) {
+    bool hit = false;
+    return !pre_blocks(p, [&](std::uint32_t b) { hit = hit || set.mark[b] == set.now; }) || hit;
+}
+// False when p's blocks cannot be listed.
+bool pre_add(BlockSet &set, const PreOp &p) {
+    return pre_blocks(p, [&](std::uint32_t b) { set.mark[b] = set.now; });
+}
+
+void gather_pre() {
+    static std::vector<PreOp> uploads, cluts, out;
+    static BlockSet read;  // by the palette loads in `cluts`
+    bool unknown = false;  // one of them could not be listed
+    read.clear();
+    out.clear();
+    const auto flush = [&] {
+        for (PreOp &p : uploads) out.push_back(std::move(p));
+        for (PreOp &p : cluts) out.push_back(std::move(p));
+        uploads.clear();
+        cluts.clear();
+        read.clear();
+        unknown = false;
+    };
+    for (PreOp &p : g_pre) {
+        if (!p.clut && !cluts.empty() && (unknown || pre_touches(read, p))) flush();
+        if (p.clut && !pre_add(read, p)) unknown = true;
+        (p.clut ? cluts : uploads).push_back(std::move(p));
+    }
+    flush();
+    g_pre.swap(out);
+}
+
 void emit_pre() {
+#ifndef PS2_DEKO
+    if (g_gather && g_pre.size() > 2 && !hwcache::g_on && !g_bench.capturing) gather_pre();
+#endif
     std::size_t i = 0;
     while (i < g_pre.size()) {
         const bool clut = g_pre[i].clut;
         std::size_t j = i + 1;
+        static BlockSet written;  // by the uploads i to j - 1
+        written.clear();
+        bool listed = !clut && g_gather && pre_add(written, g_pre[i]);
         while (j < g_pre.size() && g_pre[j].clut == clut) {
             bool overlap = false;
-            if (!clut)
+            if (!clut && !(listed && !pre_touches(written, g_pre[j])))
                 for (std::size_t k = i; k < j && !overlap; ++k) overlap = uploads_overlap(g_pre[k], g_pre[j]);
             if (overlap) break;
+            if (listed) listed = pre_add(written, g_pre[j]);
             ++j;
         }
         const std::uint32_t count = static_cast<std::uint32_t>(j - i);
@@ -2327,6 +2559,7 @@ void flush_all() {
 }
 
 void on_error(WGPUDevice const *, WGPUErrorType type, WGPUStringView message, void *, void *) {
+    g_errors.fetch_add(1, std::memory_order_relaxed);
     std::fprintf(stderr, "[gpu] error %d: %.*s\n", static_cast<int>(type), static_cast<int>(message.length == WGPU_STRLEN ? std::strlen(message.data) : message.length), message.data);
 }
 
@@ -6609,18 +6842,18 @@ WGPUBuffer make_buffer(std::uint64_t size, WGPUBufferUsage usage) {
 #endif
 
 #ifndef PS2_DEKO
-WGPUBindGroup make_group(WGPUBuffer params, WGPUBuffer data) {
-    WGPUBindGroupEntry e[8] = {};
-    WGPUBuffer buffers[8] = {g_vram, g_tables, params, data, g_clut, g_scratch, g_cache, g_decoded};
-    for (int i = 0; i < 8; ++i) {
+WGPUBindGroup make_group(WGPUBuffer params, WGPUBuffer data, WGPUBindGroupLayout layout = nullptr) {
+    WGPUBindGroupEntry e[9] = {};
+    WGPUBuffer buffers[9] = {g_vram, g_tables, params, data, g_clut, g_scratch, g_cache, g_decoded, data};  // the last only in the second layout: `fours`
+    for (int i = 0; i < 9; ++i) {
         e[i] = WGPU_BIND_GROUP_ENTRY_INIT;
         e[i].binding = static_cast<std::uint32_t>(i);
         e[i].buffer = buffers[i];
         e[i].size = i == 2 ? kParamStride : WGPU_WHOLE_SIZE;
     }
     WGPUBindGroupDescriptor d = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
-    d.layout = g_layout;
-    d.entryCount = 8;
+    d.layout = layout ? layout : g_layout;
+    d.entryCount = layout ? 9 : 8;
     d.entries = e;
     return wgpuDeviceCreateBindGroup(g_device, &d);
 }
@@ -6628,12 +6861,15 @@ WGPUBindGroup make_group(WGPUBuffer params, WGPUBuffer data) {
 void rebuild_group() {
     if (g_group) wgpuBindGroupRelease(g_group);
     g_group = make_group(g_params, g_data);
+    if (g_two_group) wgpuBindGroupRelease(g_two_group);
+    g_two_group = g_two_layout ? make_group(g_params, g_data, g_two_layout) : nullptr;
 }
 
 #endif  // !PS2_DEKO
 // The data buffer holds the arena and then the frame's shape records (g_shapes): the raster commands' parameter word 1 (where their records start)
 // gets the arena's size added. Called once per submit, after the tile jobs are placed (they add to the arena).
 void place_shapes() {
+    arena_to_four();
     const std::uint32_t base = static_cast<std::uint32_t>(g_arena.size());
     for (const std::uint32_t p : g_shape_params) g_param_records[p][1] += base;
     g_shape_params.clear();
@@ -6691,16 +6927,136 @@ void ensure_capacity() {
 void bench_capture() {}
 
 #else
-void profile_submit() {
-    constexpr std::uint32_t kMax = 2048;
-    if (!g_profile_queries) {
-        WGPUQuerySetDescriptor qd = WGPU_QUERY_SET_DESCRIPTOR_INIT;
-        qd.type = WGPUQueryType_Timestamp;
-        qd.count = kMax * 2;
-        g_profile_queries = wgpuDeviceCreateQuerySet(g_device, &qd);
-        g_profile_resolve = make_buffer(kMax * 16, WGPUBufferUsage_QueryResolve | WGPUBufferUsage_CopySrc);
-        g_profile_read = make_buffer(kMax * 16, WGPUBufferUsage_MapRead | WGPUBufferUsage_CopyDst);
+void note_stage(const Command &c, std::uint64_t ns, const CommandInfo *info) {
+    const auto add = [&](StageCost &s) {
+        s.ns += ns;
+        ++s.count;
+        if (info) s.shapes += info->values[0], s.tiles += info->values[1];
+    };
+    add(g_stage_kind[c.pipeline]);
+    if (c.pipeline != kRaster || !info) return;
+    static const char *const kShape[4] = {"triangles", "sprites", "lines", "points"};
+    const std::uint32_t *v = info->values, flags = v[6];  // note_raster's: the first shape and the first setup stand for the batch
+    char name[160];
+    std::snprintf(name, sizeof name, "%s, %s%s%s, frame %02x%s, %s", kShape[v[4] & 3u], v[7] ? "textured" : "plain", flags & 8u ? ", blended" : "",
+                  flags & 512u ? flags & 32u ? ", depth test" : ", depth test and write" : "", v[5] & 0xFFu, v[3] ? ", reads a copy" : "",
+                  c.mip ? "mipmap program" : is_two(c, pipeline_of(c)) ? c.once ? kTwoNames[g_two_now] : "whole program, short reads" : c.once || c.lite ? "cut-down" : "whole program");
+    add(g_stage_raster[name]);
+}
+
+// ---- the steps of a submit with card work in it (hwdraw.cpp): every command and every pass of the card is a pass of its own with two timestamps
+constexpr std::uint32_t kProfileSteps = 2048;
+struct Step {
+    std::int32_t command;  // of g_commands, or -1: the card's, `what`
+    const char *what;
+};
+std::vector<Step> g_steps;
+bool g_steps_on = false;
+
+void profile_buffers() {
+    if (g_profile_queries) return;
+    WGPUQuerySetDescriptor qd = WGPU_QUERY_SET_DESCRIPTOR_INIT;
+    qd.type = WGPUQueryType_Timestamp;
+    qd.count = kProfileSteps * 2;
+    g_profile_queries = wgpuDeviceCreateQuerySet(g_device, &qd);
+    g_profile_resolve = make_buffer(kProfileSteps * 16, WGPUBufferUsage_QueryResolve | WGPUBufferUsage_CopySrc);
+    g_profile_read = make_buffer(kProfileSteps * 16, WGPUBufferUsage_MapRead | WGPUBufferUsage_CopyDst);
+}
+
+// Where the next pass writes its start and end; null when this submit is not timed (or is out of room).
+const WGPUPassTimestampWrites *step_writes(std::int32_t command, const char *what) {
+    static WGPUPassTimestampWrites w;
+    if (!g_steps_on || g_steps.size() >= kProfileSteps) return nullptr;
+    w = WGPU_PASS_TIMESTAMP_WRITES_INIT;
+    w.querySet = g_profile_queries;
+    w.beginningOfPassWriteIndex = static_cast<std::uint32_t>(g_steps.size()) * 2;
+    w.endOfPassWriteIndex = w.beginningOfPassWriteIndex + 1;
+    g_steps.push_back({command, what});
+    return &w;
+}
+
+// After the submit: waits for the chip and adds the steps up.
+void steps_read() {
+    const std::uint32_t n = static_cast<std::uint32_t>(g_steps.size());
+    bool done = false;
+    WGPUBufferMapCallbackInfo cb = WGPU_BUFFER_MAP_CALLBACK_INFO_INIT;
+    cb.mode = WGPUCallbackMode_AllowProcessEvents;
+    cb.callback = [](WGPUMapAsyncStatus, WGPUStringView, void *flag, void *) { *static_cast<bool *>(flag) = true; };
+    cb.userdata1 = &done;
+    wgpuBufferMapAsync(g_profile_read, WGPUMapMode_Read, 0, n * 16, cb);
+    wait_until(done);
+    const auto *t = static_cast<const std::uint64_t *>(wgpuBufferGetConstMappedRange(g_profile_read, 0, n * 16));
+    std::size_t info = 0;
+    for (std::uint32_t i = 0; t && i < n; ++i) {
+        const std::uint64_t ns = t[i * 2 + 1] > t[i * 2] ? t[i * 2 + 1] - t[i * 2] : 0;
+        if (g_steps[i].command < 0) {
+            StageCost &c = g_stage_raster[g_steps[i].what];
+            c.ns += ns, ++c.count;
+            g_stage_card.ns += ns, ++g_stage_card.count;
+            continue;
+        }
+        const std::uint32_t at = static_cast<std::uint32_t>(g_steps[i].command);
+        while (info < g_command_info.size() && g_command_info[info].index < at) ++info;
+        note_stage(g_commands[at], ns, info < g_command_info.size() && g_command_info[info].index == at ? &g_command_info[info] : nullptr);
     }
+    wgpuBufferUnmap(g_profile_read);
+    g_steps.clear();
+}
+
+// The end of a submit: whether the next one's steps are timed, and the lines once two refreshes were.
+void stages_turn() {
+    if (!g_stages_every || !g_timestamps) return;
+    const std::uint64_t now = frame_count();
+    if (!g_stages_now) {
+        if (now < g_stages_next) return;
+        g_stages_from = now;
+        g_stages_now = true;
+        return;
+    }
+    if (now < g_stages_from + 2) return;
+    g_stages_now = false;
+    g_stages_next = now + g_stages_every;
+    // Divided by the pictures shown in that time and not by the refreshes: a picture can take two or three, and its work is in one of them.
+    const std::uint64_t pictures = g_stage_kind[kDisplay].count + g_stage_raster["card: display"].count;
+    const double n = static_cast<double>(pictures ? pictures : now - g_stages_from) * 1e6;
+    std::uint64_t all = 0;
+    std::string line;
+    char part[256];
+    if (g_stage_card.count) {
+        all += g_stage_card.ns;
+        std::snprintf(part, sizeof part, " the card's own %.2f (%.1f)", static_cast<double>(g_stage_card.ns) / n, static_cast<double>(g_stage_card.count) * 1e6 / n);
+        line = part;
+        g_stage_card = {};
+    }
+    std::vector<int> kinds;
+    for (int k = 0; k < kPipelines; ++k)
+        if (g_stage_kind[k].count) all += g_stage_kind[k].ns, kinds.push_back(k);
+    std::sort(kinds.begin(), kinds.end(), [](int a, int b) { return g_stage_kind[a].ns > g_stage_kind[b].ns; });
+    for (int k : kinds) {
+        std::snprintf(part, sizeof part, "%s %s %.2f (%.1f)", line.empty() ? "" : ",", kEntryPoints[k], static_cast<double>(g_stage_kind[k].ns) / n, static_cast<double>(g_stage_kind[k].count) * 1e6 / n);
+        line += part;
+    }
+    std::fprintf(stderr, "[chip] frame %llu: %.2f ms per %s, step by step, ms and how many:%s\n", static_cast<unsigned long long>(now), static_cast<double>(all) / n, pictures ? "picture" : "refresh", line.c_str());
+    std::vector<std::pair<std::string, StageCost>> rows(g_stage_raster.begin(), g_stage_raster.end());
+    std::sort(rows.begin(), rows.end(), [](const auto &a, const auto &b) { return a.second.ns > b.second.ns; });
+    for (std::size_t i = 0; i < rows.size() && i < 14 && rows[i].second.count; ++i) {
+        const StageCost &s = rows[i].second;
+        std::fprintf(stderr, "[chip]   %.2f ms, %.1f batches, %.0f shapes, %.0f tiles: %s\n", static_cast<double>(s.ns) / n, static_cast<double>(s.count) * 1e6 / n, static_cast<double>(s.shapes) * 1e6 / n,
+                     static_cast<double>(s.tiles) * 1e6 / n, rows[i].first.c_str());
+    }
+    for (StageCost &s : g_stage_kind) s = {};
+    g_stage_raster.clear();
+    if (g_live) {
+        static std::uint64_t shown = 0, last = 0;
+        const std::uint64_t more = g_dispatches[kDisplay] - shown;
+        hw::live_report(more ? more : now - last);  // (a picture that came from the card's own display step isn't counted here: CTTR has none)
+        shown = g_dispatches[kDisplay], last = now;
+    }
+}
+
+void profile_submit(bool in_file) {
+    constexpr std::uint32_t kMax = kProfileSteps;
+    profile_buffers();
     ensure_capacity();
     upload_data();
     wt::write(g_queue, g_params, 0, g_param_records.data(), g_param_records.size() * kParamStride);
@@ -6715,9 +7071,10 @@ void profile_submit() {
         WGPUComputePassDescriptor cd = WGPU_COMPUTE_PASS_DESCRIPTOR_INIT;
         if (i < n) cd.timestampWrites = &writes;
         WGPUComputePassEncoder pass = wgpuCommandEncoderBeginComputePass(enc, &cd);
-        wgpuComputePassEncoderSetPipeline(pass, pipeline_of(c));
+        const WGPUComputePipeline program = pipeline_of(c);
+        wgpuComputePassEncoderSetPipeline(pass, program);
         const std::uint32_t offset = c.param * kParamStride;
-        wgpuComputePassEncoderSetBindGroup(pass, 0, g_group, 1, &offset);
+        wgpuComputePassEncoderSetBindGroup(pass, 0, is_two(c, program) ? g_two_group : g_group, 1, &offset);
         wgpuComputePassEncoderDispatchWorkgroups(pass, c.x, c.y, 1);
         wgpuComputePassEncoderEnd(pass);
         wgpuComputePassEncoderRelease(pass);
@@ -6742,8 +7099,11 @@ void profile_submit() {
         std::size_t info = 0;
         for (std::uint32_t i = 0; t && i < n; ++i) {
             while (info < g_command_info.size() && g_command_info[info].index < i) ++info;
+            const std::uint64_t ns = t[i * 2 + 1] > t[i * 2] ? t[i * 2 + 1] - t[i * 2] : 0;
+            if (g_stages_now) note_stage(g_commands[i], ns, info < g_command_info.size() && g_command_info[info].index == i ? &g_command_info[info] : nullptr);
+            if (!in_file) continue;
             std::fprintf(g_profile_out, "%llu %u %s %llu %u %u", static_cast<unsigned long long>(frame_count()), i, kEntryPoints[g_commands[i].pipeline],
-                         static_cast<unsigned long long>(t[i * 2 + 1] > t[i * 2] ? t[i * 2 + 1] - t[i * 2] : 0), g_commands[i].x, g_commands[i].y);
+                         static_cast<unsigned long long>(ns), g_commands[i].x, g_commands[i].y);
             if (info < g_command_info.size() && g_command_info[info].index == i)
                 for (std::uint32_t v : g_command_info[info].values) std::fprintf(g_profile_out, " %u", v);
             std::fprintf(g_profile_out, "\n");
@@ -6854,10 +7214,23 @@ void submit(WGPUTextureView present_view = nullptr) {
     finish_tiles(true);  // the helper's lists go into the arena before it is measured, copied or uploaded
     place_shapes();
     if (g_bench.capturing) bench_capture();
-    if (g_profile_out && !present_view && g_timestamps && frame_count() >= g_profile_from && frame_count() < g_profile_to) {
+    // Dawn answers a program that does not compile with one that draws nothing, and says so through on_error alone. So after any complaint the
+    // second set is not used again: the first one is known to draw.
+    if (g_two_group && g_errors.load(std::memory_order_relaxed) != g_two_errors && g_raster_cut_ready.load(std::memory_order_acquire) && (g_two.load() || g_two_turns)) {
+        g_two_turns = false;
+        g_two = 0;
+        std::fprintf(stderr, "[gpu] the graphics library complained: the second set of draw programs is not used (PS2_RASTER_TWO=0)\n");
+    }
+    g_two_now = g_two_group ? g_two.load(std::memory_order_relaxed) : 0;
+    const bool to_file = g_profile_out && !present_view && g_timestamps && frame_count() >= g_profile_from && frame_count() < g_profile_to;
+    if ((to_file || g_stages_now) && !(g_live && hw::live_pending()) && !g_commands.empty()) {
         write_blit();
-        profile_submit();
-        return;
+        profile_submit(to_file);
+        g_chip_time.missed();  // the gauge takes the next submit for this one too
+        if (!present_view) {
+            stages_turn();
+            return;
+        }
     }
     ensure_capacity();
     const bool card_work = g_live && hw::live_pending();
@@ -6886,7 +7259,9 @@ void submit(WGPUTextureView present_view = nullptr) {
         read_queries();
     }
     const std::uint32_t timed = g_timed_next % kTimed;
-    const bool measure = g_timestamps && g_timed[timed] == Timed::kFree && g_timed_next - g_timed_oldest < kTimed
+    g_steps_on = g_stages_now && card_work && g_timestamps;
+    if (g_steps_on) profile_buffers();
+    const bool measure = !g_steps_on && g_timestamps && g_timed[timed] == Timed::kFree && g_timed_next - g_timed_oldest < kTimed
 #ifdef PS2_WGPU_DAWN
         && ps2::frame_timer::g_on  // Dawn turns the chip's ticks into time with a pass of its own in every submit that asks: only for the log that shows it
 #endif
@@ -6932,6 +7307,14 @@ void submit(WGPUTextureView present_view = nullptr) {
         ++command_index;
         ++g_dispatches[c.pipeline];
         if (skip & (1u << c.pipeline)) continue;
+        if (const WGPUPassTimestampWrites *t = g_steps_on ? step_writes(static_cast<std::int32_t>(command_index - 1), nullptr) : nullptr) {
+            wgpuComputePassEncoderEnd(pass);
+            wgpuComputePassEncoderRelease(pass);
+            WGPUComputePassDescriptor own = WGPU_COMPUTE_PASS_DESCRIPTOR_INIT;
+            own.timestampWrites = t;
+            pass = wgpuCommandEncoderBeginComputePass(enc, &own);
+            current = nullptr;
+        }
         if (WGPUComputePipeline program = pipeline_of(c); program != current) {
             wt::Scope s(wt::kSetPipeline);
             wgpuComputePassEncoderSetPipeline(pass, program);
@@ -6940,7 +7323,7 @@ void submit(WGPUTextureView present_view = nullptr) {
         const std::uint32_t offset = c.param * kParamStride;
         {
             wt::Scope s(wt::kSetGroup);
-            wgpuComputePassEncoderSetBindGroup(pass, 0, g_group, 1, &offset);
+            wgpuComputePassEncoderSetBindGroup(pass, 0, is_two(c, current) ? g_two_group : g_group, 1, &offset);
         }
         wt::Scope s(wt::kDispatch);
         wgpuComputePassEncoderDispatchWorkgroups(pass, c.x, c.y, 1);
@@ -6950,6 +7333,11 @@ void submit(WGPUTextureView present_view = nullptr) {
         wt::Scope s(wt::kEndPass);
         wgpuComputePassEncoderEnd(pass);
         wgpuComputePassEncoderRelease(pass);
+    }
+    if (!g_steps.empty()) {
+        const std::uint32_t n = static_cast<std::uint32_t>(g_steps.size());
+        wgpuCommandEncoderResolveQuerySet(enc, g_profile_queries, 0, n * 2, g_profile_resolve, 0);
+        wgpuCommandEncoderCopyBufferToBuffer(enc, g_profile_resolve, 0, g_profile_read, 0, n * 16);
     }
     if (measure && card_work) {
         writes.beginningOfPassWriteIndex = WGPU_QUERY_SET_INDEX_UNDEFINED;
@@ -7054,6 +7442,7 @@ void submit(WGPUTextureView present_view = nullptr) {
 #endif
     }
     }
+    if (!g_steps.empty()) steps_read();
     g_commands.clear();
     g_command_info.clear();
     ++g_serial;
@@ -7062,6 +7451,7 @@ void submit(WGPUTextureView present_view = nullptr) {
     g_shapes.restart();
     g_decoded_used = 0;
     g_clut_loads = 0;
+    stages_turn();
 }
 
 bool readback_log_enabled() {
@@ -7533,6 +7923,7 @@ void bench_card(const std::vector<std::uint32_t> &vram, std::vector<BenchBuffers
 void bench_run() {
     g_bench.capturing = false;
     g_bench.done = true;
+    g_two_now = 0;  // the replays bind the first layout's groups
     if (g_bench.subs.empty()) {
         std::fprintf(stderr, "[bench] no chip work in that frame\n");
         if (hw::enabled() && hw::diff_enabled()) {  // arm for the next frame
@@ -8170,7 +8561,11 @@ static bool open_backend([[maybe_unused]] std::uint32_t backends, const char *na
     toggles.chain.sType = WGPUSType_DawnTogglesDescriptor;
     toggles.enabledToggleCount = switches.count;
     toggles.enabledToggles = switches.on;
-    if (switches.count) dd.nextInChain = &toggles.chain;
+    // Dawn rounds the chip's times to about 0.07 ms, which is as long as many a step. Only our own log reads them, so it may have them exact.
+    static const char *const kExactTimes[1] = {"timestamp_quantization"};
+    toggles.disabledToggleCount = 1;
+    toggles.disabledToggles = kExactTimes;
+    dd.nextInChain = &toggles.chain;
     std::fprintf(stderr, "[gpu] Dawn switches:%s%s%s\n", switches.count > 0 ? " " : " none", switches.count > 0 ? switches.on[0] : "", switches.count > 1 ? (std::string(" ") + switches.on[1]).c_str() : "");
 #endif
     bool device_done = false;
@@ -8287,6 +8682,10 @@ bool init(Mode m) {
         }
     }
 #ifndef PS2_DEKO
+    if (const std::string every = os::env("PS2_GPU_STAGES"); !every.empty()) g_stages_every = std::strtoull(every.c_str(), nullptr, 10);
+#ifdef __ANDROID__
+    else if (const std::string log = os::env("PS2_FRAME_TIMER"); !log.empty() && log != "0") g_stages_every = 1200;
+#endif
     if (const std::string spec = os::env("PS2_GPU_BENCH"); !spec.empty()) {
         unsigned long long at = 0, reps = 20;
         if (std::sscanf(spec.c_str(), "%llu,%llu", &at, &reps) >= 1 && at > 1) {
@@ -8363,11 +8762,11 @@ bool init(Mode m) {
 #ifdef PS2_DEKO
     if (!deko_load_shaders()) return false;
 #else
-    WGPUBindGroupLayoutEntry le[8] = {};
-    const WGPUBufferBindingType types[8] = {WGPUBufferBindingType_Storage, WGPUBufferBindingType_ReadOnlyStorage, WGPUBufferBindingType_Uniform,
+    WGPUBindGroupLayoutEntry le[9] = {};
+    const WGPUBufferBindingType types[9] = {WGPUBufferBindingType_Storage, WGPUBufferBindingType_ReadOnlyStorage, WGPUBufferBindingType_Uniform,
                                             WGPUBufferBindingType_ReadOnlyStorage, WGPUBufferBindingType_Storage, WGPUBufferBindingType_Storage,
-                                            WGPUBufferBindingType_ReadOnlyStorage, WGPUBufferBindingType_Storage};
-    for (int i = 0; i < 8; ++i) {
+                                            WGPUBufferBindingType_ReadOnlyStorage, WGPUBufferBindingType_Storage, WGPUBufferBindingType_ReadOnlyStorage};
+    for (int i = 0; i < 9; ++i) {
         le[i] = WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT;
         le[i].binding = static_cast<std::uint32_t>(i);
         le[i].visibility = WGPUShaderStage_Compute;
@@ -8383,6 +8782,29 @@ bool init(Mode m) {
     pld.bindGroupLayoutCount = 1;
     pld.bindGroupLayouts = &g_layout;
     g_pipeline_layout = wgpuDeviceCreatePipelineLayout(g_device, &pld);
+#ifdef __ANDROID__
+    // On an Adreno 830 at 2x, in like scenes of CTTR's park, "two passes" (2) took 74 % of the chip time of the first set and "plain memory" (1)
+    // 89 % (128 blocks of the speed log). "Short reads" (3), which is 2 with the records read four words at a time, took 126 % of 2 (95 pairs).
+    const std::string two_asked = os::env("PS2_RASTER_TWO").empty() ? "2" : os::env("PS2_RASTER_TWO");
+#else
+    const std::string two_asked = os::env("PS2_RASTER_TWO");  // off: measured nowhere but on software drivers, where it is the faster one above 1x
+#endif
+    std::string two_text, fours_text, fours_shared_text;  // two_shader: 1 and 2, 3, and 3 for the batches whose threads share words
+    if (!two_asked.empty() && two_asked != "0" && os::env("PS2_GS_SHADER").empty() && os::env("PS2_RASTER_LITE") != "0") {
+        two_text = two_shader(kGsShader, true, false);
+        fours_text = two_shader(kGsShader, true, true);
+        fours_shared_text = two_shader(kGsShader, false, true);
+        if (two_text.empty() || fours_text.empty() || fours_shared_text.empty()) two_text.clear();
+    }
+    if (!two_text.empty()) {
+        for (int i : {4, 5, 7}) le[i].buffer.type = WGPUBufferBindingType_ReadOnlyStorage;
+        ld.entryCount = 9;
+        if (!g_two_layout) g_two_layout = wgpuDeviceCreateBindGroupLayout(g_device, &ld);
+        pld.bindGroupLayouts = &g_two_layout;
+        if (!g_two_pipeline_layout) g_two_pipeline_layout = wgpuDeviceCreatePipelineLayout(g_device, &pld);
+    }
+    g_two_turns = two_asked == "ab" || two_asked == "23";
+    g_two_first = two_asked == "23" ? 2 : 0;
 
     // PS2_GS_SHADER=<file>: use this WGSL text instead of the built-in one (shader experiments without a rebuild)
     std::string shader_text;
@@ -8442,15 +8864,30 @@ bool init(Mode m) {
     const int scale = static_cast<int>(g_scale), tile = g_tile;
     const std::uint32_t sharp = g_sharp_2d;
     // `mip`: the draw program that reads mipmap levels (HAS_MIP in gs.wgsl); without it the program is the plain one
-    // `cut`: 0 the program as it is, 1 with ONCE, 2 with ONCE and LITE
+    // `cut`: 0 the program as it is, 1 with ONCE, 2 with ONCE and LITE, -2 with LITE alone
     const bool has_cut = shader_text.empty() || shader_text.find("override ONCE") != std::string::npos;
-    auto make_pipeline = [=](const char *name, bool mip, int cut = 0) {
+    g_two_errors = g_errors.load();
+    WGPUShaderModule two_module = nullptr, fours_module = nullptr, fours_shared_module = nullptr;
+    if (!two_text.empty()) {
+        const auto text_module = [](const std::string &text) {
+            WGPUShaderSourceWGSL two_source = WGPU_SHADER_SOURCE_WGSL_INIT;
+            two_source.code = WGPUStringView{text.data(), text.size()};
+            WGPUShaderModuleDescriptor two_md = WGPU_SHADER_MODULE_DESCRIPTOR_INIT;
+            two_md.nextInChain = &two_source.chain;
+            return wgpuDeviceCreateShaderModule(g_device, &two_md);
+        };
+        two_module = text_module(two_text);
+        fours_module = text_module(fours_text);
+        fours_shared_module = text_module(fours_shared_text);
+    }
+    // `two`: from the other texts (two_shader), 1 raster itself, 2 raster_two, 3 raster_two with short reads, 4 raster with them for shared words
+    auto make_pipeline = [=](const char *name, bool mip, int cut = 0, int two = 0) {
         WGPUComputePipelineDescriptor cd = WGPU_COMPUTE_PIPELINE_DESCRIPTOR_INIT;
-        cd.layout = g_pipeline_layout;
-        cd.compute.module = module;
+        cd.layout = two ? g_two_pipeline_layout : g_pipeline_layout;
+        cd.compute.module = two == 4 ? fours_shared_module : two == 3 ? fours_module : two ? two_module : module;
         cd.compute.entryPoint = view(name);
         // a shader loaded with PS2_GS_SHADER may lack the later constants; each is listed only when the shader declares it
-        WGPUConstantEntry constants[7];
+        WGPUConstantEntry constants[8];
         std::size_t count = 0;
         const auto set = [&](bool declared, const char *key, double value) {
             if (!declared) return;
@@ -8465,7 +8902,8 @@ bool init(Mode m) {
         set(has_sharp, "SHARP", static_cast<double>(sharp));
         set(has_mip, "HAS_MIP", mip ? 1.0 : 0.0);
         set(has_cut, "ONCE", cut >= 1 ? 1.0 : 0.0);
-        set(has_cut, "LITE", cut >= 2 ? 1.0 : 0.0);
+        set(has_cut, "LITE", std::abs(cut) == 2 ? 1.0 : 0.0);
+        set(two != 0, "TWO", two == 2 || two == 3 ? 1.0 : 0.0);
         cd.compute.constantCount = count;
         cd.compute.constants = constants;
         return wgpuDeviceCreateComputePipeline(g_device, &cd);
@@ -8485,6 +8923,9 @@ bool init(Mode m) {
     }
     g_raster_mip = nullptr;
     g_raster_once = g_raster_lite = nullptr;
+    for (auto &kind : g_two_raster) kind[0] = kind[1] = nullptr;
+    g_fours_raster[0] = g_fours_raster[1] = nullptr;
+    g_two.store(0);
     g_raster_cut_ready.store(false, std::memory_order_release);
     const bool want_cut = has_cut && os::env("PS2_RASTER_LITE") != "0";
     g_raster_mip_ready.store(true, std::memory_order_release);  // nothing to wait for unless the thread below starts
@@ -8499,11 +8940,27 @@ bool init(Mode m) {
         std::fprintf(stderr, "[gpu] mipmap draw program %s in %.0f ms\n", g_raster_mip ? "compiled" : "FAILED (levels are ignored)", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
         release_module();
     };
-    const auto build_cut = [make_pipeline, release_module]() {
+    const auto build_cut = [make_pipeline, release_module, two_module, fours_module, fours_shared_module, two_asked]() {
         const auto start = std::chrono::steady_clock::now();
         g_raster_once = make_pipeline(kEntryPoints[kRaster], false, 1);
         g_raster_lite = make_pipeline(kEntryPoints[kRaster], false, 2);
         std::fprintf(stderr, "[gpu] cut-down draw programs %s in %.0f ms\n", g_raster_once && g_raster_lite ? "compiled" : "FAILED (the plain one serves)", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
+        if (!two_module) g_two_turns = false;
+        else {
+            const auto two_start = std::chrono::steady_clock::now();
+            const int asked = two_asked == "1" ? 1 : two_asked == "3" ? 3 : 2;
+            bool made = true;
+            for (int two = 1; two < kTwoKinds; ++two)
+                for (int lite = 0; lite < 2 && (g_two_turns ? two >= g_two_first : two == asked); ++lite) {
+                    made = (g_two_raster[two][lite] = make_pipeline(two >= 2 ? "raster_two" : kEntryPoints[kRaster], false, 1 + lite, two)) && made;
+                    if (two == 3) made = (g_fours_raster[lite] = make_pipeline(kEntryPoints[kRaster], false, lite ? -2 : 0, 4)) && made;
+                }
+            for (WGPUShaderModule m : {two_module, fours_module, fours_shared_module}) wgpuShaderModuleRelease(m);
+            if (made) g_two.store(asked);
+            else g_two_turns = false;  // and no name in the log but the one that draws
+            std::fprintf(stderr, "[gpu] second set of draw programs (PS2_RASTER_TWO=%s) %s in %.0f ms\n", two_asked.c_str(), made ? "compiled" : "FAILED (the others serve)",
+                         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - two_start).count());
+        }
         g_raster_cut_ready.store(true, std::memory_order_release);
         release_module();
     };
@@ -8539,6 +8996,8 @@ bool init(Mode m) {
 #ifndef PS2_DEKO
     if (hw::enabled() && !g_bench.configured && os::env("PS2_GPU_HW_LIVE") != "0") {  // PS2_GPU_HW=1 without the bench draws the running game's plain shapes on the card
         hw::Context hc{g_device, g_queue, g_vram, g_tables, g_clut, g_scratch, g_cache, g_layout, {}, kUpload, kLoadClut, kRaster, kDecode, kSnapshot, g_scale, nullptr, bytes_of_vram(), kGsShader};
+        hc.sharp = g_sharp_2d;
+        hc.time_pass = [](const char *what) { return step_writes(-1, what); };
         g_live = hw::live_init(hc);
     }
 #endif  // !PS2_DEKO
@@ -10260,6 +10719,18 @@ bool present_again() {
 }
 
 #endif  // PS2_DEKO
+// The speed log asks at the end of each block: which draw programs it ran on, and with PS2_RASTER_TWO=ab the next block gets the next ones.
+void gather_uploads(bool on) { g_gather = on; }
+const char *draw_programs(bool next) {
+#ifdef PS2_DEKO
+    return nullptr;
+#else
+    if (!g_two_layout) return nullptr;
+    const int now = g_two.load();
+    if (next && g_two_turns && g_raster_cut_ready.load(std::memory_order_acquire)) g_two.store(now + 1 < kTwoKinds ? now + 1 : g_two_first);
+    return kTwoNames[now];
+#endif
+}
 std::uint32_t scale() { return g_scale; }
 std::uint32_t scale_limit() { return g_scale_limit; }
 

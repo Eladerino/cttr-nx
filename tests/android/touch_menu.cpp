@@ -164,6 +164,10 @@ static void rows_shown() {
     check(on(r.v).count(Command::restart) == 1, "Restart shows while a row waits for it");
     r.v.touch_more[touch_settings::kRace] = 0;
     check(on(r.v).count(Command::touch_gas) == 0, "no race buttons, no gas");
+    check(on(r.v).count(Command::share_recordings) == 0, "recordings are for whoever logs the speed");
+    r.v.speed_log_on = true;
+    check(on(r.v).count(Command::share_recordings) == 1, "and there then");
+    r.v.speed_log_on = false;
     r.v.scale_most = 3;
     r.draw();
     r.tap(On::tab, 1), r.tap_name(1);
