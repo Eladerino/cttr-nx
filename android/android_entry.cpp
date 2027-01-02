@@ -212,6 +212,11 @@ extern "C" int SDL_main(int, char **) {
         if (ps2::os::env(name) == "0") leave_out.emplace_back(name);
     for (const std::string &line : ps2::os::config_to_environment(leave_out)) std::fprintf(stderr, "[cttr-android] %s (from config.txt)\n", line.c_str());
 
+    // Fast drawing is how this app draws unless its menu row was switched off (that writes 0). The painter is for phones that can't start with it, below.
+    if (ps2::os::env("PS2_GPU_HW").empty()) {
+        ps2::os::set_env("PS2_GPU_HW", "1");
+        setenv("PS2_GPU_HW", "1", 1);
+    }
     // Fast drawing (the menu's row writes PS2_GPU_HW alone): the rest of what the Switch's release/config.txt sets with it. A line of
     // the player's own in config.txt wins.
     const bool chip_draw = ps2::os::env("PS2_GPU_HW") == "1";
