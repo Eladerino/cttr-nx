@@ -607,7 +607,7 @@ bool g_stages_now = false;
 struct StageCost {
     std::uint64_t ns = 0, count = 0, shapes = 0, tiles = 0;
 };
-StageCost g_stage_kind[kPipelines];
+StageCost g_stage_kind[kPipelines], g_stage_card;
 std::map<std::string, StageCost> g_stage_raster;  // the draw commands by what they draw and with which program
 bool noting_commands() { return g_profile_out || g_stages_now; }
 #else
@@ -6939,9 +6939,68 @@ void note_stage(const Command &c, std::uint64_t ns, const CommandInfo *info) {
     add(g_stage_raster[name]);
 }
 
+// ---- the steps of a submit with card work in it (hwdraw.cpp): every command and every pass of the card is a pass of its own with two timestamps
+constexpr std::uint32_t kProfileSteps = 2048;
+struct Step {
+    std::int32_t command;  // of g_commands, or -1: the card's, `what`
+    const char *what;
+};
+std::vector<Step> g_steps;
+bool g_steps_on = false;
+
+void profile_buffers() {
+    if (g_profile_queries) return;
+    WGPUQuerySetDescriptor qd = WGPU_QUERY_SET_DESCRIPTOR_INIT;
+    qd.type = WGPUQueryType_Timestamp;
+    qd.count = kProfileSteps * 2;
+    g_profile_queries = wgpuDeviceCreateQuerySet(g_device, &qd);
+    g_profile_resolve = make_buffer(kProfileSteps * 16, WGPUBufferUsage_QueryResolve | WGPUBufferUsage_CopySrc);
+    g_profile_read = make_buffer(kProfileSteps * 16, WGPUBufferUsage_MapRead | WGPUBufferUsage_CopyDst);
+}
+
+// Where the next pass writes its start and end; null when this submit is not timed (or is out of room).
+const WGPUPassTimestampWrites *step_writes(std::int32_t command, const char *what) {
+    static WGPUPassTimestampWrites w;
+    if (!g_steps_on || g_steps.size() >= kProfileSteps) return nullptr;
+    w = WGPU_PASS_TIMESTAMP_WRITES_INIT;
+    w.querySet = g_profile_queries;
+    w.beginningOfPassWriteIndex = static_cast<std::uint32_t>(g_steps.size()) * 2;
+    w.endOfPassWriteIndex = w.beginningOfPassWriteIndex + 1;
+    g_steps.push_back({command, what});
+    return &w;
+}
+
+// After the submit: waits for the chip and adds the steps up.
+void steps_read() {
+    const std::uint32_t n = static_cast<std::uint32_t>(g_steps.size());
+    bool done = false;
+    WGPUBufferMapCallbackInfo cb = WGPU_BUFFER_MAP_CALLBACK_INFO_INIT;
+    cb.mode = WGPUCallbackMode_AllowProcessEvents;
+    cb.callback = [](WGPUMapAsyncStatus, WGPUStringView, void *flag, void *) { *static_cast<bool *>(flag) = true; };
+    cb.userdata1 = &done;
+    wgpuBufferMapAsync(g_profile_read, WGPUMapMode_Read, 0, n * 16, cb);
+    wait_until(done);
+    const auto *t = static_cast<const std::uint64_t *>(wgpuBufferGetConstMappedRange(g_profile_read, 0, n * 16));
+    std::size_t info = 0;
+    for (std::uint32_t i = 0; t && i < n; ++i) {
+        const std::uint64_t ns = t[i * 2 + 1] > t[i * 2] ? t[i * 2 + 1] - t[i * 2] : 0;
+        if (g_steps[i].command < 0) {
+            StageCost &c = g_stage_raster[g_steps[i].what];
+            c.ns += ns, ++c.count;
+            g_stage_card.ns += ns, ++g_stage_card.count;
+            continue;
+        }
+        const std::uint32_t at = static_cast<std::uint32_t>(g_steps[i].command);
+        while (info < g_command_info.size() && g_command_info[info].index < at) ++info;
+        note_stage(g_commands[at], ns, info < g_command_info.size() && g_command_info[info].index == at ? &g_command_info[info] : nullptr);
+    }
+    wgpuBufferUnmap(g_profile_read);
+    g_steps.clear();
+}
+
 // The end of a submit: whether the next one's steps are timed, and the lines once two refreshes were.
 void stages_turn() {
-    if (!g_stages_every || !g_timestamps || g_live) return;  // with the card path the steps of one submit are not all in the command list
+    if (!g_stages_every || !g_timestamps) return;
     const std::uint64_t now = frame_count();
     if (!g_stages_now) {
         if (now < g_stages_next) return;
@@ -6953,11 +7012,17 @@ void stages_turn() {
     g_stages_now = false;
     g_stages_next = now + g_stages_every;
     // Divided by the pictures shown in that time and not by the refreshes: a picture can take two or three, and its work is in one of them.
-    const std::uint64_t pictures = g_stage_kind[kDisplay].count;
+    const std::uint64_t pictures = g_stage_kind[kDisplay].count + g_stage_raster["card: display"].count;
     const double n = static_cast<double>(pictures ? pictures : now - g_stages_from) * 1e6;
     std::uint64_t all = 0;
     std::string line;
     char part[256];
+    if (g_stage_card.count) {
+        all += g_stage_card.ns;
+        std::snprintf(part, sizeof part, " the card's own %.2f (%.1f)", static_cast<double>(g_stage_card.ns) / n, static_cast<double>(g_stage_card.count) * 1e6 / n);
+        line = part;
+        g_stage_card = {};
+    }
     std::vector<int> kinds;
     for (int k = 0; k < kPipelines; ++k)
         if (g_stage_kind[k].count) all += g_stage_kind[k].ns, kinds.push_back(k);
@@ -6969,25 +7034,24 @@ void stages_turn() {
     std::fprintf(stderr, "[chip] frame %llu: %.2f ms per %s, step by step, ms and how many:%s\n", static_cast<unsigned long long>(now), static_cast<double>(all) / n, pictures ? "picture" : "refresh", line.c_str());
     std::vector<std::pair<std::string, StageCost>> rows(g_stage_raster.begin(), g_stage_raster.end());
     std::sort(rows.begin(), rows.end(), [](const auto &a, const auto &b) { return a.second.ns > b.second.ns; });
-    for (std::size_t i = 0; i < rows.size() && i < 8; ++i) {
+    for (std::size_t i = 0; i < rows.size() && i < 14 && rows[i].second.count; ++i) {
         const StageCost &s = rows[i].second;
         std::fprintf(stderr, "[chip]   %.2f ms, %.1f batches, %.0f shapes, %.0f tiles: %s\n", static_cast<double>(s.ns) / n, static_cast<double>(s.count) * 1e6 / n, static_cast<double>(s.shapes) * 1e6 / n,
                      static_cast<double>(s.tiles) * 1e6 / n, rows[i].first.c_str());
     }
     for (StageCost &s : g_stage_kind) s = {};
     g_stage_raster.clear();
+    if (g_live) {
+        static std::uint64_t shown = 0, last = 0;
+        const std::uint64_t more = g_dispatches[kDisplay] - shown;
+        hw::live_report(more ? more : now - last);  // (a picture that came from the card's own display step isn't counted here: CTTR has none)
+        shown = g_dispatches[kDisplay], last = now;
+    }
 }
 
 void profile_submit(bool in_file) {
-    constexpr std::uint32_t kMax = 2048;
-    if (!g_profile_queries) {
-        WGPUQuerySetDescriptor qd = WGPU_QUERY_SET_DESCRIPTOR_INIT;
-        qd.type = WGPUQueryType_Timestamp;
-        qd.count = kMax * 2;
-        g_profile_queries = wgpuDeviceCreateQuerySet(g_device, &qd);
-        g_profile_resolve = make_buffer(kMax * 16, WGPUBufferUsage_QueryResolve | WGPUBufferUsage_CopySrc);
-        g_profile_read = make_buffer(kMax * 16, WGPUBufferUsage_MapRead | WGPUBufferUsage_CopyDst);
-    }
+    constexpr std::uint32_t kMax = kProfileSteps;
+    profile_buffers();
     ensure_capacity();
     upload_data();
     wt::write(g_queue, g_params, 0, g_param_records.data(), g_param_records.size() * kParamStride);
@@ -7190,7 +7254,9 @@ void submit(WGPUTextureView present_view = nullptr) {
         read_queries();
     }
     const std::uint32_t timed = g_timed_next % kTimed;
-    const bool measure = g_timestamps && g_timed[timed] == Timed::kFree && g_timed_next - g_timed_oldest < kTimed
+    g_steps_on = g_stages_now && card_work && g_timestamps;
+    if (g_steps_on) profile_buffers();
+    const bool measure = !g_steps_on && g_timestamps && g_timed[timed] == Timed::kFree && g_timed_next - g_timed_oldest < kTimed
 #ifdef PS2_WGPU_DAWN
         && ps2::frame_timer::g_on  // Dawn turns the chip's ticks into time with a pass of its own in every submit that asks: only for the log that shows it
 #endif
@@ -7236,6 +7302,14 @@ void submit(WGPUTextureView present_view = nullptr) {
         ++command_index;
         ++g_dispatches[c.pipeline];
         if (skip & (1u << c.pipeline)) continue;
+        if (const WGPUPassTimestampWrites *t = g_steps_on ? step_writes(static_cast<std::int32_t>(command_index - 1), nullptr) : nullptr) {
+            wgpuComputePassEncoderEnd(pass);
+            wgpuComputePassEncoderRelease(pass);
+            WGPUComputePassDescriptor own = WGPU_COMPUTE_PASS_DESCRIPTOR_INIT;
+            own.timestampWrites = t;
+            pass = wgpuCommandEncoderBeginComputePass(enc, &own);
+            current = nullptr;
+        }
         if (WGPUComputePipeline program = pipeline_of(c); program != current) {
             wt::Scope s(wt::kSetPipeline);
             wgpuComputePassEncoderSetPipeline(pass, program);
@@ -7254,6 +7328,11 @@ void submit(WGPUTextureView present_view = nullptr) {
         wt::Scope s(wt::kEndPass);
         wgpuComputePassEncoderEnd(pass);
         wgpuComputePassEncoderRelease(pass);
+    }
+    if (!g_steps.empty()) {
+        const std::uint32_t n = static_cast<std::uint32_t>(g_steps.size());
+        wgpuCommandEncoderResolveQuerySet(enc, g_profile_queries, 0, n * 2, g_profile_resolve, 0);
+        wgpuCommandEncoderCopyBufferToBuffer(enc, g_profile_resolve, 0, g_profile_read, 0, n * 16);
     }
     if (measure && card_work) {
         writes.beginningOfPassWriteIndex = WGPU_QUERY_SET_INDEX_UNDEFINED;
@@ -7358,6 +7437,7 @@ void submit(WGPUTextureView present_view = nullptr) {
 #endif
     }
     }
+    if (!g_steps.empty()) steps_read();
     g_commands.clear();
     g_command_info.clear();
     ++g_serial;
@@ -8911,6 +8991,7 @@ bool init(Mode m) {
 #ifndef PS2_DEKO
     if (hw::enabled() && !g_bench.configured && os::env("PS2_GPU_HW_LIVE") != "0") {  // PS2_GPU_HW=1 without the bench draws the running game's plain shapes on the card
         hw::Context hc{g_device, g_queue, g_vram, g_tables, g_clut, g_scratch, g_cache, g_layout, {}, kUpload, kLoadClut, kRaster, kDecode, kSnapshot, g_scale, nullptr, bytes_of_vram(), kGsShader};
+        hc.time_pass = [](const char *what) { return step_writes(-1, what); };
         g_live = hw::live_init(hc);
     }
 #endif  // !PS2_DEKO

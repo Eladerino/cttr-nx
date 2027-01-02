@@ -32,6 +32,9 @@ struct VOut {
 @group(0) @binding(5) var<storage, read> clut: array<u32>;  // the palettes, 512 entries per slot
 @group(0) @binding(6) var src_tex: texture_2d<f32>;  // the picture another target holds, when a shape's texture IS that picture (setup word 41 bit 0)
 
+@group(0) @binding(7) var own_tex: texture_2d<f32>;  // the picture drawn on as it was before the batch, for a partial frame mask (setup word 41 bit 2)
+
+override SUMS16: bool = false;  // fs_sums_in and fs_sums_out: a 16-bit picture
 override ALPHA_ONLY: bool = false;  // the draw that writes only the alpha channel (raw alpha), for shapes that blend with their alpha as the factor
 override PROBE: u32 = 0u;  // PS2_GPU_HW_PROBE (measuring aid, wrong picture): 1 = nearest sampling only
 override DIRECT: bool = false;  // textures are read from graphics memory here instead of from `decoded`
@@ -315,8 +318,9 @@ fn shade(in: VOut) -> Shaded {
         let edge_mem = (setups[b + 41u] & 2u) != 0u;
         var t: vec4<f32>;
         if ((flags & F_BILINEAR) == 0u || PROBE == 1u) {
-            let x = u32(wrap_coord(i32(floor(u)), sw, mu, minu, maxu));
-            let y = u32(wrap_coord(i32(floor(vv)), sh, mv, minv, maxv));
+            // a texel's edge often lies exactly on a pixel (a sprite drawn 1:1): the card's interpolation may come out a hair below it
+            let x = u32(wrap_coord(i32(floor(u + 0.0003)), sw, mu, minu, maxu));
+            let y = u32(wrap_coord(i32(floor(vv + 0.0003)), sh, mv, minv, maxv));
             if (from_target) {
                 t = target_texel(tex, x, y, edge_mem);
             } else if (DIRECT) {
@@ -496,7 +500,63 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     if ((setups[in.si * STRIDE + 40u] & 1u) != 0u && !ALPHA_ONLY) {
         out_a = s.factor;
     }
+    if ((setups[in.si * STRIDE + 41u] & 4u) != 0u) {
+        return keep_masked(in, vec4<f32>(s.rgb, out_a));
+    }
     return vec4<f32>(s.rgb, out_a);
+}
+
+// A frame mask that splits a channel: the new bits where it is clear, the picture's old ones where it is set (write_frame of gs.wgsl; a 16-bit picture keeps the
+// top 5 bits of a colour and the top one of alpha).
+fn keep_masked(in: VOut, c: vec4<f32>) -> vec4<f32> {
+    let b = in.si * STRIDE;
+    let m = setups[b + 4u];
+    let fpsm = setups[b + 3u];
+    var mask = vec4<u32>(m & 0xFFu, (m >> 8u) & 0xFFu, (m >> 16u) & 0xFFu, m >> 24u);
+    var keep = vec4<u32>(255u);
+    if (fpsm == 0x02u || fpsm == 0x0Au) {
+        keep = vec4<u32>(0xF8u, 0xF8u, 0xF8u, 0x80u);
+    }
+    let new8 = vec4<u32>(clamp(c * 255.0 + vec4<f32>(0.5), vec4<f32>(0.0), vec4<f32>(255.0)));
+    let old8 = vec4<u32>(clamp(textureLoad(own_tex, vec2<i32>(in.pos.xy), 0) * 255.0 + vec4<f32>(0.5), vec4<f32>(0.0), vec4<f32>(255.0)));
+    return vec4<f32>(((new8 & ~mask) | (old8 & mask)) & keep) / 255.0;
+}
+
+// ---- Cd + (Cs * C >> 7) and Cd + (-Cs * C >> 7) with the clamp off. The chip keeps the low 8 bits of each step, and a sum modulo 256 does not depend on the order.
+// So the colours go into a picture of half floats (fs_sums_in), the card's blender adds every shape's term (fs_wrap), and fs_sums_out writes the sums back modulo 256. A 16-bit
+// picture holds its colours in steps of 8, and (8 d + v) >> 3 = d + (v >> 3), so there everything is counted in steps, modulo 32. Alpha: the last shape's own.
+@fragment
+fn fs_wrap(in: VOut) -> @location(0) vec4<f32> {
+    let s = shade(in);
+    let b = in.si * STRIDE;
+    let modes = setups[b + 7u];
+    let a = i32(s.alpha * 255.0 + 0.5);
+    let c = select(a, i32(setups[b + 9u]), ((modes >> 16u) & 3u) == 2u);
+    var v = vec3<i32>(s.rgb * 255.0 + vec3<f32>(0.5)) * c;
+    if (((modes >> 12u) & 3u) == 2u) {
+        v = -v;
+    }
+    v = v >> vec3<u32>(7u);
+    let fpsm = setups[b + 3u];
+    if (fpsm == 0x02u || fpsm == 0x0Au) {
+        v = (v >> vec3<u32>(3u)) & vec3<i32>(31);
+    } else {
+        v = v & vec3<i32>(255);
+    }
+    return vec4<f32>(vec3<f32>(v), f32(a));
+}
+
+@fragment
+fn fs_sums_in(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    let c = floor(textureLoad(src_tex, vec2<i32>(pos.xy), 0) * 255.0 + vec4<f32>(0.5));
+    return vec4<f32>(select(c.rgb, floor(c.rgb / 8.0), SUMS16), c.a);
+}
+
+@fragment
+fn fs_sums_out(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    let t = vec4<u32>(textureLoad(src_tex, vec2<i32>(pos.xy), 0) + vec4<f32>(0.5));
+    let c = select(t.rgb & vec3<u32>(255u), (t.rgb & vec3<u32>(31u)) << vec3<u32>(3u), SUMS16);
+    return vec4<f32>(vec3<f32>(c), f32(t.a & 255u)) / 255.0;
 }
 
 //DUAL_BEGIN

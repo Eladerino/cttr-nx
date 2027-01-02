@@ -46,6 +46,7 @@ struct Context {
     const char *gs_shader;  // gs.wgsl text, the trial's compute helpers are appended to it
     void (*read_vram)(std::vector<std::uint32_t> &out) = nullptr;  // copies graphics memory to the processor (for the judge)
     const std::vector<std::uint32_t> *painter_vram = nullptr;  // graphics memory after the painter's replay of the same frame
+    const WGPUPassTimestampWrites *(*time_pass)(const char *what) = nullptr;  // the running game: the timestamps of the next pass while a submit is timed step by step, else null
     void (*read_before)(std::vector<std::uint32_t> &out) = nullptr;  // graphics memory as it was before the frame (the copy the replays start from)
 };
 
@@ -110,6 +111,7 @@ void live_prepare();                           // submit: the data of the card's
 WGPUComputePassEncoder live_encode(WGPUCommandEncoder enc, std::uint32_t upto, WGPUComputePassEncoder pass);
 void live_submitted();                         // submit: the work is handed over
 void live_stats();
+void live_report(std::uint64_t pictures);  // the speed log's [card] lines: what the card path did since the last call
 // PS2_GPU_HW_TIME=1: the window thread's time in wgpu's finish and submit, split by submits with and without card work. live_clock is 0 when the switch is off.
 std::uint64_t live_clock();
 void live_wgpu_time(bool card, std::uint64_t before_finish, std::uint64_t before_submit, std::uint64_t after);
