@@ -2016,14 +2016,15 @@ std::uint32_t pipe_key(const Look &l, bool depth_only, bool alpha_only) {
     return (l.blend ? 1u : 0u) | (l.src << 1) | (l.dst << 4) | (l.op << 7) | (l.ztest << 9) | ((l.zwrite ? 1u : 0u) << 11) | (l.mask << 12) | ((l.two_pass ? 1u : 0u) << 16) | ((depth_only ? 1u : 0u) << 17) | ((alpha_only ? 1u : 0u) << 18) | ((dual ? 1u : 0u) << 19) | (l.premul << 20) | ((l.fix ? 1u : 0u) << 22) | ((l.wrap ? 1u : 0u) << 23);
 }
 // What a lean program is made for (hwdraw.wgsl, LEAN_*), packed: bits 0 to 6 the flags, 7 to 10 the texture's format, 11 a 16-bit palette, 12 to 15 the wrap modes, 16 and 17 the
-// texture function, 18 to 22 the alpha test and what a failed one does, 23 a sprite above scale 1, 28 always (0 = the full program).
+// texture function, 18 to 22 the alpha test and what a failed one does, 23 a sprite above scale 1, 24 the texture is a picture of the card, 25 and 26 above scale 1 one drawn at the scale and a sprite that may copy it one to one,
+// 27 a partial frame mask, 29 that on a 16-bit picture, 28 always (0 = the full program).
 constexpr std::uint32_t kLeanFlags[7] = {2u, 4u, 16u, 64u, 8192u, 16384u, 32768u};
 constexpr std::uint32_t kLeanFormats[9] = {0x00, 0x01, 0x02, 0x0A, 0x13, 0x14, 0x1B, 0x24, 0x2C};
-constexpr std::uint32_t kLeanSprite = 1u << 23, kLean = 1u << 28;
+constexpr std::uint32_t kLeanSprite = 1u << 23, kLeanPicture = 1u << 24, kLeanUpscaled = 1u << 25, kLeanCopy = 1u << 26, kLeanMerge = 1u << 27, kLean = 1u << 28, kLeanFrame16 = 1u << 29;
 // The features of a setup's shapes, 0 when they need the full program. What a shape can't show is left out of them, so that fewer programs are made.
-std::uint32_t feat_of(const std::uint32_t *s, const Look &l) {
-    if (l.skip || l.wrap || l.merge || (s[0] & 4096u)) return 0;
-    std::uint32_t f = kLean;
+std::uint32_t feat_of(const std::uint32_t *s, const Look &l, bool fed) {
+    if (l.skip || l.wrap || (l.merge && l.alpha_two) || (s[0] & 4096u)) return 0;
+    std::uint32_t f = kLean | (l.merge ? kLeanMerge | (s[3] == 0x02 || s[3] == 0x0A ? kLeanFrame16 : 0u) : 0u);
     const auto flag = [&](int i) { return (s[0] & kLeanFlags[i]) ? 1u << i : 0u; };
     f |= flag(1);
     if ((s[0] & 64u) && (s[7] & 7u) != 1u) f |= flag(3) | (s[7] & 7u) << 18 | ((s[7] >> 4) & 3u) << 21;
@@ -2033,12 +2034,13 @@ std::uint32_t feat_of(const std::uint32_t *s, const Look &l) {
     if (at == std::end(kLeanFormats)) return 0;
     const bool indexed = s[14] >= 0x13, sixteen = indexed && s[16] != 0 && s[16] != 1;
     if (sixteen || (!indexed && s[14] != 0)) f |= flag(6);
-    return f | static_cast<std::uint32_t>(at - std::begin(kLeanFormats)) << 7 | (sixteen ? 1u << 11 : 0u) | ((s[7] >> 24) & 15u) << 12 | ((s[7] >> 20) & 3u) << 16;
+    return f | (fed ? kLeanPicture : 0u) | static_cast<std::uint32_t>(at - std::begin(kLeanFormats)) << 7 | (sixteen ? 1u << 11 : 0u) | ((s[7] >> 24) & 15u) << 12 | ((s[7] >> 20) & 3u) << 16;
 }
 void feat_values(std::uint32_t f, std::uint32_t *v) {
     v[0] = 0;
     for (int i = 0; i < 7; ++i) v[0] |= (f >> i & 1u) ? kLeanFlags[i] : 0u;
     v[1] = kLeanFormats[std::min((f >> 7) & 15u, 8u)], v[2] = (f >> 11) & 1u, v[3] = (f >> 12) & 3u, v[4] = (f >> 14) & 3u, v[5] = (f >> 16) & 3u, v[6] = (f >> 18) & 7u, v[7] = (f >> 21) & 3u, v[8] = (f >> 23) & 1u;
+    v[9] = (f >> 24) & 1u, v[10] = (f >> 25) & 1u, v[11] = (f >> 26) & 1u, v[12] = (f >> 27) & 1u, v[13] = (f >> 29) & 1u;
 }
 std::mutex g_scope_mutex;
 std::set<std::uint64_t> g_pending;  // keys whose creation was started
@@ -2103,7 +2105,7 @@ WGPURenderPipeline build_pipeline(const Look &l, bool depth_only, bool alpha_onl
     ds.format = WGPUTextureFormat_Depth32Float;
     ds.depthWriteEnabled = (depth_only ? true : alpha_only ? false : (l.zwrite && !l.two_pass)) ? WGPUOptionalBool_True : WGPUOptionalBool_False;
     ds.depthCompare = l.ztest == 0 ? WGPUCompareFunction_Always : l.ztest == 1 ? WGPUCompareFunction_GreaterEqual : WGPUCompareFunction_Greater;
-    WGPUConstantEntry k[19];
+    WGPUConstantEntry k[24];
     for (auto &e : k) e = WGPU_CONSTANT_ENTRY_INIT;
     k[0].key = sv("DEPTH_ONLY");
     k[0].value = depth_only ? 1.0 : 0.0;
@@ -2134,13 +2136,13 @@ WGPURenderPipeline build_pipeline(const Look &l, bool depth_only, bool alpha_onl
     WGPUFragmentState fs = WGPU_FRAGMENT_STATE_INIT;
     fs.module = g_gpu.render_module;
     if (feat) {  // a lean program: what the setups turn on, as constants
-        static const char *const names[9] = {"LEAN_FLAGS", "LEAN_PSM", "LEAN_CLUT16", "LEAN_WRAP_U", "LEAN_WRAP_V", "LEAN_TFX", "LEAN_ATST", "LEAN_AFAIL", "LEAN_SPRITE"};
-        std::uint32_t values[9];
+        static const char *const names[14] = {"LEAN_FLAGS", "LEAN_PSM", "LEAN_CLUT16", "LEAN_WRAP_U", "LEAN_WRAP_V", "LEAN_TFX", "LEAN_ATST", "LEAN_AFAIL", "LEAN_SPRITE", "LEAN_PICTURE", "LEAN_UPSCALED", "LEAN_COPY", "LEAN_MERGE", "LEAN_FRAME16"};
+        std::uint32_t values[14];
         feat_values(feat, values);
-        for (int i = 0; i < 9; ++i) k[10 + i].key = sv(names[i]), k[10 + i].value = static_cast<double>(values[i]);
+        for (int i = 0; i < 14; ++i) k[10 + i].key = sv(names[i]), k[10 + i].value = static_cast<double>(values[i]);
     }
     fs.entryPoint = sv(l.wrap ? "fs_wrap" : feat ? (dual ? "fs_lean_dual" : "fs_lean") : dual ? "fs_dual" : "fs");
-    fs.constantCount = feat ? 19 : 10;
+    fs.constantCount = feat ? 24 : 10;
     fs.constants = k;
     fs.targetCount = 1;
     fs.targets = &ct;
@@ -3024,6 +3026,8 @@ struct Tgt {
     Pg pages, dpages, zpages, zdpages;  // pages of memory the rectangles above cover (valid, drawn; the depth's valid, drawn)
     std::uint64_t used = 0;
     std::uint32_t seq = 0, zseq = 0;    // the order of the last colour and depth draw, so write-backs keep the chip's order
+    Pg copied[2];                         // copy_back: the pages already copied to memory since the draw `copied_at` (colour, depth)
+    std::uint32_t copied_at[2] = {};
     std::uint64_t sync_serial = ~0ull;  // the submit for which sync_rec is a copy of `fmt` in the setups buffer
     std::uint32_t sync_rec = 0;
 };
@@ -3041,7 +3045,7 @@ struct LOp {
 
 struct Stats {
     std::uint64_t card_batches = 0, card_shapes = 0, painter_batches = 0, painter_shapes = 0, runs = 0, draws = 0;
-    std::uint64_t loads = 0, load_px = 0, stores = 0, store_px = 0, store_zs = 0, load_zs = 0, growths = 0, evictions = 0, display_card = 0, display_memory = 0, state_drops = 0;
+    std::uint64_t loads = 0, load_px = 0, stores = 0, store_px = 0, store_zs = 0, store_z_px = 0, load_zs = 0, growths = 0, evictions = 0, display_card = 0, display_memory = 0, state_drops = 0;
     struct Cause {
         std::uint64_t n = 0, px = 0;
     };
@@ -3142,8 +3146,9 @@ void store_depth(Tgt &t, Stats::Cause &why) {
     const Rect d = t.g ? clipped(*t.g, t.zdrawn) : Rect();
     if (!d.empty()) {
         sync_op(LOp::StoreZ, t, d);
+        const std::uint64_t px = static_cast<std::uint64_t>(d.x1 - d.x0 + 1) * (d.y1 - d.y0 + 1);
         ++LV.st.store_zs, ++why.n;
-        why.px += static_cast<std::uint64_t>(d.x1 - d.x0 + 1) * (d.y1 - d.y0 + 1);
+        LV.st.store_z_px += px, why.px += px;
         if (g_log) std::fprintf(stderr, "[hw-live] store depth zbp %u psm %02X %d,%d-%d,%d\n", t.zbp, t.zpsm, d.x0, d.y0, d.x1, d.y1);
     }
     t.zdrawn = Rect();
@@ -3170,6 +3175,56 @@ void write_back_if(const Pg &p, Stats::Cause &why, Skip skip) {
 // `keep`: the colour picture of that target stays on the card.
 void write_back(const Pg &p, Stats::Cause &why, const Tgt *keep = nullptr) {
     write_back_if(p, why, [keep](const Tgt &t, int kind) { return kind == 0 && &t == keep; });
+}
+
+// The part of a picture that lies in the pages `p`, as the smallest rectangle around it.
+Rect part_in(const Rect &drawn, std::uint32_t bp, std::uint32_t bw, std::uint32_t psm, const Pg &p) {
+    const int ph = psm == 0x02 || psm == 0x0A || psm == 0x32 || psm == 0x3A ? 64 : 32;
+    Rect out;
+    for (int py = drawn.y0 / ph; py <= drawn.y1 / ph; ++py)
+        for (int px = drawn.x0 / 64; px <= drawn.x1 / 64; ++px) {
+            Pg one;
+            pages_of(bp, bw, psm, px * 64, py * ph, px * 64, py * ph, one);
+            if ((one & p).any()) out.add(std::max(drawn.x0, px * 64), std::max(drawn.y0, py * ph), std::min(drawn.x1, px * 64 + 63), std::min(drawn.y1, py * ph + ph - 1));
+        }
+    return out;
+}
+
+// Memory is made current in these pages only: what the card holds newer there is copied, and the pictures (all but the colour of `keep`) stay newer than memory as a whole.
+// For a few texels past a picture's edge, where the next buffer begins: a whole depth buffer went back for one row of them.
+void copy_back(const Pg &p, Stats::Cause &why, const Tgt *keep) {
+    struct E {
+        std::uint32_t seq;
+        int kind;
+        Tgt *t;
+    };
+    std::vector<E> v;
+    for (auto &t : LV.targets) {
+        for (int kind = 0; kind < 2; ++kind) {
+            if (kind == 0 ? t.get() == keep || t->drawn.empty() : t->zdrawn.empty()) continue;
+            const std::uint32_t at = kind == 0 ? t->seq : t->zseq;
+            if (t->copied_at[kind] != at) t->copied[kind].reset(), t->copied_at[kind] = at;
+            const Pg q = (kind == 0 ? t->dpages : t->zdpages) & p & ~t->copied[kind];
+            if (q.none()) continue;
+            t->copied[kind] |= q;
+            v.push_back({at, kind, t.get()});
+        }
+    }
+    std::sort(v.begin(), v.end(), [](const E &a, const E &b) { return a.seq != b.seq ? a.seq < b.seq : a.kind < b.kind; });
+    for (const E &e : v) {
+        Tgt &t = *e.t;
+        const Rect all = t.g ? clipped(*t.g, e.kind == 0 ? t.drawn : t.zdrawn) : Rect();
+        const Rect d = all.empty() ? Rect() : part_in(all, e.kind == 0 ? t.fbp : t.zbp, t.fbw, e.kind == 0 ? t.fpsm : t.zpsm, p);
+        if (d.empty() || covers(d, all)) {
+            e.kind == 0 ? store_color(t, why) : store_depth(t, why);
+            continue;
+        }
+        sync_op(e.kind == 0 ? LOp::Store : LOp::StoreZ, t, d);
+        ++(e.kind == 0 ? LV.st.stores : LV.st.store_zs), ++why.n;
+        const std::uint64_t px = static_cast<std::uint64_t>(d.x1 - d.x0 + 1) * (d.y1 - d.y0 + 1);
+        why.px += px;
+        (e.kind == 0 ? LV.st.store_px : LV.st.store_z_px) += px;
+    }
 }
 
 void store_all(Tgt &t, Stats::Cause &why) {
@@ -3633,62 +3688,113 @@ bool feed_format_ok(std::uint32_t fpsm, std::uint32_t tpsm) {
     return (fpsm == 2 || fpsm == 0x0A) && tpsm == fpsm;
 }
 
-// The texels a setup's shapes can read (one more on each side for the bilinear taps), as the shader addresses them; false when it cannot be told (q <= 0, region repeat).
+// The texels a setup's shapes can read, before the wrap modes: [0] when the texture comes from memory, [1] when it is a picture drawn at the scale (between its samples
+// the filter reaches less far). `bad` when it cannot be told (q <= 0).
 struct UsedTex {
-    double u0 = 1e30, u1 = -1e30, v0 = 1e30, v1 = -1e30;
+    double lo[2][2] = {{1e30, 1e30}, {1e30, 1e30}}, hi[2][2] = {{-1e30, -1e30}, {-1e30, -1e30}};  // by axis
     bool bad = false, any = false;
 };
 
-bool used_rect(const std::uint32_t *s, const UsedTex &u, Rect &out) {
-    if (u.bad || !u.any || u.u0 > u.u1) return false;
-    const auto axis = [](double lo, double hi, std::uint32_t lg, std::uint32_t mode, std::uint32_t region, int &a, int &b) {
-        const int size = 1 << lg;
+// The texels as the shader addresses them: one rectangle, or up to four where the texture wraps around.
+bool used_rects(const std::uint32_t *s, const UsedTex &u, bool picture, std::vector<Rect> &out) {
+    out.clear();
+    const double *const lo = u.lo[picture], *const hi = u.hi[picture];
+    if (u.bad || !u.any || lo[0] > hi[0] || lo[1] > hi[1]) return false;
+    int from[2][2], to[2][2], pieces[2];
+    for (int axis = 0; axis < 2; ++axis) {
+        const int size = 1 << (axis ? s[15] >> 8 : s[15] & 0xFFu), a = static_cast<int>(lo[axis]), b = static_cast<int>(hi[axis]);
+        const std::uint32_t mode = (s[7] >> (24 + 2 * axis)) & 3u, region = s[18 + axis];
+        pieces[axis] = 1;
         if (mode == 3) {  // (v & mn) | mx
-            a = static_cast<int>(region >> 16), b = a | static_cast<int>(region & 0xFFFFu);
-            return true;
-        }
-        a = static_cast<int>(std::floor(lo)) - 1;
-        b = static_cast<int>(std::floor(hi)) + 1;
-        if (mode == 0) {
-            if (a < 0 || b >= size) a = 0, b = size - 1;  // wraps: the whole texture
+            from[axis][0] = static_cast<int>(region >> 16), to[axis][0] = from[axis][0] | static_cast<int>(region & 0xFFFFu);
+        } else if (mode == 0) {
+            const int first = a & (size - 1), last = b & (size - 1);
+            if (b - a + 1 >= size) from[axis][0] = 0, to[axis][0] = size - 1;
+            else if (first <= last) from[axis][0] = first, to[axis][0] = last;
+            else from[axis][0] = 0, to[axis][0] = last, from[axis][1] = first, to[axis][1] = size - 1, pieces[axis] = 2;
         } else {
             const int mn = mode == 2 ? static_cast<int>(region & 0xFFFFu) : 0, mx = mode == 2 ? static_cast<int>(region >> 16) : size - 1;
-            a = std::min(std::max(a, mn), mx), b = std::min(std::max(b, mn), mx);  // clamping is monotone
+            from[axis][0] = std::min(std::max(a, mn), mx), to[axis][0] = std::min(std::max(b, mn), mx);  // clamping is monotone
         }
-        return true;
-    };
-    int ax, bx, ay, by;
-    if (!axis(u.u0, u.u1, s[15] & 0xFFu, (s[7] >> 24) & 3u, s[18], ax, bx) || !axis(u.v0, u.v1, s[15] >> 8, (s[7] >> 26) & 3u, s[19], ay, by)) return false;
-    out = Rect();
-    out.add(ax, ay, bx, by);
+    }
+    for (int j = 0; j < pieces[1]; ++j)
+        for (int i = 0; i < pieces[0]; ++i) {
+            Rect one;
+            one.add(from[0][i], from[1][j], to[0][i], to[1][j]);
+            out.push_back(one);
+        }
     return true;
 }
 
-// The texture coordinates the shapes of every setup of a batch reach.
+// Is a sprite a copy at almost one texel to a pixel (place_texel's rt_copy; the margins here are a little wider than the shader's)?
+bool nearly_copy(const std::uint32_t *r, const std::uint32_t *s) {
+    if (live_scale() == 1 || !(s[14] <= 2 || s[14] == 0x0A)) return false;
+    const float q = f(r[20]), dx = f(r[6]), dy = f(r[7]);
+    float du = std::fabs(f(r[18]) - f(r[15])), dv = std::fabs(f(r[19]) - f(r[16]));
+    if (s[0] & 16u) du /= 16.0f, dv /= 16.0f;
+    else du = du / (q == 0.0f ? 1.0f : std::fabs(q)) * static_cast<float>(1u << (s[15] & 15u)), dv = dv / (q == 0.0f ? 1.0f : std::fabs(q)) * static_cast<float>(1u << ((s[15] >> 8) & 15u));
+    const float a = dx != 0.0f ? du / std::fabs(dx) : 0.0f, c = dy != 0.0f ? dv / std::fabs(dy) : 0.0f;
+    const auto near_one = [](float v) { return std::fabs(v - 1.0f) <= 0.06f; };
+    return near_one(a) && near_one(c) && !(a >= 1.0f && c >= 1.0f);
+}
+
+// The texels the shapes of every setup of a batch reach. A screen-wide effect reads a picture to its very edge, and one texel more would be the next buffer's memory (often
+// the depth buffer's, which then had to be written back for nothing), so the range of a sprite is worked out from the samples it covers, inside its scissor. A texel the
+// filter reads with a weight of nothing does not count.
 const std::vector<UsedTex> &used_coords(const LiveBatch &b) {
     static std::vector<UsedTex> used;
     used.assign(b.setup_count, UsedTex());
-    for (std::uint32_t i = 0; i < b.prim_count; ++i) {  // the texture coordinates of every shape (the interpolated s/q lies between the corners' when q > 0)
+    const double scale = live_scale(), eps = 1.0 / 4096.0;
+    for (std::uint32_t i = 0; i < b.prim_count; ++i) {
         const std::uint32_t *r = b.prims + static_cast<std::size_t>(i) * kPrimWords;
         const std::uint32_t *s = b.setups + static_cast<std::size_t>(r[0]) * kSetupWords;
         if (!(s[0] & 2u)) continue;
         UsedTex &u = used[r[0]];
-        u.any = true;
-        const bool fst = (s[0] & 16u) != 0;
-        const double sw = static_cast<double>(1u << (s[15] & 0xFFu)), sh = static_cast<double>(1u << (s[15] >> 8));
-        const auto acc = [&](float sv, float tv, float qv) {
-            double uu, vv;
-            if (fst) uu = sv / 16.0, vv = tv / 16.0;
-            else if (qv > 0.0f) uu = sv / qv * sw, vv = tv / qv * sh;
-            else { u.bad = true; return; }
-            if (!(uu > -1e9 && uu < 1e9 && vv > -1e9 && vv < 1e9)) { u.bad = true; return; }
-            u.u0 = std::min(u.u0, uu), u.u1 = std::max(u.u1, uu), u.v0 = std::min(u.v0, vv), u.v1 = std::max(u.v1, vv);
-        };
+        const bool fst = (s[0] & 16u) != 0, linear = (s[0] & 16384u) != 0;
+        const double size[2] = {static_cast<double>(1u << (s[15] & 0xFFu)), static_cast<double>(1u << (s[15] >> 8))};
+        const auto add = [&](int axis, int picture, double lo, double hi) { u.lo[picture][axis] = std::min(u.lo[picture][axis], lo), u.hi[picture][axis] = std::max(u.hi[picture][axis], hi); };
+        const auto sane = [&](double v) { return v > -1e6 && v < 1e6; };
         if ((r[1] & 3u) == 0) {
-            for (int k = 0; k < 3; ++k) acc(f(r[15 + 3 * k]), f(r[16 + 3 * k]), f(r[17 + 3 * k]));
-        } else {
-            acc(f(r[15]), f(r[16]), f(r[20]));
-            acc(f(r[18]), f(r[19]), f(r[20]));
+            u.any = true;
+            // a triangle: its corners' coordinates (the interpolated s/q lies between them when q > 0), and one texel more on each side
+            for (int k = 0; k < 3; ++k)
+                for (int axis = 0; axis < 2; ++axis) {
+                    const float q = f(r[17 + 3 * k]), c = f(r[15 + 3 * k + axis]);
+                    const double v = fst ? c / 16.0 : q > 0.0f ? static_cast<double>(c) / q * size[axis] : 1e30;
+                    if (!sane(v)) { u.bad = true; continue; }
+                    for (int picture = 0; picture < 2; ++picture) add(axis, picture, std::floor(v) - 1, std::floor(v) + 1);
+                }
+            continue;
+        }
+        const float q = f(r[20]);
+        if (!fst && !(q > 0.0f)) { u.any = u.bad = true; continue; }
+        const bool copy = linear && nearly_copy(r, s);
+        double at[2][2];
+        bool empty = false;
+        for (int axis = 0; axis < 2; ++axis) {
+            const double x0 = f(r[4 + axis]), x1 = x0 + f(r[6 + axis]);
+            const double first = std::max(std::ceil(std::min(x0, x1)), static_cast<double>(s[10 + axis] & 0xFFFFu)), last = std::min(std::ceil(std::max(x0, x1)) - 1.0, static_cast<double>(s[10 + axis] >> 16));
+            if (last < first) { empty = true; break; }
+            double c0 = f(r[15 + axis]), c1 = f(r[18 + axis]);
+            if (fst) c0 /= 16.0, c1 /= 16.0;
+            else c0 = c0 / q * size[axis], c1 = c1 / q * size[axis];
+            const double step = x1 != x0 ? (c1 - c0) / (x1 - x0) : 0.0;
+            const double reach = !linear && std::fabs(step) > 0.9995 ? 0.0 : 0.5 - 0.5 / scale;  // the samples lie around the pixel's corner (place_texel)
+            const double a = c0 + (first - reach - x0) * step, z = c0 + (last + reach - x0) * step;
+            at[axis][0] = std::min(a, z), at[axis][1] = std::max(a, z);
+            if (!sane(at[axis][0]) || !sane(at[axis][1])) { u.any = u.bad = true, empty = true; break; }
+        }
+        if (empty) continue;
+        u.any = true;
+        for (int axis = 0; axis < 2; ++axis) {
+            const double lo = at[axis][0], hi = at[axis][1];
+            if (!linear) {
+                for (int picture = 0; picture < 2; ++picture) add(axis, picture, std::floor(lo - eps), std::floor(hi + 2 * eps));
+                continue;
+            }
+            const double wide = copy ? scale - 1.0 : 0.0, finest = std::floor((std::floor(lo * scale - 0.5 + eps) - wide) / scale), furthest = std::floor((std::ceil(hi * scale - 0.5 - eps) + wide) / scale);
+            add(axis, 1, finest, furthest);
+            add(axis, 0, std::min(finest, std::floor(lo - 0.5 + eps)), std::max(furthest, std::ceil(hi - 0.5 - eps)));
         }
     }
     return used;
@@ -3729,6 +3835,7 @@ Tgt *pick_source(const LiveBatch &b, Tgt &T, std::vector<std::uint8_t> &fed, Rec
     const bool self = S == &T;
     if (!(g_feedback & (self ? 2 : 1))) return nullptr;
     const std::vector<UsedTex> &used = used_coords(b);
+    static std::vector<Rect> pieces;
     const Gen &SG = *S->g;
     Pg used_pages;
     bool any = false;
@@ -3744,33 +3851,33 @@ Tgt *pick_source(const LiveBatch &b, Tgt &T, std::vector<std::uint8_t> &fed, Rec
         const std::uint32_t *s = b.setups + static_cast<std::size_t>(i) * kSetupWords;
         if (!(s[0] & 2u) || !used[i].any) continue;
         if (s[12] == S->fbp && s[13] == S->fbw && feed_format_ok(S->fpsm, s[14])) {
-            Rect u;
-            if (!used_rect(s, used[i], u)) return refuse("texel range unknown");
+            if (!used_rects(s, used[i], true, pieces)) return refuse("texel range unknown");
             // Texels inside the picture's texture are read from it (made current first: a part never loaded, or stale, is loaded from memory). Texels past its edge (the
             // one-texel margin of a strip at the bottom edge, a texture that reaches into the next buffer) are read from memory by the shader (setup word 41 bit 1); they
             // are none of this picture's pixels as long as their pages hold none of its drawn part. A texel right of the buffer's width is the same picture's again, one row
             // of pages lower for every width (a glow reads a small picture through a texture wider than its buffer): the shader reads it there, so the part read is a
             // rectangle for every width.
-            if (u.y0 < 0 || u.x0 < 0) return refuse("texels before the picture's origin");
             const int rows = static_cast<int>(page_rows(s[14] == 0x1B || s[14] == 0x24 || s[14] == 0x2C ? 0 : s[14]));
-            for (int past = u.x0 / SG.w; past <= u.x1 / SG.w; ++past) {
-                const int x0 = std::max(u.x0 - past * SG.w, 0), x1 = std::min(u.x1 - past * SG.w, SG.w - 1), y0 = u.y0 + past * rows, y1 = u.y1 + past * rows;
-                if (y1 >= SG.h) pages_of(s[12], s[13], s[14], x0, std::max(y0, SG.h), x1, y1, out_pages);
-                Rect in;
-                if (y0 < SG.h) in.add(x0, y0, x1, std::min(y1, SG.h - 1));
-                if (in.empty()) continue;
-                need = unite(need, in);
-                pages_of(s[12], s[13], s[14], in.x0, in.y0, in.x1, in.y1, used_pages);
-                if (self) copy_box = unite(copy_box, in);
+            for (const Rect &u : pieces) {
+                if (u.y0 < 0 || u.x0 < 0) return refuse("texels before the picture's origin");
+                for (int past = u.x0 / SG.w; past <= u.x1 / SG.w; ++past) {
+                    const int x0 = std::max(u.x0 - past * SG.w, 0), x1 = std::min(u.x1 - past * SG.w, SG.w - 1), y0 = u.y0 + past * rows, y1 = u.y1 + past * rows;
+                    if (y1 >= SG.h) pages_of(s[12], s[13], s[14], x0, std::max(y0, SG.h), x1, y1, out_pages);
+                    Rect in;
+                    if (y0 < SG.h) in.add(x0, y0, x1, std::min(y1, SG.h - 1));
+                    if (in.empty()) continue;
+                    need = unite(need, in);
+                    pages_of(s[12], s[13], s[14], in.x0, in.y0, in.x1, in.y1, used_pages);
+                    if (self) copy_box = unite(copy_box, in);
+                }
             }
             if ((out_pages & S->dpages).any()) return refuse("texels past the picture's edge lie in its drawn pages");
             fed[i] = 1;
             any = true;
         } else {  // another texture, read from memory: it must not need the picture in memory
             Pg fp;
-            Rect u;
-            if (!used_rect(s, used[i], u)) u = tex_rect(s);
-            pages_of(s[12], s[13], s[14], u.x0, u.y0, u.x1, u.y1, fp);
+            if (!used_rects(s, used[i], false, pieces)) pieces.assign(1, tex_rect(s));
+            for (const Rect &u : pieces) pages_of(s[12], s[13], s[14], u.x0, u.y0, u.x1, u.y1, fp);
             if ((fp & S->dpages).any()) return refuse("another texture of the batch reads the picture's memory");
         }
     }
@@ -3813,21 +3920,13 @@ bool paints_over(const LiveBatch &b, const std::vector<Look> &looks, const Rect 
     return false;
 }
 
-// The features of one shape: its setup's, and above scale 1 the rules for sprites. A texture drawn at the scale needs the full program (gs.wgsl, sample_upscaled), and so does
-// a copy at almost one texel to a pixel (place_texel's rt_copy; the margins here are a little wider than the shader's).
+// The features of one shape: its setup's, and above scale 1 the rules for sprites. The shader decides whether a sprite is a copy at
+// almost one texel to a pixel (place_texel's rt_copy); only the programs for shapes near that hold both ways (the margins here are a little wider than the shader's).
 std::uint32_t lean_shape(const std::uint32_t *r, const std::uint32_t *s, std::uint32_t kind, std::uint32_t feat) {
     if (!(feat & 1u) || live_scale() == 1) return feat;  // no texture
-    if (r[1] & 0x100u) return 0;
+    if ((feat & kLeanPicture) || (r[1] & 0x100u)) feat |= kLeanUpscaled;
     if (kind == 0) return feat;
-    if (s[14] <= 2 || s[14] == 0x0A) {
-        const float q = f(r[20]), dx = f(r[6]), dy = f(r[7]);
-        float du = std::fabs(f(r[18]) - f(r[15])), dv = std::fabs(f(r[19]) - f(r[16]));
-        if (s[0] & 16u) du /= 16.0f, dv /= 16.0f;
-        else du = du / (q == 0.0f ? 1.0f : std::fabs(q)) * static_cast<float>(1u << (s[15] & 15u)), dv = dv / (q == 0.0f ? 1.0f : std::fabs(q)) * static_cast<float>(1u << ((s[15] >> 8) & 15u));
-        const float a = dx != 0.0f ? du / std::fabs(dx) : 0.0f, c = dy != 0.0f ? dv / std::fabs(dy) : 0.0f;
-        const auto near_one = [](float v) { return std::fabs(v - 1.0f) <= 0.06f; };
-        if (near_one(a) && near_one(c) && !(a >= 1.0f && c >= 1.0f)) return 0;
-    }
+    if (nearly_copy(r, s)) feat |= kLeanCopy;
     return feat | kLeanSprite;
 }
 
@@ -4026,9 +4125,10 @@ bool batch(const LiveBatch &b) {
             pages_of(s[12], s[13], s[14], u.x0, u.y0, u.x1, u.y1, p);
             if ((p & newer).any()) {  // the texture lies over a picture: only the part its shapes read counts
                 if (!coords) coords = &used_coords(b);
-                if (Rect c; used_rect(s, (*coords)[i], c)) {
+                static std::vector<Rect> pieces;
+                if (used_rects(s, (*coords)[i], false, pieces)) {
                     p.reset();
-                    pages_of(s[12], s[13], s[14], c.x0, c.y0, c.x1, c.y1, p);
+                    for (const Rect &c : pieces) pages_of(s[12], s[13], s[14], c.x0, c.y0, c.x1, c.y1, p);
                 }
             }
             (top ? upper : plain) |= p;
@@ -4043,7 +4143,7 @@ bool batch(const LiveBatch &b) {
         });
     }
     if (S) {
-        write_back(out_pages, LV.st.by_read, S);  // texels past the picture's edge come from memory
+        copy_back(out_pages, LV.st.by_read, S);  // texels past the picture's edge come from memory
         if (g_read_why.empty()) g_read_why = "another texture, or texels past the picture's edge";
         if (!need.empty()) make_current(*S, need);  // the texels read inside the picture: loaded where never loaded or stale
     }
@@ -4138,7 +4238,7 @@ bool batch(const LiveBatch &b) {
     feats.assign(nset, 0);
     if (g_lean)
         for (std::uint32_t i = 0; i < nset; ++i)
-            if (!fed[i]) feats[i] = feat_of(b.setups + static_cast<std::size_t>(i) * kSetupWords, looks[i]);
+            feats[i] = feat_of(b.setups + static_cast<std::size_t>(i) * kSetupWords, looks[i], fed[i] != 0);
     static std::vector<Box> boxes;
     boxes.resize(nset);
     for (std::uint32_t i = 0; i < nset; ++i) {
@@ -4927,7 +5027,11 @@ WGPUComputePassEncoder live_encode(WGPUCommandEncoder enc, std::uint32_t upto, W
             rd.colorAttachmentCount = 1;
             rd.colorAttachments = &color;
             rd.depthStencilAttachment = &depth;
-            if (c.time_pass) rd.timestampWrites = c.time_pass(op.wrap ? "card: drawing, clamp off" : op.own ? "card: drawing, partial frame mask" : op.src ? "card: drawing, reads a picture" : "card: drawing");
+            bool copies = false;  // the batch copies a picture at almost one texel to a pixel: a step of its own in the speed log
+            if (c.time_pass && op.src)
+                for (std::uint32_t ri = op.run_first; ri < op.run_first + op.run_count && !copies; ++ri)
+                    for (const auto &part : LV.runs[ri].parts) copies |= (part.second & kLeanCopy) != 0;
+            if (c.time_pass) rd.timestampWrites = c.time_pass(op.wrap ? "card: drawing, clamp off" : op.own ? "card: drawing, partial frame mask" : copies ? "card: drawing, copies a picture 1:1" : op.src ? "card: drawing, reads a picture" : "card: drawing");
             WGPURenderPassEncoder rp = memlog::begin_render(enc, &rd);
             wgpuRenderPassEncoderSetVertexBuffer(rp, 0, LV.vbuf, 0, WGPU_WHOLE_SIZE);
             if (op.wrap) {  // the colours first, then the shapes' terms on top
@@ -5195,9 +5299,9 @@ void live_stats() {
     std::fprintf(stderr, "[hw-live] textures that are pictures on the card (PS2_GPU_HW_FEEDBACK=%d): %llu batches sampled another picture, %llu a copy of their own (%llu px copied), %llu refused (written back); %llu 24-bit pictures left on the card for textures of the top byte\n", g_feedback,
                  static_cast<unsigned long long>(s.fed_other), static_cast<unsigned long long>(s.fed_self), static_cast<unsigned long long>(s.copy_px), static_cast<unsigned long long>(s.fed_refused),
                  static_cast<unsigned long long>(s.top_byte_kept));
-    std::fprintf(stderr, "[hw-live] pipelines: %llu made in the background, %llu failed, %llu setups waited for one\n[hw-live] loads %llu colour (%llu px) %llu depth; write-backs %llu colour (%llu px) %llu depth; growths %llu evictions %llu state drops %llu\n", static_cast<unsigned long long>(g_async_done), static_cast<unsigned long long>(g_async_failed), static_cast<unsigned long long>(g_waited_routes), static_cast<unsigned long long>(s.loads),
+    std::fprintf(stderr, "[hw-live] pipelines: %llu made in the background, %llu failed, %llu setups waited for one\n[hw-live] loads %llu colour (%llu px) %llu depth; write-backs %llu colour (%llu px) %llu depth (%llu px); growths %llu evictions %llu state drops %llu\n", static_cast<unsigned long long>(g_async_done), static_cast<unsigned long long>(g_async_failed), static_cast<unsigned long long>(g_waited_routes), static_cast<unsigned long long>(s.loads),
                  static_cast<unsigned long long>(s.load_px), static_cast<unsigned long long>(s.load_zs), static_cast<unsigned long long>(s.stores), static_cast<unsigned long long>(s.store_px),
-                 static_cast<unsigned long long>(s.store_zs), static_cast<unsigned long long>(s.growths), static_cast<unsigned long long>(s.evictions), static_cast<unsigned long long>(s.state_drops));
+                 static_cast<unsigned long long>(s.store_zs), static_cast<unsigned long long>(s.store_z_px), static_cast<unsigned long long>(s.growths), static_cast<unsigned long long>(s.evictions), static_cast<unsigned long long>(s.state_drops));
     std::fprintf(stderr, "[hw-live] write-backs by cause: reader %llu writer %llu overlap %llu texture %llu load %llu growth %llu painter %llu eager %llu other %llu; display from a target %llu, from memory %llu\n",
                  static_cast<unsigned long long>(s.by_reader.n), static_cast<unsigned long long>(s.by_writer.n), static_cast<unsigned long long>(s.by_overlap.n), static_cast<unsigned long long>(s.by_read.n),
                  static_cast<unsigned long long>(s.by_load.n), static_cast<unsigned long long>(s.by_grow.n), static_cast<unsigned long long>(s.by_painter.n), static_cast<unsigned long long>(s.by_eager.n),

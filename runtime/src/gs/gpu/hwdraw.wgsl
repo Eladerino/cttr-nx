@@ -351,17 +351,25 @@ fn between(tex: Tex, w: Wrap, from_target: bool, edge_mem: bool, uv: vec2<f32>) 
     return mix(top, bottom, fr.y);
 }
 
+fn copy_weight(k: i32, f: f32) -> f32 {
+    let n = i32(SCALE);
+    return f32(max(n - abs(k), 0)) * (1.0 - f) + f32(max(n - abs(k - 1), 0)) * f;
+}
+
 // A copy of a picture at almost one to one: on the picture's own samples, with the console's filter as wide as it is there.
 fn copy_texel(tex: Tex, w: Wrap, from_target: bool, edge_mem: bool, uv: vec2<f32>, bilinear: bool) -> vec4<f32> {
     let n = i32(SCALE);
     if (!bilinear) {
         return tap(tex, w, from_target, edge_mem, vec2<i32>(floor(uv * f32(SCALE))));
     }
+    // a tent over 2n - 1 samples of bilinear reads is 2n x 2n samples, each read once with its two weights
     let at = uv * f32(SCALE) - 0.5;
+    let h = vec2<i32>(floor(at));
+    let fr = at - vec2<f32>(h);
     var acc = vec4<f32>(0.0);
-    for (var my = 1 - n; my < n; my = my + 1) {
-        for (var mx = 1 - n; mx < n; mx = mx + 1) {
-            acc = acc + f32((n - abs(mx)) * (n - abs(my))) * between(tex, w, from_target, edge_mem, at + vec2<f32>(f32(mx), f32(my)));
+    for (var j = 1 - n; j <= n; j = j + 1) {
+        for (var i = 1 - n; i <= n; i = i + 1) {
+            acc = acc + copy_weight(i, fr.x) * copy_weight(j, fr.y) * tap(tex, w, from_target, edge_mem, h + vec2<i32>(i, j));
         }
     }
     return floor(clamp(acc / f32(n * n * n * n) + vec4<f32>(0.5), vec4<f32>(0.0), vec4<f32>(255.0)));
@@ -641,13 +649,17 @@ fn keep_masked(in: VOut, c: vec4<f32>) -> vec4<f32> {
     let b = in.si * STRIDE;
     let m = setups[b + 4u];
     let fpsm = setups[b + 3u];
+    return merge_masked(in.pos.xy, c, m, fpsm == 0x02u || fpsm == 0x0Au);
+}
+
+fn merge_masked(pos: vec2<f32>, c: vec4<f32>, m: u32, sixteen: bool) -> vec4<f32> {
     var mask = vec4<u32>(m & 0xFFu, (m >> 8u) & 0xFFu, (m >> 16u) & 0xFFu, m >> 24u);
     var keep = vec4<u32>(255u);
-    if (fpsm == 0x02u || fpsm == 0x0Au) {
+    if (sixteen) {
         keep = vec4<u32>(0xF8u, 0xF8u, 0xF8u, 0x80u);
     }
     let new8 = vec4<u32>(clamp(c * 255.0 + vec4<f32>(0.5), vec4<f32>(0.0), vec4<f32>(255.0)));
-    let old8 = vec4<u32>(clamp(textureLoad(own_tex, vec2<i32>(in.pos.xy), 0) * 255.0 + vec4<f32>(0.5), vec4<f32>(0.0), vec4<f32>(255.0)));
+    let old8 = vec4<u32>(clamp(textureLoad(own_tex, vec2<i32>(pos), 0) * 255.0 + vec4<f32>(0.5), vec4<f32>(0.0), vec4<f32>(255.0)));
     return vec4<f32>(((new8 & ~mask) | (old8 & mask)) & keep) / 255.0;
 }
 
@@ -690,8 +702,7 @@ fn fs_sums_out(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
 
 // ---- The lean programs. One pipeline per combination of what a shape's setup turns on: everything fs() asks the setup at run time is a constant here (LEAN_*, feat_of in
 // hwdraw.cpp), the few numbers left come with the vertices (vs_lean) and not from `setups` for every pixel, and a texel's place in its page is worked out instead of looked
-// up. The arithmetic is that of shade(), to the bit. Not for textures that are pictures of the card or were drawn at the scale, copies at almost one to one, partial
-// frame masks and wrap-around sums: those stay with the full program. (The idea is celosia-nx's lean shaders; the code is not.)
+// up. The arithmetic is that of shade(), to the bit. Wrap-around sums stay with the full program. (The idea is celosia-nx's lean shaders; the code is not.)
 override LEAN_FLAGS: u32 = 0u;  // setup word 0: F_TME, F_FGE, F_FST, F_ATE, F_TCC, F_BILINEAR, F_AEM
 override LEAN_PSM: u32 = 0u;  // the texture's format: 00 01 02 0A 13 14 1B 24 2C
 override LEAN_CLUT16: bool = false;  // its palette holds 16-bit colours
@@ -701,13 +712,18 @@ override LEAN_TFX: u32 = 0u;
 override LEAN_ATST: u32 = 0u;
 override LEAN_AFAIL: u32 = 0u;
 override LEAN_SPRITE: bool = false;  // above scale 1: the texture coordinates follow place_texel
+override LEAN_PICTURE: bool = false;  // the texture is the picture bound as src_tex; texels past its edge come from memory
+override LEAN_UPSCALED: bool = false;  // above scale 1: it was drawn at the scale
+override LEAN_COPY: bool = false;  // above scale 1: a sprite that may be a copy at almost one to one (place_texel decides)
+override LEAN_MERGE: bool = false;  // a partial frame mask
+override LEAN_FRAME16: bool = false;  // LEAN_MERGE: on a 16-bit picture
 
 struct LOut {
     @builtin(position) pos: vec4<f32>,
     @location(0) col: vec4<f32>,
     @location(1) st: vec4<f32>,  // s, t, q, fog
     @location(2) @interpolate(flat) tex: vec4<u32>,  // memory base; pages per row, log2 width << 8, log2 height << 12, alpha output << 16; first palette entry; TA0, TA1, AREF, FIX
-    @location(3) @interpolate(flat) more: vec4<u32>,  // region words 18 and 19, fog colour
+    @location(3) @interpolate(flat) more: vec4<u32>,  // region words 18 and 19, fog colour, frame mask
     @location(4) @interpolate(flat) box: vec2<u32>,
 }
 
@@ -727,7 +743,7 @@ fn vs_lean(v: VIn) -> LOut {
     }
     o.tex = vec4<u32>(setups[b + 25u], setups[b + 26u] | ((setups[b + 15u] & 0xFu) << 8u) | (((setups[b + 15u] >> 8u) & 0xFu) << 12u) | ((setups[b + 40u] & 1u) << 16u), cbase,
                       (setups[b + 20u] & 0xFFFFu) | ((setups[b + 8u] & 0xFFu) << 16u) | ((setups[b + 9u] & 0xFFu) << 24u));
-    o.more = vec4<u32>(setups[b + 18u], setups[b + 19u], setups[b + 21u], 0u);
+    o.more = vec4<u32>(setups[b + 18u], setups[b + 19u], setups[b + 21u], setups[b + 4u]);
     return o;
 }
 
@@ -835,15 +851,104 @@ fn lean_colour(raw: u32, in: LOut) -> vec4<f32> {
     return unpack(c);
 }
 
+// A texel of the picture bound as src_tex, from its four channels (target_raw and convert in one).
+fn lean_picture(at: vec2<u32>, in: LOut) -> vec4<f32> {
+    let c = vec4<u32>(textureLoad(src_tex, vec2<i32>(at), 0) * 255.0 + vec4<f32>(0.5));
+    if (LEAN_PSM == 0x02u || LEAN_PSM == 0x0Au) {
+        let rgb = c.rgb & vec3<u32>(0xF8u);
+        var a = in.tex.w & 0xFFu;
+        if (c.a >= 128u) {
+            a = (in.tex.w >> 8u) & 0xFFu;
+        } else if ((LEAN_FLAGS & F_AEM) != 0u && (rgb.r | rgb.g | rgb.b) == 0u) {
+            a = 0u;
+        }
+        return vec4<f32>(vec4<u32>(rgb, a));
+    }
+    if (LEAN_PSM == 0x01u) {
+        var a = in.tex.w & 0xFFu;
+        if ((LEAN_FLAGS & F_AEM) != 0u && (c.r | c.g | c.b) == 0u) {
+            a = 0u;
+        }
+        return vec4<f32>(vec4<u32>(c.rgb, a));
+    }
+    if (LEAN_PSM == 0x1Bu) {
+        return lean_colour(c.a, in);
+    }
+    if (LEAN_PSM == 0x24u) {
+        return lean_colour(c.a & 15u, in);
+    }
+    if (LEAN_PSM == 0x2Cu) {
+        return lean_colour(c.a >> 4u, in);
+    }
+    return vec4<f32>(c);
+}
+
+// The texel x, y at sample k of its pixel: from the picture (as target_texel), or from memory.
+fn lean_at(in: LOut, x: u32, y: u32, k: u32) -> vec4<f32> {
+    if (LEAN_PICTURE) {
+        let d = textureDimensions(src_tex) / SCALE;
+        var p = vec2<u32>(x, y);
+        if (x >= d.x) {
+            let past = x / d.x;
+            p = vec2<u32>(x - past * d.x, y + past * select(32u, 64u, LEAN_PSM == 0x02u || LEAN_PSM == 0x0Au));
+        }
+        if (p.y < d.y) {
+            return lean_picture(p * SCALE + vec2<u32>(k % SCALE, k / SCALE), in);
+        }
+    }
+    let was = sample_k;
+    sample_k = k;
+    let raw = lean_raw(lean_page_x(x) + lean_page_y(in, y), lean_column(x) ^ lean_row(y));
+    sample_k = was;
+    return lean_colour(raw, in);
+}
+
+// The texel and the sample of it at a position in samples, on one axis.
+fn lean_sample(h: i32, size: i32, m: u32, mn: u32, mx: u32) -> vec2<u32> {
+    let n = i32(SCALE);
+    let t = select(h / n, (h - n + 1) / n, h < 0);
+    return vec2<u32>(u32(wrap_coord(t, size, m, mn, mx)), u32(h - t * n));
+}
+
+fn lean_tap(in: LOut, size: vec2<i32>, mn: vec2<u32>, mx: vec2<u32>, h: vec2<i32>) -> vec4<f32> {
+    let x = lean_sample(h.x, size.x, LEAN_WRAP_U, mn.x, mx.x);
+    let y = lean_sample(h.y, size.y, LEAN_WRAP_V, mn.y, mx.y);
+    return lean_at(in, x.x, y.x, y.y * SCALE + x.y);
+}
+
 fn lean_texel(in: LOut, uv_in: vec2<f32>) -> vec4<f32> {
     let uv = uv_in;
     let size = vec2<i32>(i32(1u << ((in.tex.y >> 8u) & 0xFu)), i32(1u << ((in.tex.y >> 12u) & 0xFu)));
     let mn = vec2<u32>(in.more.x & 0xFFFFu, in.more.y & 0xFFFFu);
     let mx = vec2<u32>(in.more.x >> 16u, in.more.y >> 16u);
+    if (SCALE > 1u && LEAN_COPY && rt_copy) {  // copy_texel
+        if ((LEAN_FLAGS & F_BILINEAR) == 0u) {
+            return lean_tap(in, size, mn, mx, vec2<i32>(floor(uv * f32(SCALE))));
+        }
+        let n = i32(SCALE);
+        let at = uv * f32(SCALE) - 0.5;
+        let h = vec2<i32>(floor(at));
+        let fr = at - vec2<f32>(h);
+        var acc = vec4<f32>(0.0);
+        for (var j = 1 - n; j <= n; j = j + 1) {
+            for (var i = 1 - n; i <= n; i = i + 1) {
+                acc = acc + copy_weight(i, fr.x) * copy_weight(j, fr.y) * lean_tap(in, size, mn, mx, h + vec2<i32>(i, j));
+            }
+        }
+        return floor(clamp(acc / f32(n * n * n * n) + vec4<f32>(0.5), vec4<f32>(0.0), vec4<f32>(255.0)));
+    }
+    if (SCALE > 1u && LEAN_UPSCALED && (LEAN_FLAGS & F_BILINEAR) != 0u) {  // between the picture's own samples
+        let at = uv * f32(SCALE) - 0.5;
+        let h = vec2<i32>(floor(at));
+        let fr = at - vec2<f32>(h);
+        let top = mix(lean_tap(in, size, mn, mx, h), lean_tap(in, size, mn, mx, h + vec2<i32>(1, 0)), fr.x);
+        let bottom = mix(lean_tap(in, size, mn, mx, h + vec2<i32>(0, 1)), lean_tap(in, size, mn, mx, h + vec2<i32>(1, 1)), fr.x);
+        return floor(clamp(mix(top, bottom, fr.y) + vec4<f32>(0.5), vec4<f32>(0.0), vec4<f32>(255.0)));
+    }
     if ((LEAN_FLAGS & F_BILINEAR) == 0u) {
         let x = u32(wrap_coord(i32(floor(uv.x + 0.0003)), size.x, LEAN_WRAP_U, mn.x, mx.x));
         let y = u32(wrap_coord(i32(floor(uv.y + 0.0003)), size.y, LEAN_WRAP_V, mn.y, mx.y));
-        return lean_colour(lean_raw(lean_page_x(x) + lean_page_y(in, y), lean_column(x) ^ lean_row(y)), in);
+        return lean_at(in, x, y, sample_k);
     }
     let at = uv - vec2<f32>(0.5);
     let c0 = vec2<i32>(floor(at));
@@ -854,6 +959,11 @@ fn lean_texel(in: LOut, uv_in: vec2<f32>) -> vec4<f32> {
     var fr = at - vec2<f32>(c0);
     if (SCALE > 1u && LEAN_SPRITE && sharp_sprite) {
         fr = vec2<f32>(sharpen(fr.x), sharpen(fr.y));
+    }
+    if (LEAN_PICTURE) {
+        let over = mix(lean_at(in, xa, ya, sample_k), lean_at(in, xb, ya, sample_k), fr.x);
+        let under = mix(lean_at(in, xa, yb, sample_k), lean_at(in, xb, yb, sample_k), fr.x);
+        return floor(clamp(mix(over, under, fr.y) + vec4<f32>(0.5), vec4<f32>(0.0), vec4<f32>(255.0)));
     }
     let pxa = lean_page_x(xa);
     let pxb = lean_page_x(xb);
@@ -876,6 +986,7 @@ fn lean_shade(in: LOut, dx: vec2<f32>, dy: vec2<f32>) -> Shaded {
     if (SCALE > 1u) {
         let n = vec2<u32>(in.pos.xy) % SCALE;
         sample_k = n.y * SCALE + n.x;
+        upscaled_source = LEAN_UPSCALED;
     }
     var c = vec4<i32>(in.col + vec4<f32>(0.001));
     if ((LEAN_FLAGS & F_TME) != 0u) {
@@ -966,7 +1077,11 @@ fn lean_shade(in: LOut, dx: vec2<f32>, dy: vec2<f32>) -> Shaded {
 @fragment
 fn fs_lean(in: LOut) -> @location(0) vec4<f32> {
     let s = lean_shade(in, dpdx(in.st.xy), dpdy(in.st.xy));
-    return vec4<f32>(s.rgb, select(s.alpha, s.factor, ((in.tex.y >> 16u) & 1u) != 0u && !ALPHA_ONLY));
+    let c = vec4<f32>(s.rgb, select(s.alpha, s.factor, ((in.tex.y >> 16u) & 1u) != 0u && !ALPHA_ONLY));
+    if (LEAN_MERGE) {
+        return merge_masked(in.pos.xy, c, in.more.w, LEAN_FRAME16);
+    }
+    return c;
 }
 
 //DUAL_BEGIN
